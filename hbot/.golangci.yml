@@ -1,0 +1,30 @@
+version: "2"
+
+linters:
+  enable:
+    - depguard
+  settings:
+    depguard:
+      rules:
+        # 规则 1：禁止 cmd 被非 cmd 包导入
+        no_cmd_been_import:
+          files:
+            - "!**/cmd/**/*.go"
+            - "**/*.go"
+          deny:
+            - pkg: "github.com/SongZihuan/hbot/hbot/cmd"
+              desc: "禁止依赖 cmd/"
+
+        # 规则 2：cmd 仅作为薄 CLI 外壳，禁止直接导入内核、契约或起步模块
+        no_cmd_import_subsystems_or_kernel:
+          files:
+            - "**/cmd/**/*.go"
+          deny:
+            - pkg: "github.com/SongZihuan/hbot/botcore"
+              desc: "cmd 仅作为薄 CLI 外壳，请通过 internal/ 调用"
+            - pkg: "github.com/SongZihuan/hbot/contract"
+              desc: "cmd 仅作为薄 CLI 外壳，请通过 internal/ 调用"
+            - pkg: "github.com/SongZihuan/hbot/telegram"
+              desc: "cmd 仅作为薄 CLI 外壳，请通过 internal/ 调用"
+  exclusions:
+    generated: disable

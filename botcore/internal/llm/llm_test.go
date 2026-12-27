@@ -1,0 +1,177 @@
+package llm
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/SongZihuan/hbot/contract"
+)
+
+type testInjector struct {
+	header string
+	value  string
+}
+
+func (i testInjector) RoundTripper(base http.RoundTripper) http.RoundTripper {
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	return rtFunc(func(req *http.Request) (*http.Response, error) {
+		cloned := req.Clone(req.Context())
+		cloned.Header.Set(i.header, i.value)
+		return base.RoundTrip(cloned)
+	})
+}
+
+type rtFunc func(*http.Request) (*http.Response, error)
+
+func (f rtFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func mockHTTPClient(fn func(req *http.Request) (int, string)) *http.Client {
+	return &http.Client{
+		Transport: rtFunc(func(req *http.Request) (*http.Response, error) {
+			status, body := fn(req)
+			return &http.Response{
+				StatusCode: status,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(body)),
+				Request:    req,
+			}, nil
+		}),
+	}
+}
+
+func TestOpenAIChatCompletionsAdapter(t *testing.T) {
+	var gotAuth string
+	hc := mockHTTPClient(func(r *http.Request) (int, string) {
+		gotAuth = r.Header.Get("Authorization")
+		return http.StatusOK, `{
+			"id":"chatcmpl-1",
+			"object":"chat.completion",
+			"created":1,
+			"model":"gpt-4o-mini",
+			"choices":[{
+				"index":0,
+				"finish_reason":"tool_calls",
+				"message":{
+					"role":"assistant",
+					"content":"calling tool",
+					"tool_calls":[{
+						"id":"call_1",
+						"type":"function",
+						"function":{"name":"echo","arguments":"{\"text\":\"hi\"}"}
+					}]
+				}
+			}],
+			"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}
+		}`
+	})
+
+	m, err := NewModel(Config{
+		Provider:     "openai",
+		Model:        "gpt-4o-mini",
+		BaseURL:      "https://openai.test/v1",
+		WireMode:     WireModeChatCompletions,
+		HTTPClient:   hc,
+		AuthInjector: testInjector{header: "Authorization", value: "Bearer real-vault-key"},
+	})
+	if err != nil {
+		t.Fatalf("NewModel: %v", err)
+	}
+	resp, err := m.Generate(context.Background(), contract.ModelRequest{
+		System:   "sys",
+		Messages: []contract.Message{{Role: contract.RoleUser, Content: "hi"}},
+		Tools:    []contract.ToolSpec{{Name: "echo", Description: "echo", InputSchema: json.RawMessage(`{"type":"object","properties":{"text":{"type":"string"}}}`)}},
+	})
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	if gotAuth != "Bearer real-vault-key" {
+		t.Fatalf("expected vault key injected, got %q", gotAuth)
+	}
+	if resp.Content != "calling tool" || len(resp.ToolCalls) != 1 || resp.ToolCalls[0].Name != "echo" || resp.Usage.TotalTokens != 15 {
+		t.Fatalf("unexpected response: %+v", resp)
+	}
+}
+
+func TestOpenAIResponsesAdapter(t *testing.T) {
+	hc := mockHTTPClient(func(_ *http.Request) (int, string) {
+		return http.StatusOK, `{
+			"id":"resp_1",
+			"object":"response",
+			"status":"completed",
+			"model":"gpt-4o-mini",
+			"output":[
+				{"type":"function_call","id":"fc_1","call_id":"call_9","name":"ping","arguments":"{\"n\":1}"}
+			],
+			"usage":{"input_tokens":7,"output_tokens":3,"total_tokens":10}
+		}`
+	})
+
+	m, err := NewModel(Config{
+		Provider:   "openai",
+		Model:      "gpt-4o-mini",
+		BaseURL:    "https://openai.test/v1",
+		WireMode:   WireModeResponses,
+		HTTPClient: hc,
+	})
+	if err != nil {
+		t.Fatalf("NewModel: %v", err)
+	}
+	resp, err := m.Generate(context.Background(), contract.ModelRequest{
+		Messages: []contract.Message{{Role: contract.RoleUser, Content: "go"}},
+	})
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	if len(resp.ToolCalls) != 1 || resp.ToolCalls[0].ID != "call_9" || resp.StopReason != contract.StopReasonToolUse {
+		t.Fatalf("unexpected responses output: %+v", resp)
+	}
+}
+
+func TestAnthropicAdapter(t *testing.T) {
+	var gotKey string
+	hc := mockHTTPClient(func(r *http.Request) (int, string) {
+		gotKey = r.Header.Get("X-Api-Key")
+		return http.StatusOK, `{
+			"id":"msg_1",
+			"type":"message",
+			"role":"assistant",
+			"model":"claude-sonnet-4-20250514",
+			"stop_reason":"tool_use",
+			"content":[
+				{"type":"text","text":"thinking"},
+				{"type":"tool_use","id":"toolu_1","name":"send_message","input":{"text":"yo"}}
+			],
+			"usage":{"input_tokens":12,"output_tokens":8}
+		}`
+	})
+
+	m, err := NewModel(Config{
+		Provider:     "anthropic",
+		Model:        "claude-sonnet-4-20250514",
+		BaseURL:      "https://anthropic.test",
+		HTTPClient:   hc,
+		AuthInjector: testInjector{header: "X-Api-Key", value: "sk-ant-vault"},
+	})
+	if err != nil {
+		t.Fatalf("NewModel: %v", err)
+	}
+	resp, err := m.Generate(context.Background(), contract.ModelRequest{
+		System:   "sys",
+		Messages: []contract.Message{{Role: contract.RoleUser, Content: "hi"}},
+	})
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	if gotKey != "sk-ant-vault" {
+		t.Fatalf("expected X-Api-Key vault injection, got %q", gotKey)
+	}
+	if resp.Content != "thinking" || len(resp.ToolCalls) != 1 || resp.ToolCalls[0].ID != "toolu_1" || resp.Usage.TotalTokens != 20 {
+		t.Fatalf("unexpected anthropic response: %+v", resp)
+	}
+}

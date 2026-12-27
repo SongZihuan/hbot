@@ -1,0 +1,62 @@
+BIN_DIR := $(CURDIR)/.bin
+HBOT_BIN := $(BIN_DIR)/hbot
+MODULES := contract botcore telegram hbot
+
+.PHONY: all build build-hbot build-contract build-botcore build-telegram \
+	test test-contract test-botcore test-telegram test-hbot \
+	lint lint-contract lint-botcore lint-telegram lint-hbot \
+	check sync clean
+
+all: build
+
+build: build-contract build-botcore build-telegram build-hbot
+
+build-hbot:
+	@mkdir -p "$(BIN_DIR)"
+	cd hbot && go build -o "$(HBOT_BIN)" ./cmd/hbot
+
+build-contract:
+	cd contract && go build ./...
+
+build-botcore:
+	cd botcore && go build ./...
+
+build-telegram:
+	cd telegram && go build ./...
+
+test: test-contract test-botcore test-telegram test-hbot
+
+test-contract:
+	cd contract && go test -race ./...
+
+test-botcore:
+	cd botcore && go test -race ./...
+
+test-telegram:
+	cd telegram && go test -race ./...
+
+test-hbot:
+	cd hbot && go test -race ./...
+
+lint: lint-contract lint-botcore lint-telegram lint-hbot
+
+lint-contract:
+	cd contract && golangci-lint run
+
+lint-botcore:
+	cd botcore && golangci-lint run
+
+lint-telegram:
+	cd telegram && golangci-lint run
+
+lint-hbot:
+	cd hbot && golangci-lint run
+
+check: lint test build
+
+sync:
+	go work sync
+	go mod download
+
+clean:
+	rm -rf "$(BIN_DIR)" hbot/bin

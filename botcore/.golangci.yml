@@ -1,0 +1,61 @@
+version: "2"
+
+linters:
+  enable:
+    - depguard
+    - forbidigo
+  settings:
+    depguard:
+      rules:
+        # 规则 1：internal/core 禁止反向依赖同级 internal/*
+        no_core_import_peer_internals:
+          files:
+            - "**/internal/core/**/*.go"
+          deny:
+            - pkg: "github.com/SongZihuan/hbot/botcore/internal/loop"
+              desc: "internal/core 必须处于底层，禁止依赖 internal/loop"
+            - pkg: "github.com/SongZihuan/hbot/botcore/internal/llm"
+              desc: "internal/core 必须处于底层，禁止依赖 internal/llm"
+            - pkg: "github.com/SongZihuan/hbot/botcore/internal/memory"
+              desc: "internal/core 必须处于底层，禁止依赖 internal/memory"
+            - pkg: "github.com/SongZihuan/hbot/botcore/internal/mcp"
+              desc: "internal/core 必须处于底层，禁止依赖 internal/mcp"
+
+        # 规则 2：禁止 botcore 导入平级起步模块、hbot 宿主以及配置加载/CLI 解析库
+        no_peer_or_assembly_imports:
+          files:
+            - "**/*.go"
+          deny:
+            - pkg: "github.com/SongZihuan/hbot/telegram"
+              desc: "botcore 禁止导入起步模块 telegram"
+            - pkg: "github.com/SongZihuan/hbot/hbot"
+              desc: "botcore 禁止导入宿主模块 hbot"
+            - pkg: "github.com/knadh/koanf"
+              desc: "botcore 禁止导入配置加载或 CLI 解析库"
+            - pkg: "github.com/spf13/viper"
+              desc: "botcore 禁止导入配置加载或 CLI 解析库"
+            - pkg: "github.com/spf13/cobra"
+              desc: "botcore 禁止导入配置加载或 CLI 解析库"
+            - pkg: "github.com/spf13/pflag"
+              desc: "botcore 禁止导入配置加载或 CLI 解析库"
+            - pkg: "github.com/joho/godotenv"
+              desc: "botcore 禁止导入配置加载或 CLI 解析库"
+            - pkg: "github.com/kelseyhightower/envconfig"
+              desc: "botcore 禁止导入配置加载或 CLI 解析库"
+            - pkg: "github.com/ilyakaznacheev/cleanenv"
+              desc: "botcore 禁止导入配置加载或 CLI 解析库"
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: ^os\.Getenv$
+          msg: "botcore 禁止通过 os.Getenv 读取环境变量"
+        - pattern: ^os\.LookupEnv$
+          msg: "botcore 禁止通过 os.LookupEnv 读取环境变量"
+        - pattern: ^os\.Environ$
+          msg: "botcore 禁止通过 os.Environ 读取环境变量"
+  exclusions:
+    generated: disable
+    rules:
+      - path: _test\.go
+        linters:
+          - forbidigo
