@@ -95,6 +95,7 @@ func Run(ctx context.Context, homeOverride, configOverride string) error {
 				BotToken:       tgToken,
 				AllowedChatIDs: bc.Telegram.AllowedChatIDs,
 				APIBaseURL:     bc.Telegram.APIBaseURL,
+				Logger:         logger,
 			})
 			if err != nil {
 				return fmt.Errorf("app: bot %q init telegram: %w", bc.ID, err)
@@ -128,6 +129,13 @@ func Run(ctx context.Context, homeOverride, configOverride string) error {
 			_ = mgr.StopAll()
 			return err
 		}
+		logger.Info("app: bot configured",
+			"bot_id", bc.ID,
+			"provider", provider,
+			"model", bc.LLM.Model,
+			"telegram", bc.Telegram.Enabled,
+			"endpoints", len(bc.Endpoints),
+		)
 	}
 
 	if err := mgr.StartAll(ctx); err != nil {

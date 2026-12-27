@@ -108,7 +108,7 @@ func (r *Runner) HandleEvent(ctx context.Context, ev core.IncomingEvent) error {
 
 	userMsg := contract.Message{
 		Role:      contract.RoleUser,
-		Content:   ev.Text,
+		Content:   formatEventMessage(ev),
 		CreatedAt: ev.Timestamp,
 	}
 	if userMsg.CreatedAt.IsZero() {
@@ -120,6 +120,13 @@ func (r *Runner) HandleEvent(ctx context.Context, ev core.IncomingEvent) error {
 			return fmt.Errorf("loop: append user message: %w", err)
 		}
 	}
+
+	r.logger.Info("loop: wakeup received",
+		"endpoint", ev.EndpointID,
+		"event", ev.EventName,
+		"event_id", ev.EventID,
+		"session", ev.SessionID,
+	)
 
 	budget := core.NewBudgetTracker(core.Budget{
 		MaxSteps:  r.cfg.MaxSteps,
@@ -136,6 +143,7 @@ func (r *Runner) HandleEvent(ctx context.Context, ev core.IncomingEvent) error {
 		if r.hub != nil {
 			tools = r.hub.ListTools()
 		}
+		stepStart := time.Now()
 		resp, err := r.model.Generate(turnCtx, contract.ModelRequest{
 			System:    systemPrompt,
 			Messages:  messages,
@@ -149,6 +157,13 @@ func (r *Runner) HandleEvent(ctx context.Context, ev core.IncomingEvent) error {
 		if totalTokens == 0 {
 			totalTokens = resp.Usage.InputTokens + resp.Usage.OutputTokens
 		}
+		r.logger.Info("loop: model step completed",
+			"session", ev.SessionID,
+			"step", budget.Steps(),
+			"tool_calls", len(resp.ToolCalls),
+			"tokens", totalTokens,
+			"duration", time.Since(stepStart).Round(time.Millisecond),
+		)
 		if err := budget.AddTokens(totalTokens); err != nil {
 			return err
 		}
@@ -176,6 +191,7 @@ func (r *Runner) HandleEvent(ctx context.Context, ev core.IncomingEvent) error {
 				ToolCallID: tc.ID,
 				Name:       tc.Name,
 			}
+			toolStart := time.Now()
 			if r.hub == nil {
 				tr.IsError = true
 				tr.Content = "no MCP hub configured"
@@ -189,6 +205,12 @@ func (r *Runner) HandleEvent(ctx context.Context, ev core.IncomingEvent) error {
 					tr.IsError = res.IsError
 				}
 			}
+			r.logger.Info("loop: tool call completed",
+				"session", ev.SessionID,
+				"tool", tc.Name,
+				"is_error", tr.IsError,
+				"duration", time.Since(toolStart).Round(time.Millisecond),
+			)
 			toolMsg := contract.Message{
 				Role:       contract.RoleTool,
 				ToolResult: &tr,
@@ -202,6 +224,12 @@ func (r *Runner) HandleEvent(ctx context.Context, ev core.IncomingEvent) error {
 			}
 		}
 	}
+
+	r.logger.Info("loop: turn completed",
+		"session", ev.SessionID,
+		"steps", budget.Steps(),
+		"tokens", budget.Tokens(),
+	)
 
 	if r.memory != nil {
 		stepCount := budget.Steps()
@@ -232,4 +260,11 @@ func (r *Runner) HandleEvent(ctx context.Context, ev core.IncomingEvent) error {
 		}
 	}
 	return nil
+}
+
+func formatEventMessage(ev core.IncomingEvent) string {
+	if len(ev.RawData) > 0 {
+		return fmt.Sprintf("[event endpoint=%s name=%s id=%s]\n%s", ev.EndpointID, ev.EventName, ev.EventID, string(ev.RawData))
+	}
+	return ev.Text
 }

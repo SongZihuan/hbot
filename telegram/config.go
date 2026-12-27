@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -17,6 +18,7 @@ type Config struct {
 	HTTPClient      *http.Client
 	EventBufferSize int
 	PollTimeout     time.Duration
+	Logger          *slog.Logger
 }
 
 // Validate checks required fields and applies safe defaults.

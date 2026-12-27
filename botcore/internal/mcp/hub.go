@@ -172,6 +172,14 @@ func (h *Hub) connectEndpoint(ctx context.Context, cfg EndpointConfig) error {
 	if err := h.refreshTools(ctx, epID, cs); err != nil {
 		return fmt.Errorf("initial list tools: %w", err)
 	}
+	prefix := strings.TrimSuffix(core.QualifyToolName(epID, "x"), "x")
+	toolNames := make([]string, 0)
+	for _, spec := range h.registry.ToolSpecs() {
+		if strings.HasPrefix(spec.Name, prefix) {
+			toolNames = append(toolNames, spec.Name)
+		}
+	}
+	h.opts.Logger.Info("mcp: endpoint connected", "endpoint", epID, "kind", cfg.Kind, "tools", toolNames)
 
 	h.wg.Add(1)
 	go func() {
@@ -269,7 +277,9 @@ func (h *Hub) watchEvents(ctx context.Context, endpointID string, cs *mcp.Client
 		h.opts.Logger.Debug("mcp: endpoint does not advertise SEP-3415 events/list", "endpoint", endpointID, "err", err)
 		return
 	}
+	eventNames := make([]string, 0, len(listRes.Events))
 	for _, def := range listRes.Events {
+		eventNames = append(eventNames, def.Name)
 		if !supportsPoll(def.DeliveryModes) {
 			continue
 		}
@@ -279,6 +289,9 @@ func (h *Hub) watchEvents(ctx context.Context, endpointID string, cs *mcp.Client
 			defer h.wg.Done()
 			h.pollEventLoop(ctx, endpointID, cs, evDef.Name)
 		}()
+	}
+	if len(eventNames) > 0 {
+		h.opts.Logger.Info("mcp: subscribed to events", "endpoint", endpointID, "events", eventNames)
 	}
 }
 

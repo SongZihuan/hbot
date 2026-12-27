@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
+	"net/url"
 	"strings"
 
 	"github.com/SongZihuan/hbot/contract"
@@ -49,8 +51,11 @@ func NewOpenAI(cfg Config) (*OpenAIAdapter, error) {
 		// injected by vault HTTPAuthInjector at the RoundTripper boundary.
 		option.WithAPIKey("vault-injected"),
 	}
-	if strings.TrimSpace(cfg.BaseURL) != "" {
-		opts = append(opts, option.WithBaseURL(strings.TrimSpace(cfg.BaseURL)))
+	if baseURL := strings.TrimSpace(cfg.BaseURL); baseURL != "" {
+		opts = append(opts, option.WithBaseURL(baseURL))
+		if isLoopbackHTTP(baseURL) {
+			opts = append(opts, option.WithUnsafeAllowHTTP())
+		}
 	}
 	return &OpenAIAdapter{
 		client:    openai.NewClient(opts...),
@@ -267,4 +272,19 @@ func normalizeJSONRaw(s string) json.RawMessage {
 		return json.RawMessage(`{}`)
 	}
 	return json.RawMessage(trimmed)
+}
+
+func isLoopbackHTTP(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil || !strings.EqualFold(u.Scheme, "http") {
+		return false
+	}
+	host := u.Hostname()
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		return true
+	}
+	return false
 }

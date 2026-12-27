@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"strconv"
 	"sync"
 	"time"
@@ -38,9 +39,9 @@ type pollResult struct {
 }
 
 type sendMessageArgs struct {
-	ChatID           int64  `json:"chat_id"`
-	Text             string `json:"text"`
-	ReplyToMessageID int    `json:"reply_to_message_id,omitempty"`
+	ChatID           int64  `json:"chat_id" jsonschema:"Target Telegram chat_id from the incoming event payload"`
+	Text             string `json:"text" jsonschema:"Text message content to send"`
+	ReplyToMessageID int    `json:"reply_to_message_id,omitempty" jsonschema:"Optional message_id to reply to"`
 }
 
 // Server wraps a go-telegram/bot client as a standard MCP + SEP-3415 Events server.
@@ -73,9 +74,17 @@ func New(cfg Config) (*Server, error) {
 		notify:  make(chan struct{}),
 	}
 
+	logger := cfg.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+
 	opts := []tgbot.Option{
 		tgbot.WithDefaultHandler(func(_ context.Context, _ *tgbot.Bot, update *models.Update) {
 			s.HandleUpdate(update)
+		}),
+		tgbot.WithErrorsHandler(func(err error) {
+			logger.Warn("telegram: client error", "err", err)
 		}),
 	}
 	if cfg.APIBaseURL != "" {

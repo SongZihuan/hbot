@@ -108,7 +108,7 @@ func DefaultConfig(homeDir string) Config {
 		Bots: []BotConfig{
 			{
 				ID:           "default",
-				SystemPrompt: "You are a helpful, concise digital teammate.",
+				SystemPrompt: "You are a helpful, concise digital teammate. When woken by an external event (such as a messaging event) and a reply is needed, call the appropriate reply tool for that event source using the target identifiers from the event payload instead of only outputting internal text.",
 				MaxSteps:     12,
 				PollInterval: "2s",
 				LLM: LLMConfig{

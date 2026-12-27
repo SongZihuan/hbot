@@ -274,7 +274,10 @@ func TestBotCoreE2EWithRestartAndDynamicTools(t *testing.T) {
 
 	model.mu.Lock()
 	defer model.mu.Unlock()
-	if len(model.seenHistory) != 2 || model.seenHistory[0] != "first ping" || model.seenHistory[1] != "do you remember?" {
+	if len(model.seenHistory) != 2 ||
+		!strings.Contains(model.seenHistory[0], "first ping") ||
+		!strings.Contains(model.seenHistory[0], "chat-1") ||
+		!strings.Contains(model.seenHistory[1], "do you remember?") {
 		t.Fatalf("unexpected seenHistory: %v", model.seenHistory)
 	}
 }
