@@ -147,9 +147,9 @@ HBot 保持核心极简，将工作环境、企业资料与重型算力作为独
 - **Phase 1：理念、架构与契约对齐（当前已完成设计文档定稿）**
   - 完成 HBot 四文档体系（`README.md`、`VISION.md`、`ARCHITECTURE.md`、`GLOSSARY.md`）；
   - 确定扁平 `go.work` 四模块拓扑（`contract/`、`botcore/`、`telegram/`、`hbot/`）、MCP 一等公民能力协商规范与静态依赖守卫规则。
-- **Phase 2：最小单机闭环（无 `hbots` 独立可用 + 标准 MCP 互通）**
-  - 初始化 `go.work` 骨架与 `depguard` 守卫，实现 `contract/` 与自包含的 `botcore/`（`core` / `llm` / `memory` / `mcp`）及纯 Mock 测试；
-  - 实现顶层起步模块 `telegram/` 与宿主二进制 `hbot/`（单 Bot 闭环），打通独立启动与直连现有 `hbots /mcp`。
+- **Phase 2：单一主体微内核闭环（当前已实现）**
+  - 完成 `contract/`、单一主体 `botcore/`（Actor 双循环、持久化 `inbox` + 休眠门禁、`EventTriage`、`hooks` + `routines`、唯一时间线与滚动压缩）及纯 Mock 测试；
+  - 完成顶层起步模块 `telegram/`（真实 `update.ID` 持久化游标）、默认内嵌办公桌套件 `startermcp/`（`notes` / `workboard` / `clock`）及宿主二进制 `hbot/`（含 `hook list/delete` 人工接管命令）。
 - **Phase 3：多 Bot 控制面与跨宿主机弹性迁移**
   - 完善 `hbot/internal/host/` 的多 Bot（`N > 1`）生命周期管理、休眠回收与轻状态包导出/导入迁移（Mac mini ↔ 云服务器）；
   - 完善 `hbot/internal/vault/` 对 OAuth 2.1 令牌轮换与多端点凭据隔离的支持；协同标准 MCP Events / Tasks 能力演进。

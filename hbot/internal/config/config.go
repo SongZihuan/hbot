@@ -26,16 +26,57 @@ type Config struct {
 	Bots    []BotConfig `koanf:"bots" yaml:"bots"`
 }
 
-// BotConfig defines one managed bot instance.
+// BotConfig defines one managed single-mind bot instance.
 type BotConfig struct {
-	ID           string           `koanf:"id" yaml:"id"`
-	SystemPrompt string           `koanf:"system_prompt" yaml:"system_prompt,omitempty"`
-	MaxSteps     int              `koanf:"max_steps" yaml:"max_steps,omitempty"`
-	MaxTokens    int              `koanf:"max_tokens" yaml:"max_tokens,omitempty"`
-	PollInterval string           `koanf:"poll_interval" yaml:"poll_interval,omitempty"`
-	LLM          LLMConfig        `koanf:"llm" yaml:"llm"`
-	Telegram     TelegramConfig   `koanf:"telegram" yaml:"telegram,omitempty"`
-	Endpoints    []EndpointConfig `koanf:"endpoints" yaml:"endpoints,omitempty"`
+	ID               string           `koanf:"id" yaml:"id"`
+	SystemPrompt     string           `koanf:"system_prompt" yaml:"system_prompt,omitempty"`
+	MaxSteps         int              `koanf:"max_steps" yaml:"max_steps,omitempty"`
+	MaxTokens        int              `koanf:"max_tokens" yaml:"max_tokens,omitempty"`
+	TimelineLimit    int              `koanf:"timeline_limit" yaml:"timeline_limit,omitempty"`
+	CompactThreshold int              `koanf:"compact_threshold" yaml:"compact_threshold,omitempty"`
+	PollInterval     string           `koanf:"poll_interval" yaml:"poll_interval,omitempty"`
+	DisableSelfMount bool             `koanf:"disable_self_mount" yaml:"disable_self_mount,omitempty"`
+	LLM              LLMConfig        `koanf:"llm" yaml:"llm"`
+	TriageLLM        *LLMConfig       `koanf:"triage_llm" yaml:"triage_llm,omitempty"`
+	Starter          StarterMCPConfig `koanf:"starter" yaml:"starter,omitempty"`
+	Hooks            []HookConfig     `koanf:"hooks" yaml:"hooks,omitempty"`
+	Telegram         TelegramConfig   `koanf:"telegram" yaml:"telegram,omitempty"`
+	Endpoints        []EndpointConfig `koanf:"endpoints" yaml:"endpoints,omitempty"`
+}
+
+// StarterMCPConfig toggles the built-in replaceable starter MCP servers (notes, workboard, clock).
+// Nil fields default to true.
+type StarterMCPConfig struct {
+	Notes     *bool `koanf:"notes" yaml:"notes,omitempty"`
+	Workboard *bool `koanf:"workboard" yaml:"workboard,omitempty"`
+	Clock     *bool `koanf:"clock" yaml:"clock,omitempty"`
+}
+
+func boolDefaultTrue(p *bool) bool {
+	if p == nil {
+		return true
+	}
+	return *p
+}
+
+// NotesEnabled reports whether the embedded notes MCP server should be mounted.
+func (s StarterMCPConfig) NotesEnabled() bool { return boolDefaultTrue(s.Notes) }
+
+// WorkboardEnabled reports whether the embedded workboard MCP server should be mounted.
+func (s StarterMCPConfig) WorkboardEnabled() bool { return boolDefaultTrue(s.Workboard) }
+
+// ClockEnabled reports whether the embedded clock MCP server should be mounted.
+func (s StarterMCPConfig) ClockEnabled() bool { return boolDefaultTrue(s.Clock) }
+
+// HookConfig configures a default lifecycle hook seeded into the bot's state bundle.
+type HookConfig struct {
+	ID        string         `koanf:"id" yaml:"id"`
+	Slot      string         `koanf:"slot" yaml:"slot"`
+	Tool      string         `koanf:"tool" yaml:"tool"`
+	Args      map[string]any `koanf:"args" yaml:"args,omitempty"`
+	Order     int            `koanf:"order" yaml:"order,omitempty"`
+	TimeoutMs int            `koanf:"timeout_ms" yaml:"timeout_ms,omitempty"`
+	MaxBytes  int            `koanf:"max_bytes" yaml:"max_bytes,omitempty"`
 }
 
 // LLMConfig describes the model communication endpoint for a bot.
@@ -107,15 +148,40 @@ func DefaultConfig(homeDir string) Config {
 		HomeDir: homeDir,
 		Bots: []BotConfig{
 			{
-				ID:           "default",
-				SystemPrompt: "You are a helpful, concise digital teammate. When woken by an external event (such as a messaging event) and a reply is needed, call the appropriate reply tool for that event source using the target identifiers from the event payload instead of only outputting internal text.",
-				MaxSteps:     12,
-				PollInterval: "2s",
+				ID:               "default",
+				SystemPrompt:     "You are a concise, reliable digital teammate. Track ongoing cross-channel work on your workboard, keep long-term rules/notes updated, and confirm delivered events via inbox__mark_read before sleeping.",
+				MaxSteps:         12,
+				TimelineLimit:    40,
+				CompactThreshold: 50,
+				PollInterval:     "2s",
 				LLM: LLMConfig{
 					Provider:   "openai",
 					Model:      "gpt-4o-mini",
 					WireMode:   "chat_completions",
 					VaultScope: "llm",
+				},
+				Hooks: []HookConfig{
+					{
+						ID:    "load_agents_md",
+						Slot:  "before_system",
+						Tool:  "notes__read",
+						Args:  map[string]any{"names": []string{"AGENTS.md"}},
+						Order: 10,
+					},
+					{
+						ID:    "wake_clock",
+						Slot:  "before_wake",
+						Tool:  "clock__now",
+						Args:  map[string]any{},
+						Order: 10,
+					},
+					{
+						ID:    "wake_workboard",
+						Slot:  "before_wake",
+						Tool:  "workboard__list",
+						Args:  map[string]any{"status": "active"},
+						Order: 20,
+					},
 				},
 				Telegram: TelegramConfig{
 					Enabled:    false,
@@ -173,6 +239,30 @@ func Load(homeOverride, configOverride string) (*Config, error) {
 	return &cfg, nil
 }
 
+func validateLLM(label string, llm *LLMConfig) error {
+	switch strings.ToLower(strings.TrimSpace(llm.Provider)) {
+	case "openai", "anthropic":
+	default:
+		return fmt.Errorf("config: %s.provider must be openai or anthropic, got %q", label, llm.Provider)
+	}
+	if strings.TrimSpace(llm.Model) == "" {
+		return fmt.Errorf("config: %s.model is required", label)
+	}
+	if strings.TrimSpace(llm.VaultScope) == "" {
+		llm.VaultScope = "llm"
+	}
+	return nil
+}
+
+func validHookSlot(slot string) bool {
+	switch slot {
+	case "before_system", "before_wake", "before_sleep":
+		return true
+	default:
+		return false
+	}
+}
+
 // Validate checks structural invariants and fills safe defaults.
 func (c *Config) Validate() error {
 	if strings.TrimSpace(c.HomeDir) == "" {
@@ -204,16 +294,26 @@ func (c *Config) Validate() error {
 				return fmt.Errorf("config: bots[%s].poll_interval: %w", b.ID, err)
 			}
 		}
-		switch strings.ToLower(strings.TrimSpace(b.LLM.Provider)) {
-		case "openai", "anthropic":
-		default:
-			return fmt.Errorf("config: bots[%s].llm.provider must be openai or anthropic, got %q", b.ID, b.LLM.Provider)
+		if err := validateLLM(fmt.Sprintf("bots[%s].llm", b.ID), &b.LLM); err != nil {
+			return err
 		}
-		if strings.TrimSpace(b.LLM.Model) == "" {
-			return fmt.Errorf("config: bots[%s].llm.model is required", b.ID)
+		if b.TriageLLM != nil {
+			if err := validateLLM(fmt.Sprintf("bots[%s].triage_llm", b.ID), b.TriageLLM); err != nil {
+				return err
+			}
 		}
-		if strings.TrimSpace(b.LLM.VaultScope) == "" {
-			b.LLM.VaultScope = "llm"
+		for j := range b.Hooks {
+			h := &b.Hooks[j]
+			h.ID = strings.TrimSpace(h.ID)
+			if h.ID == "" {
+				return fmt.Errorf("config: bots[%s].hooks[%d].id is required", b.ID, j)
+			}
+			if !validHookSlot(h.Slot) {
+				return fmt.Errorf("config: bots[%s].hooks[%s].slot invalid: %q", b.ID, h.ID, h.Slot)
+			}
+			if strings.TrimSpace(h.Tool) == "" {
+				return fmt.Errorf("config: bots[%s].hooks[%s].tool is required", b.ID, h.ID)
+			}
 		}
 		if strings.TrimSpace(b.Telegram.VaultScope) == "" {
 			b.Telegram.VaultScope = "telegram"

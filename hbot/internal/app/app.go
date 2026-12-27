@@ -2,21 +2,24 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/SongZihuan/hbot/botcore"
 	"github.com/SongZihuan/hbot/hbot/internal/config"
 	"github.com/SongZihuan/hbot/hbot/internal/host"
+	"github.com/SongZihuan/hbot/hbot/internal/startermcp"
 	"github.com/SongZihuan/hbot/hbot/internal/vault"
 	"github.com/SongZihuan/hbot/telegram"
 )
 
 // Version is injected at build time or defaults to dev.
-const Version = "0.1.0-dev"
+const Version = "0.2.0-dev"
 
 // Init initializes ~/.hbot/ and writes default config.yaml.
 func Init(homeOverride, configOverride string, force bool) (string, error) {
@@ -35,6 +38,25 @@ func Validate(homeOverride, configOverride string) (*config.Config, error) {
 	return config.Load(homeOverride, configOverride)
 }
 
+func buildLLMConfig(v *vault.Vault, botID string, lc config.LLMConfig) (botcore.LLMConfig, error) {
+	provider := strings.ToLower(strings.TrimSpace(lc.Provider))
+	inj, err := v.BearerInjector(botID, lc.VaultScope)
+	if provider == "anthropic" {
+		inj, err = v.HeaderInjector(botID, lc.VaultScope, "X-Api-Key")
+	}
+	if err != nil {
+		return botcore.LLMConfig{}, err
+	}
+	return botcore.LLMConfig{
+		Provider:     provider,
+		Model:        lc.Model,
+		BaseURL:      lc.BaseURL,
+		WireMode:     lc.WireMode,
+		MaxTokens:    lc.MaxTokens,
+		AuthInjector: inj,
+	}, nil
+}
+
 // Run starts all configured bots and blocks until ctx is cancelled.
 func Run(ctx context.Context, homeOverride, configOverride string) error {
 	cfg, err := config.Load(homeOverride, configOverride)
@@ -49,14 +71,17 @@ func Run(ctx context.Context, homeOverride, configOverride string) error {
 	mgr := host.NewManager()
 
 	for _, bc := range cfg.Bots {
-		provider := strings.ToLower(strings.TrimSpace(bc.LLM.Provider))
-		var llmInjErr error
-		llmInj, llmInjErr := v.BearerInjector(bc.ID, bc.LLM.VaultScope)
-		if provider == "anthropic" {
-			llmInj, llmInjErr = v.HeaderInjector(bc.ID, bc.LLM.VaultScope, "X-Api-Key")
+		llmCfg, err := buildLLMConfig(v, bc.ID, bc.LLM)
+		if err != nil {
+			return fmt.Errorf("app: bot %q llm credential (%s): %w", bc.ID, bc.LLM.VaultScope, err)
 		}
-		if llmInjErr != nil {
-			return fmt.Errorf("app: bot %q llm credential (%s): %w", bc.ID, bc.LLM.VaultScope, llmInjErr)
+		var triageCfg *botcore.LLMConfig
+		if bc.TriageLLM != nil {
+			tc, err := buildLLMConfig(v, bc.ID, *bc.TriageLLM)
+			if err != nil {
+				return fmt.Errorf("app: bot %q triage llm credential (%s): %w", bc.ID, bc.TriageLLM.VaultScope, err)
+			}
+			triageCfg = &tc
 		}
 		pollInterval := 2 * time.Second
 		if bc.PollInterval != "" {
@@ -68,6 +93,31 @@ func Run(ctx context.Context, homeOverride, configOverride string) error {
 		opts := []botcore.Option{
 			botcore.WithLogger(logger),
 		}
+		botDir := cfg.BotDir(bc.ID)
+
+		// Mount replaceable starter MCP servers (notes, workboard, clock).
+		if bc.Starter.NotesEnabled() {
+			notesSrv, err := startermcp.NewNotes(filepath.Join(botDir, "memory"))
+			if err != nil {
+				return fmt.Errorf("app: bot %q init notes: %w", bc.ID, err)
+			}
+			opts = append(opts, botcore.WithEmbeddedMCP("notes", notesSrv))
+		}
+		if bc.Starter.WorkboardEnabled() {
+			wbSrv, err := startermcp.NewWorkboard(filepath.Join(botDir, "workboard.json"))
+			if err != nil {
+				return fmt.Errorf("app: bot %q init workboard: %w", bc.ID, err)
+			}
+			opts = append(opts, botcore.WithEmbeddedMCP("workboard", wbSrv))
+		}
+		if bc.Starter.ClockEnabled() {
+			clockSrv, err := startermcp.NewClock(filepath.Join(botDir, "clock.json"))
+			if err != nil {
+				return fmt.Errorf("app: bot %q init clock: %w", bc.ID, err)
+			}
+			opts = append(opts, botcore.WithEmbeddedMCP("clock", clockSrv))
+		}
+
 		for _, ep := range bc.Endpoints {
 			epCfg := botcore.EndpointConfig{
 				ID:      ep.ID,
@@ -103,22 +153,38 @@ func Run(ctx context.Context, homeOverride, configOverride string) error {
 			opts = append(opts, botcore.WithEmbeddedMCP("telegram", tgSrv))
 		}
 
-		botDir := cfg.BotDir(bc.ID)
+		defaultHooks := make([]botcore.HookSpec, 0, len(bc.Hooks))
+		for _, hc := range bc.Hooks {
+			argsRaw := json.RawMessage(`{}`)
+			if len(hc.Args) > 0 {
+				if raw, err := json.Marshal(hc.Args); err == nil {
+					argsRaw = raw
+				}
+			}
+			defaultHooks = append(defaultHooks, botcore.HookSpec{
+				ID:           hc.ID,
+				Slot:         botcore.HookSlot(hc.Slot),
+				Tool:         hc.Tool,
+				ArgsTemplate: argsRaw,
+				Order:        hc.Order,
+				TimeoutMs:    hc.TimeoutMs,
+				MaxBytes:     hc.MaxBytes,
+			})
+		}
+
 		inst, err := botcore.New(botcore.Config{
-			BotID:        bc.ID,
-			DataDir:      botDir,
-			SystemPrompt: bc.SystemPrompt,
-			MaxSteps:     bc.MaxSteps,
-			MaxTokens:    bc.MaxTokens,
-			PollInterval: pollInterval,
-			LLM: botcore.LLMConfig{
-				Provider:     strings.ToLower(strings.TrimSpace(bc.LLM.Provider)),
-				Model:        bc.LLM.Model,
-				BaseURL:      bc.LLM.BaseURL,
-				WireMode:     bc.LLM.WireMode,
-				MaxTokens:    bc.LLM.MaxTokens,
-				AuthInjector: llmInj,
-			},
+			BotID:            bc.ID,
+			DataDir:          botDir,
+			SystemPrompt:     bc.SystemPrompt,
+			MaxSteps:         bc.MaxSteps,
+			MaxTokens:        bc.MaxTokens,
+			TimelineLimit:    bc.TimelineLimit,
+			CompactThreshold: bc.CompactThreshold,
+			PollInterval:     pollInterval,
+			DisableSelfMount: bc.DisableSelfMount,
+			DefaultHooks:     defaultHooks,
+			LLM:              llmCfg,
+			TriageLLM:        triageCfg,
 		}, opts...)
 		if err != nil {
 			_ = mgr.StopAll()
@@ -131,8 +197,12 @@ func Run(ctx context.Context, homeOverride, configOverride string) error {
 		}
 		logger.Info("app: bot configured",
 			"bot_id", bc.ID,
-			"provider", provider,
-			"model", bc.LLM.Model,
+			"provider", llmCfg.Provider,
+			"model", llmCfg.Model,
+			"triage_enabled", triageCfg != nil,
+			"notes", bc.Starter.NotesEnabled(),
+			"workboard", bc.Starter.WorkboardEnabled(),
+			"clock", bc.Starter.ClockEnabled(),
 			"telegram", bc.Telegram.Enabled,
 			"endpoints", len(bc.Endpoints),
 		)
@@ -144,6 +214,26 @@ func Run(ctx context.Context, homeOverride, configOverride string) error {
 	}
 	<-ctx.Done()
 	return mgr.StopAll()
+}
+
+// HookList lists persisted lifecycle hooks for botID offline.
+func HookList(ctx context.Context, homeOverride, configOverride, botID string) ([]botcore.HookSpec, error) {
+	homeDir, _, err := config.ResolvePaths(homeOverride, configOverride)
+	if err != nil {
+		return nil, err
+	}
+	botDir := (&config.Config{HomeDir: homeDir}).BotDir(botID)
+	return botcore.ListSavedHooks(ctx, botID, botDir)
+}
+
+// HookDelete deletes a persisted lifecycle hook by ID for botID offline.
+func HookDelete(ctx context.Context, homeOverride, configOverride, botID, hookID string) error {
+	homeDir, _, err := config.ResolvePaths(homeOverride, configOverride)
+	if err != nil {
+		return err
+	}
+	botDir := (&config.Config{HomeDir: homeDir}).BotDir(botID)
+	return botcore.DeleteSavedHook(ctx, botID, botDir, hookID)
 }
 
 // VaultSet stores a secret in the vault for (botID, scope).

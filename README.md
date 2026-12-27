@@ -1,85 +1,66 @@
 # HBot
 
-**开源、极简、可定制的数字员工（Bot）框架与控制面底座——对外收敛于标准 MCP，可零依赖独立起步，也可与 `hbots` 零耦合原生配合。**
+**开源、极简、可定制的单一主体（Single Mind）数字员工微内核与控制面底座——对外纯双管标准 MCP（入：`Events`，出：`Tools`），可零依赖独立起步，也可与 `hbots` 零耦合原生配合。**
 
 [设计理念与演进愿景](./VISION.md) · [架构设计](./ARCHITECTURE.md) · [核心术语](./GLOSSARY.md)
-
-> 当前状态：Phase 1 产品与架构设计已定稿，即将进入 Phase 2 骨架实现（`go.work` 四模块与最小单机闭环）。
 
 ```mermaid
 flowchart TB
     subgraph Host["hbot（唯一宿主二进制与控制面底座）"]
-        CLI["薄 CLI 外壳"]
-        Vault["vault（按 bot_id + endpoint 隔离凭据）"]
-        Manager["host（1..N 生命周期 / 休眠回收 / 轻状态包迁移）"]
+        CLI["薄 CLI 外壳（start / hook / vault / migrate）"]
+        Vault["vault（AES-256-GCM 凭据隔离）"]
+        Manager["host（多 Bot 生命周期 / .lock / 轻状态包迁移）"]
     end
 
-    subgraph Kernel["botcore（纯 Go 嵌入式微内核，仅暴露根包）"]
-        Core["core（Engine 核心引擎 / 推理与唤醒循环 / 预算 / 注册表）"]
+    subgraph Kernel["botcore（单一主体嵌入式微内核，仅暴露根包）"]
+        Core["core（Engine Actor 双循环 / Inbox / Triage / Hooks / Routines）"]
         LLM["llm（OpenAI / Anthropic 兼容）"]
-        Mem["memory（SQLite + Markdown 轻状态包）"]
-        MCP["mcp（Core + subscriptions/listen + events + tasks）"]
+        Mem["memory（SQLite WAL：timeline / inbox / cursors / hooks / routines）"]
+        MCP["mcp（纯双管 MCP：Tools + SEP-3415 Events）"]
     end
 
-    subgraph Starter["可选起步平级模块"]
-        TG["telegram（标准 MCP + Events，可内嵌/独立）"]
+    subgraph Starter["可替换起步标准 MCP 组件"]
+        TG["telegram（顶层平级：收发消息）"]
+        Desk["startermcp（notes / workboard / clock）"]
     end
 
     subgraph External["外部标准 MCP 端点（即插即用）"]
-        Hbots["hbots /mcp（动作网关 / 审批 / 流水线）"]
-        Others["社区与企业 MCP Server（含独立仓库 IM 渠道）"]
+        Hbots["hbots /mcp（确定性流水线 / 审批 / 审计）"]
+        Others["社区与企业 MCP Server"]
     end
 
     Host --> Kernel
-    TG -.->|"内存传输 / 标准 MCP"| MCP
-    MCP <-->|"标准 MCP（能力协商渐进增强）"| Hbots
-    MCP <-->|"标准 MCP（能力协商渐进增强）"| Others
+    TG -.->|"net.Pipe 标准 MCP"| MCP
+    Desk -.->|"net.Pipe 标准 MCP"| MCP
+    MCP <-->|"Events (入) / Tools (出)"| Hbots
+    MCP <-->|"Events (入) / Tools (出)"| Others
 ```
 
-## 核心特性与设计定位
+## 核心特性
 
-- **自包含极简微内核**：`botcore` 内聚 `core`、`llm`、`memory`、`mcp`，零外部依赖即可独立嵌入或单机运行；纯 Go 零 CGO（`modernc.org/sqlite`），打包即迁移。
-- **对外单一收敛入口（标准 MCP）**：工具调用、资源读取、元数据热更新（`POST subscriptions/listen`）、主动事件唤醒（`io.modelcontextprotocol/events`）与长耗时任务跟踪（`io.modelcontextprotocol/tasks`）全部收敛到标准 MCP，按能力协商渐进增强。
-- **零 `hbots` 耦合、开箱独立可用**：`hbot` 不内置任何 `hbots` 专属概念或过渡适配层。无 `hbots` 时，搭配顶层起步模块 `telegram/` 即可在单机跑通「收消息唤醒 → 记忆推理 → 调 MCP 工具 → 回复并休眠」闭环；接入 `hbots` 时仅需配置一个标准 MCP 端点。
-- **凭据与推理上下文物理隔离**：宿主 `vault/` 按 `(bot_id, endpoint_id)` 保管凭据并仅在传输层注入，Prompt、工具返回、记忆与日志均无法触及明文凭据。
-- **不重复造人类前端 UI**：人机同构作为组织治理与协议原则，人类侧审批与协作界面继续复用 `hbots client tui`、CLI 与现有 IM 渠道。
+- **单一主体（Single Mind）**：彻底废除按聊天窗口割裂的 `SessionID`，整个 Bot 共享一条连续时间线（`timeline` + 滚动摘要 `timeline_summary`），跨渠道事件（Telegram / Clock / `hbots`）自然互通。
+- **持久化 `Inbox` 与休眠门禁**：事件落盘 `inbox`（`unread`）与推进上游 `cursor` 在同一 SQLite 事务完成（触达即签收）；内置休眠门禁要求模型显式调用 `inbox__mark_read` 后才放行休眠，失败自动重试并有死信保护。
+- **Actor 双循环 + 可选小模型前台（`EventTriage`）**：事件采集并发常驻，单一主脑串行推进；支持 `interrupt`（宽限取消 + 诚实记账）、`inject`（步间注入）、`next_turn`、`passive`（积压批处理）与 `drop`。
+- **Tool 即 Hook + 模型自编排**：内核自带 3 个纯喂料/门禁 Hook 槽位（`before_system` / `before_wake` / `before_sleep`）与轻量声明式组合宏 `routines`（`routine__*`）；任何外部 MCP Tool 或 `hbots` `.star` 流水线均可主动调用或挂载。
+- **纯双管标准 MCP 与起步套件**：默认内嵌 `telegram`、`notes`（含按名稳定读改如 `AGENTS.md` + 关键词搜索）、`workboard`（活跃任务真相）与 `clock`（时间与跨天持久化闹钟），随时可关闭并替换为外部 MCP。
+- **凭据物理隔离**：`vault/` 按 `(bot_id, scope)` 加密保管密钥，仅在 HTTP `RoundTripper` 边界注入，推理上下文永不可见。
 
-## `hbot` 与 `hbots` 分工速览
-
-| 维度 | `hbot`（数字员工本体与控制面底座） | `hbots`（组织网关与公共基础设施入口） |
-| --- | --- | --- |
-| **工作性质** | **非机械化工作**：思考、决策、记忆、规划与跨天异步推进 | **机械化工作**：确定性 Starlark 流水线、零密钥带外执行、审批与审计 |
-| **安全角色** | 按实例与端点隔离保管外部访问凭据，与推理上下文物理隔离 | **组织主密钥与治理边界**：统一管理外部系统密钥、权限、配额与审批工单 |
-| **协作方式** | 标准 MCP 客户端（按能力协商渐进增强） | 暴露标准 MCP（Streamable HTTP + OAuth 2.1）与 REST |
-| **人类界面** | 经 MCP 对接 Telegram 等 IM 渠道 | 提供 `hbots client tui` / CLI 审批工作台与出站通知 |
-
-完整的双向解耦设计、双运行模式、可选黑盒工作环境（含无头优先与按需单窗投送）及典型端到端场景见 [VISION.md](./VISION.md)。
-
-## 规划仓库结构（扁平 `go.work` 四模块）
+## 仓库结构（扁平 `go.work` 四模块）
 
 ```text
 hbot/ (go.work)
-├── contract/     # 零业务依赖、零 hbots 概念的极简契约模块
-├── botcore/      # 纯 Go 嵌入式单 Bot 微内核库（仅暴露根包，含 core/llm/memory/mcp）
-├── telegram/     # 官方起步平级模块（标准 MCP + Events，可内存内嵌或独立运行，随时可删）
-└── hbot/         # 唯一宿主二进制与控制面底座（cmd/hbot + config/vault/host/app）
+├── contract/     # 仅依赖 Go 标准库的极简公共契约模块
+├── botcore/      # 纯 Go 单一主体微内核库（仅暴露根包，含 core / llm / memory / mcp）
+├── telegram/     # 顶层平级官方起步模块（标准 MCP + Events，游标用真实 update.ID）
+└── hbot/         # 唯一宿主二进制（cmd/hbot + config / vault / host / startermcp / app）
 ```
-
-> 仓库保持极度克制，采用扁平顶层模块结构；除起步模块 `telegram/` 外，后续飞书、钉钉、Slack 等 IM 与企业系统连接器统一以标准 MCP + `io.modelcontextprotocol/events` 在独立仓库实现。依赖守卫（`depguard`）与完整分层见 [ARCHITECTURE.md](./ARCHITECTURE.md)。
-
-## 演进路线
-
-- **Phase 1（当前设计已定稿）**：完成四文档体系与扁平四模块架构、MCP 能力协商规范及静态依赖守卫设计。
-- **Phase 2（单机最小闭环）**：落地 `contract/`、`botcore/`（含纯 Mock 测试）、`telegram/` 与 `hbot/`，实现无 `hbots` 独立运行与直连 `hbots /mcp`。
-- **Phase 3（多 Bot 与跨宿主机迁移）**：完善多 Bot 生命周期调度、轻状态包迁移（Mac mini ↔ 云服务器）与 OAuth 2.1 令牌轮换。
-- **Phase 4（伴生生态协同）**：独立仓库扩展更多标准 MCP + Events 渠道连接器，并与 `hbots` 规划中的黑盒工作环境（含按需单窗投送）、终端传输协议、`BotDrive`、`BotDevs` 协同演进。
 
 ## 文档导航
 
 | 我想…… | 看这份文档 |
 | --- | --- |
 | 了解设计理念、双运行模式、伴生模块愿景与典型场景 | [VISION.md](./VISION.md) |
-| 了解四模块拓扑、MCP 能力协商、凭据隔离与 `depguard` 守卫 | [ARCHITECTURE.md](./ARCHITECTURE.md) |
+| 了解四模块拓扑、Actor 双循环、Hooks/Routines 与 `depguard` 守卫 | [ARCHITECTURE.md](./ARCHITECTURE.md) |
 | 查阅项目统一核心术语与分层命名 | [GLOSSARY.md](./GLOSSARY.md) |
 
 ## 关联项目

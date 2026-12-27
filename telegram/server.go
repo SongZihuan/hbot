@@ -181,8 +181,13 @@ func (s *Server) HandleUpdate(update *models.Update) {
 	raw, _ := json.Marshal(payload)
 
 	s.mu.Lock()
-	s.nextID++
-	cur := strconv.FormatUint(s.nextID, 10)
+	var cur string
+	if update.ID > 0 {
+		cur = strconv.FormatInt(update.ID, 10)
+	} else {
+		s.nextID++
+		cur = strconv.FormatUint(s.nextID, 10)
+	}
 	env := contract.EventEnvelope{
 		EventID:   fmt.Sprintf("tg-%d-%d", chatID, update.ID),
 		EventName: EventMessageReceived,

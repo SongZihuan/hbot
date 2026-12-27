@@ -367,19 +367,11 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 }
 
 func (h *Hub) enqueueEvent(ctx context.Context, endpointID string, env contract.EventEnvelope) {
-	sessionID := endpointID
 	text := string(env.Data)
 	var payload struct {
-		SessionID string `json:"session_id"`
-		ChatID    any    `json:"chat_id"`
-		Text      string `json:"text"`
+		Text string `json:"text"`
 	}
 	if len(env.Data) > 0 && json.Unmarshal(env.Data, &payload) == nil {
-		if payload.SessionID != "" {
-			sessionID = endpointID + ":" + payload.SessionID
-		} else if payload.ChatID != nil {
-			sessionID = fmt.Sprintf("%s:%v", endpointID, payload.ChatID)
-		}
 		if payload.Text != "" {
 			text = payload.Text
 		}
@@ -393,7 +385,6 @@ func (h *Hub) enqueueEvent(ctx context.Context, endpointID string, env contract.
 		EventID:    env.EventID,
 		EventName:  env.EventName,
 		Cursor:     env.Cursor,
-		SessionID:  sessionID,
 		Text:       text,
 		RawData:    env.Data,
 		Timestamp:  ts,

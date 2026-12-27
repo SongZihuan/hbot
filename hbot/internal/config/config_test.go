@@ -33,4 +33,10 @@ func TestSaveDefaultAndLoad(t *testing.T) {
 	if len(cfg.Bots) != 1 || cfg.Bots[0].ID != "default" || cfg.Bots[0].LLM.Provider != "openai" {
 		t.Fatalf("unexpected cfg: %+v", cfg)
 	}
+	if !cfg.Bots[0].Starter.NotesEnabled() || !cfg.Bots[0].Starter.WorkboardEnabled() || !cfg.Bots[0].Starter.ClockEnabled() {
+		t.Fatalf("expected starter MCPs enabled by default: %+v", cfg.Bots[0].Starter)
+	}
+	if len(cfg.Bots[0].Hooks) != 3 {
+		t.Fatalf("expected 3 default hooks, got %+v", cfg.Bots[0].Hooks)
+	}
 }

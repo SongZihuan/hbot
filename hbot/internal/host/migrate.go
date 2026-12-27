@@ -12,7 +12,7 @@ import (
 	"strings"
 )
 
-var bundleTopEntries = []string{"manifest.json", "state.db", "memory"}
+var bundleTopEntries = []string{"manifest.json", "state.db", "memory", "workboard.json", "clock.json"}
 
 // ExportBundle packs a bot's light state bundle (manifest.json, state.db, memory/)
 // into outTarGz. Runtime lock files, SQLite WAL sidecars, and vault secrets are excluded.
@@ -168,7 +168,7 @@ func ImportBundle(inTarGz, botDir string) error {
 }
 
 func isAllowedBundlePath(rel string) bool {
-	if rel == "manifest.json" || rel == "state.db" || rel == "memory" {
+	if rel == "manifest.json" || rel == "state.db" || rel == "memory" || rel == "workboard.json" || rel == "clock.json" {
 		return true
 	}
 	return strings.HasPrefix(rel, "memory"+string(os.PathSeparator))

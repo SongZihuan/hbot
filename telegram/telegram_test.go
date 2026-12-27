@@ -145,3 +145,45 @@ func TestServerSendMessageAndEventsPoll(t *testing.T) {
 		t.Fatalf("ServeStream: %v", err)
 	}
 }
+
+func TestServerCursorSurvivesRestart(t *testing.T) {
+	newSrv := func() *Server {
+		t.Helper()
+		hc := &http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				body := `{"ok":true,"result":{"id":1,"is_bot":true,"first_name":"hbot","username":"hbot_test"}}`
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(body)),
+					Request:    r,
+				}, nil
+			}),
+		}
+		s, err := New(Config{
+			BotToken:       "123:test-token",
+			AllowedChatIDs: []int64{42},
+			APIBaseURL:     "https://telegram.test",
+			HTTPClient:     hc,
+		})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		return s
+	}
+
+	s1 := newSrv()
+	s1.HandleUpdate(&models.Update{ID: 100, Message: &models.Message{ID: 1, Chat: models.Chat{ID: 42}, Text: "before restart"}})
+	evs1, next1, _, _ := s1.sliceEvents("", 10)
+	if len(evs1) != 1 || next1 != "100" {
+		t.Fatalf("expected cursor 100 from update.ID, got evs=%+v next=%q", evs1, next1)
+	}
+
+	// Simulate restart: brand new Server instance polled with persisted cursor "100".
+	s2 := newSrv()
+	s2.HandleUpdate(&models.Update{ID: 101, Message: &models.Message{ID: 2, Chat: models.Chat{ID: 42}, Text: "after restart"}})
+	evs2, next2, _, _ := s2.sliceEvents(next1, 10)
+	if len(evs2) != 1 || next2 != "101" || !strings.Contains(string(evs2[0].Data), `"after restart"`) {
+		t.Fatalf("expected update 101 after restart without dropping messages, got evs=%+v next=%q", evs2, next2)
+	}
+}

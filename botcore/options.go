@@ -10,6 +10,7 @@ type options struct {
 	endpoints []EndpointConfig
 	model     contract.Model
 	memory    contract.MemoryStore
+	triage    EventTriage
 	logger    *slog.Logger
 }
 
@@ -41,10 +42,17 @@ func WithModel(m contract.Model) Option {
 	}
 }
 
-// WithMemory overrides the built-in SQLite + Markdown MemoryStore.
+// WithMemory overrides the built-in SQLite MemoryStore.
 func WithMemory(s contract.MemoryStore) Option {
 	return func(o *options) {
 		o.memory = s
+	}
+}
+
+// WithTriage overrides the default event triage dispatcher.
+func WithTriage(t EventTriage) Option {
+	return func(o *options) {
+		o.triage = t
 	}
 }
 

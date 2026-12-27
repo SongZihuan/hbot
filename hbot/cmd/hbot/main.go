@@ -153,6 +153,37 @@ func newRootCmd() *cobra.Command {
 		},
 	)
 
+	hookCmd := &cobra.Command{Use: "hook", Short: "Inspect or remove persisted bot lifecycle hooks"}
+	hookCmd.AddCommand(
+		&cobra.Command{
+			Use:   "list <bot_id>",
+			Short: "List mounted lifecycle hooks for a bot",
+			Args:  cobra.ExactArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				hooks, err := app.HookList(cmd.Context(), homeDir, configPath, args[0])
+				if err != nil {
+					return err
+				}
+				for _, h := range hooks {
+					fmt.Printf("%s\t%s\t%s\torder=%d\n", h.ID, h.Slot, h.Tool, h.Order)
+				}
+				return nil
+			},
+		},
+		&cobra.Command{
+			Use:   "delete <bot_id> <hook_id>",
+			Short: "Remove a mounted lifecycle hook for a bot",
+			Args:  cobra.ExactArgs(2),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				if err := app.HookDelete(cmd.Context(), homeDir, configPath, args[0], args[1]); err != nil {
+					return err
+				}
+				fmt.Printf("deleted hook %s for %s\n", args[1], args[0])
+				return nil
+			},
+		},
+	)
+
 	versionCmd := &cobra.Command{
 		Use:   "version",
 		Short: "Print hbot version",
@@ -161,6 +192,6 @@ func newRootCmd() *cobra.Command {
 		},
 	}
 
-	root.AddCommand(initCmd, validateCmd, startCmd, botCmd, vaultCmd, migrateCmd, versionCmd)
+	root.AddCommand(initCmd, validateCmd, startCmd, botCmd, hookCmd, vaultCmd, migrateCmd, versionCmd)
 	return root
 }

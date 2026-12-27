@@ -10,14 +10,14 @@ import (
 	"github.com/SongZihuan/hbot/contract"
 )
 
-// Budget bounds a single reasoning turn / wakeup execution.
+// Budget bounds a single wake cycle execution.
 type Budget struct {
 	MaxSteps  int
 	MaxTokens int
 	Timeout   time.Duration
 }
 
-// BudgetTracker tracks consumption against a Budget for one wakeup turn.
+// BudgetTracker tracks consumption against a Budget for one wake cycle.
 type BudgetTracker struct {
 	budget Budget
 	steps  int
@@ -25,7 +25,7 @@ type BudgetTracker struct {
 	start  time.Time
 }
 
-// NewBudgetTracker creates a new tracker for a wakeup turn.
+// NewBudgetTracker creates a new tracker for a wake cycle.
 func NewBudgetTracker(b Budget) *BudgetTracker {
 	return &BudgetTracker{
 		budget: b,
@@ -65,16 +65,43 @@ func (t *BudgetTracker) Steps() int { return t.steps }
 // Tokens returns how many tokens have been consumed.
 func (t *BudgetTracker) Tokens() int { return t.tokens }
 
-// IncomingEvent is a normalized wakeup signal entering the reasoning loop.
+// IncomingEvent is a normalized wakeup signal entering the single-mind bot inbox.
 type IncomingEvent struct {
 	EndpointID string          `json:"endpoint_id"`
 	EventID    string          `json:"event_id"`
 	EventName  string          `json:"event_name"`
 	Cursor     string          `json:"cursor,omitempty"`
-	SessionID  string          `json:"session_id,omitempty"`
 	Text       string          `json:"text"`
 	RawData    json.RawMessage `json:"raw_data,omitempty"`
 	Timestamp  time.Time       `json:"timestamp"`
+}
+
+// TriageAction specifies how an inbound event should be scheduled relative to the main loop.
+type TriageAction string
+
+const (
+	TriageInterrupt TriageAction = "interrupt"
+	TriageInject    TriageAction = "inject"
+	TriageNextTurn  TriageAction = "next_turn"
+	TriagePassive   TriageAction = "passive"
+	TriageDrop      TriageAction = "drop"
+)
+
+// Valid reports whether a is a known triage action.
+func (a TriageAction) Valid() bool {
+	switch a {
+	case TriageInterrupt, TriageInject, TriageNextTurn, TriagePassive, TriageDrop:
+		return true
+	default:
+		return false
+	}
+}
+
+// TriageInput carries context presented to an EventTriage classifier when a new event arrives.
+type TriageInput struct {
+	Event           IncomingEvent
+	EngineBusy      bool
+	CurrentActivity string
 }
 
 // ToolBinding maps a model-visible qualified tool name back to its endpoint and original tool name.

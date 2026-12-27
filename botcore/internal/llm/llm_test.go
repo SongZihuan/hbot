@@ -194,3 +194,73 @@ func TestIsLoopbackHTTP(t *testing.T) {
 		}
 	}
 }
+
+func TestDecodeSchemaMapSanitizesForOpenAI(t *testing.T) {
+	raw := json.RawMessage(`{
+		"$schema": "https://json-schema.org/draft/2020-12/schema",
+		"type": "object",
+		"additionalProperties": false,
+		"properties": {
+			"names": {"type": ["null", "array"], "items": {"type": "string"}},
+			"title": {"type": ["null", "string"]},
+			"args":  {"type": "object", "additionalProperties": false},
+			"steps": {
+				"type": "array",
+				"items": {
+					"type": "object",
+					"properties": {
+						"meta": {"type": "object"}
+					}
+				}
+			}
+		}
+	}`)
+	got := decodeSchemaMap(raw)
+	if _, ok := got["$schema"]; ok {
+		t.Fatal("expected $schema stripped")
+	}
+	if _, ok := got["additionalProperties"]; ok {
+		t.Fatal("expected additionalProperties stripped")
+	}
+	props := got["properties"].(map[string]any)
+	if props["names"].(map[string]any)["type"] != "array" {
+		t.Fatalf("expected names.type=array, got %v", props["names"])
+	}
+	if props["title"].(map[string]any)["type"] != "string" {
+		t.Fatalf("expected title.type=string, got %v", props["title"])
+	}
+	if _, ok := props["args"].(map[string]any)["properties"].(map[string]any); !ok {
+		t.Fatalf("expected args.properties map, got %v", props["args"])
+	}
+	stepItems := props["steps"].(map[string]any)["items"].(map[string]any)
+	meta := stepItems["properties"].(map[string]any)["meta"].(map[string]any)
+	if _, ok := meta["properties"].(map[string]any); !ok {
+		t.Fatalf("expected nested meta.properties map, got %v", meta)
+	}
+	// Empty object schema without properties gets properties:{}.
+	empty := decodeSchemaMap(json.RawMessage(`{"type":"object","additionalProperties":false}`))
+	if _, ok := empty["properties"].(map[string]any); !ok {
+		t.Fatalf("expected empty object to have properties map, got %v", empty)
+	}
+}
+
+func TestOpenAIErrorIncludesBody(t *testing.T) {
+	hc := mockHTTPClient(func(_ *http.Request) (int, string) {
+		return http.StatusBadRequest, `{"error":{"message":"invalid schema for tool foo","type":"invalid_request_error"}}`
+	})
+	m, err := NewModel(Config{
+		Provider:   "openai",
+		Model:      "gpt-4o-mini",
+		BaseURL:    "https://openai.test/v1",
+		HTTPClient: hc,
+	})
+	if err != nil {
+		t.Fatalf("NewModel: %v", err)
+	}
+	_, err = m.Generate(context.Background(), contract.ModelRequest{
+		Messages: []contract.Message{{Role: contract.RoleUser, Content: "hi"}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "invalid schema for tool foo") {
+		t.Fatalf("expected error body surfaced, got %v", err)
+	}
+}

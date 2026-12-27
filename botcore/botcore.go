@@ -13,7 +13,7 @@ import (
 	"github.com/SongZihuan/hbot/contract"
 )
 
-// Instance is a single self-contained Bot microkernel runtime.
+// Instance is a single self-contained single-mind Bot microkernel runtime.
 type Instance struct {
 	cfg     Config
 	logger  *slog.Logger
@@ -26,7 +26,7 @@ type Instance struct {
 	closed  bool
 }
 
-// New constructs a botcore Instance with built-in memory, MCP hub, and core Engine.
+// New constructs a botcore Instance with built-in memory, MCP hub, and single-mind core Engine.
 func New(cfg Config, opts ...Option) (*Instance, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
@@ -73,6 +73,26 @@ func New(cfg Config, opts ...Option) (*Instance, error) {
 		model = built
 	}
 
+	triage := o.triage
+	if triage == nil && cfg.TriageLLM != nil {
+		triageModel, err := llm.NewModel(llm.Config{
+			Provider:     cfg.TriageLLM.Provider,
+			Model:        cfg.TriageLLM.Model,
+			BaseURL:      cfg.TriageLLM.BaseURL,
+			WireMode:     cfg.TriageLLM.WireMode,
+			MaxTokens:    cfg.TriageLLM.MaxTokens,
+			AuthInjector: cfg.TriageLLM.AuthInjector,
+			HTTPClient:   cfg.TriageLLM.HTTPClient,
+		})
+		if err != nil {
+			if ownMem {
+				_ = mem.Close()
+			}
+			return nil, fmt.Errorf("botcore: init triage llm: %w", err)
+		}
+		triage = core.NewModelTriage(triageModel)
+	}
+
 	epConfigs := make([]mcpclient.EndpointConfig, 0, len(o.endpoints))
 	for _, ep := range o.endpoints {
 		epConfigs = append(epConfigs, mcpclient.EndpointConfig{
@@ -96,16 +116,27 @@ func New(cfg Config, opts ...Option) (*Instance, error) {
 
 	engine := core.NewEngine(core.EngineDeps{
 		Config: core.EngineConfig{
-			BotID:        cfg.BotID,
-			SystemPrompt: cfg.SystemPrompt,
-			MaxSteps:     cfg.MaxSteps,
-			MaxTokens:    cfg.MaxTokens,
-			HistoryLimit: cfg.HistoryLimit,
-			TurnTimeout:  cfg.TurnTimeout,
+			BotID:              cfg.BotID,
+			SystemPrompt:       cfg.SystemPrompt,
+			MaxSteps:           cfg.MaxSteps,
+			MaxTokens:          cfg.MaxTokens,
+			TimelineLimit:      cfg.TimelineLimit,
+			CompactThreshold:   cfg.CompactThreshold,
+			TurnTimeout:        cfg.TurnTimeout,
+			MaxToolOutputBytes: cfg.MaxToolOutputBytes,
+			MaxInboxAttempts:   cfg.MaxInboxAttempts,
+			MaxSleepRejects:    cfg.MaxSleepRejects,
+			InterruptGrace:     cfg.InterruptGrace,
+			PassiveMaxBatch:    cfg.PassiveMaxBatch,
+			PassiveMaxWait:     cfg.PassiveMaxWait,
+			DisableSelfMount:   cfg.DisableSelfMount,
+			DefaultHooks:       cfg.DefaultHooks,
+			DefaultRoutines:    cfg.DefaultRoutines,
 		},
 		Model:  model,
 		Memory: mem,
 		Hub:    hub,
+		Triage: triage,
 		Logger: logger,
 	})
 
@@ -136,7 +167,7 @@ func (i *Instance) Start(ctx context.Context) error {
 	return nil
 }
 
-// Run starts MCP endpoints and processes incoming events until ctx is cancelled.
+// Run starts MCP endpoints and runs the Actor event/work dual-loop until ctx is cancelled.
 func (i *Instance) Run(ctx context.Context) error {
 	if err := i.Start(ctx); err != nil {
 		return err
@@ -144,7 +175,7 @@ func (i *Instance) Run(ctx context.Context) error {
 	return i.engine.Run(ctx)
 }
 
-// HandleEvent runs one reasoning wakeup turn for ev.
+// HandleEvent runs one synchronous wake cycle for ev.
 func (i *Instance) HandleEvent(ctx context.Context, ev IncomingEvent) error {
 	i.mu.Lock()
 	closed := i.closed
@@ -155,9 +186,39 @@ func (i *Instance) HandleEvent(ctx context.Context, ev IncomingEvent) error {
 	return i.engine.HandleEvent(ctx, ev)
 }
 
-// ListTools returns all currently discovered qualified MCP tool specs.
+// ListTools returns all exposed tool specs (MCP tools, kernel meta-tools, and routines).
 func (i *Instance) ListTools() []contract.ToolSpec {
 	return i.engine.ListTools()
+}
+
+// ListHooks returns persisted lifecycle hooks for slot (or all slots if empty).
+func (i *Instance) ListHooks(ctx context.Context, slot HookSlot) ([]HookSpec, error) {
+	return i.engine.ListHooks(ctx, slot)
+}
+
+// DeleteHook removes a persisted lifecycle hook by ID.
+func (i *Instance) DeleteHook(ctx context.Context, id string) error {
+	return i.engine.DeleteHook(ctx, id)
+}
+
+// ListSavedHooks opens a bot's state bundle offline and lists persisted lifecycle hooks.
+func ListSavedHooks(ctx context.Context, botID, dataDir string) ([]HookSpec, error) {
+	mem, err := memory.Open(botID, dataDir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = mem.Close() }()
+	return mem.ListHooks(ctx, "")
+}
+
+// DeleteSavedHook opens a bot's state bundle offline and removes a hook by ID.
+func DeleteSavedHook(ctx context.Context, botID, dataDir, hookID string) error {
+	mem, err := memory.Open(botID, dataDir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = mem.Close() }()
+	return mem.DeleteHook(ctx, hookID)
 }
 
 // Close shuts down MCP sessions and closes owned memory storage.

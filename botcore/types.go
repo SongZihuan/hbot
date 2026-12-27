@@ -13,13 +13,35 @@ import (
 type (
 	IncomingEvent = core.IncomingEvent
 	EndpointKind  = mcpclient.EndpointKind
+	HookSlot      = contract.HookSlot
+	HookSpec      = contract.HookSpec
+	RoutineStep   = contract.RoutineStep
+	RoutineSpec   = contract.RoutineSpec
+	TriageAction  = core.TriageAction
+	TriageInput   = core.TriageInput
+	EventTriage   = core.EventTriage
 )
 
 const (
 	EndpointHTTP     = mcpclient.EndpointHTTP
 	EndpointStdio    = mcpclient.EndpointStdio
 	EndpointEmbedded = mcpclient.EndpointEmbedded
+
+	HookBeforeSystem = contract.HookBeforeSystem
+	HookBeforeWake   = contract.HookBeforeWake
+	HookBeforeSleep  = contract.HookBeforeSleep
+
+	TriageInterrupt = core.TriageInterrupt
+	TriageInject    = core.TriageInject
+	TriageNextTurn  = core.TriageNextTurn
+	TriagePassive   = core.TriagePassive
+	TriageDrop      = core.TriageDrop
 )
+
+// NewModelTriage constructs a lightweight model-backed EventTriage dispatcher.
+func NewModelTriage(m contract.Model) EventTriage {
+	return core.NewModelTriage(m)
+}
 
 // EndpointConfig describes one external or embedded MCP endpoint.
 type EndpointConfig struct {

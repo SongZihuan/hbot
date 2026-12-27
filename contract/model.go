@@ -38,8 +38,9 @@ type ToolResult struct {
 	IsError    bool   `json:"is_error,omitempty"`
 }
 
-// Message is a single turn in a conversation history.
+// Message is a single entry in the bot's unified timeline.
 type Message struct {
+	ID         int64       `json:"id,omitempty"`
 	Role       Role        `json:"role"`
 	Content    string      `json:"content,omitempty"`
 	ToolCalls  []ToolCall  `json:"tool_calls,omitempty"`

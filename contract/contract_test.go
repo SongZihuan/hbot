@@ -80,3 +80,93 @@ func TestModelRequestRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected model request: %+v", got)
 	}
 }
+
+func TestSingleMindContractRoundTrip(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Millisecond)
+
+	ev := contract.InboxEvent{
+		ID:         7,
+		EndpointID: "tg",
+		EventID:    "tg-1",
+		EventName:  "telegram.message.received",
+		Cursor:     "101",
+		Text:       "hello",
+		RawData:    json.RawMessage(`{"chat_id":1,"text":"hello"}`),
+		Status:     contract.InboxUnread,
+		Policy:     "inject",
+		Attempts:   1,
+		Timestamp:  now,
+		ReceivedAt: now,
+	}
+	rawEv, err := json.Marshal(ev)
+	if err != nil {
+		t.Fatalf("marshal InboxEvent: %v", err)
+	}
+	var gotEv contract.InboxEvent
+	if err := json.Unmarshal(rawEv, &gotEv); err != nil {
+		t.Fatalf("unmarshal InboxEvent: %v", err)
+	}
+	if gotEv.ID != 7 || gotEv.Status != contract.InboxUnread || gotEv.Cursor != "101" {
+		t.Fatalf("unexpected InboxEvent: %+v", gotEv)
+	}
+
+	hook := contract.HookSpec{
+		ID:           "wake_notes",
+		Slot:         contract.HookBeforeWake,
+		Tool:         "notes__search",
+		ArgsTemplate: json.RawMessage(`{"query":"{{event.text}}"}`),
+		Order:        10,
+		TimeoutMs:    3000,
+		MaxBytes:     4096,
+		UpdatedAt:    now,
+	}
+	rawHook, err := json.Marshal(hook)
+	if err != nil {
+		t.Fatalf("marshal HookSpec: %v", err)
+	}
+	var gotHook contract.HookSpec
+	if err := json.Unmarshal(rawHook, &gotHook); err != nil {
+		t.Fatalf("unmarshal HookSpec: %v", err)
+	}
+	if !gotHook.Slot.Valid() || gotHook.Tool != "notes__search" || gotHook.Order != 10 {
+		t.Fatalf("unexpected HookSpec: %+v", gotHook)
+	}
+
+	routine := contract.RoutineSpec{
+		Name:           "wake_brief",
+		Description:    "summary before wake",
+		InputSchema:    json.RawMessage(`{"type":"object"}`),
+		Steps:          []contract.RoutineStep{{ID: "t", Tool: "clock__now", Args: json.RawMessage(`{}`), OnError: "continue"}},
+		OutputTemplate: "Now: {{steps.t}}",
+		UpdatedAt:      now,
+	}
+	rawRoutine, err := json.Marshal(routine)
+	if err != nil {
+		t.Fatalf("marshal RoutineSpec: %v", err)
+	}
+	var gotRoutine contract.RoutineSpec
+	if err := json.Unmarshal(rawRoutine, &gotRoutine); err != nil {
+		t.Fatalf("unmarshal RoutineSpec: %v", err)
+	}
+	if gotRoutine.Name != "wake_brief" || len(gotRoutine.Steps) != 1 || gotRoutine.Steps[0].OnError != "continue" {
+		t.Fatalf("unexpected RoutineSpec: %+v", gotRoutine)
+	}
+
+	sum := contract.TimelineSummary{
+		Summary:       "did stuff",
+		CompactedUpTo: 12,
+		StepCount:     5,
+		UpdatedAt:     now,
+	}
+	rawSum, err := json.Marshal(sum)
+	if err != nil {
+		t.Fatalf("marshal TimelineSummary: %v", err)
+	}
+	var gotSum contract.TimelineSummary
+	if err := json.Unmarshal(rawSum, &gotSum); err != nil {
+		t.Fatalf("unmarshal TimelineSummary: %v", err)
+	}
+	if gotSum.CompactedUpTo != 12 || gotSum.StepCount != 5 || gotSum.Summary != "did stuff" {
+		t.Fatalf("unexpected TimelineSummary: %+v", gotSum)
+	}
+}

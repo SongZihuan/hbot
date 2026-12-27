@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -32,16 +34,18 @@ type pollResult struct {
 }
 
 type mockMCPServer struct {
+	name    string
 	srv     *mcp.Server
 	mu      sync.Mutex
 	events  []contract.EventEnvelope
 	replied []string
 }
 
-func newMockMCPServer(t *testing.T) *mockMCPServer {
+func newMockMCPServer(t *testing.T, name, eventName string) *mockMCPServer {
 	t.Helper()
 	m := &mockMCPServer{
-		srv: mcp.NewServer(&mcp.Implementation{Name: "mock-im", Version: "1.0.0"}, nil),
+		name: name,
+		srv:  mcp.NewServer(&mcp.Implementation{Name: name, Version: "1.0.0"}, nil),
 	}
 	type sendArgs struct {
 		Text string `json:"text"`
@@ -57,13 +61,21 @@ func newMockMCPServer(t *testing.T) *mockMCPServer {
 			Content: []mcp.Content{&mcp.TextContent{Text: "sent:" + args.Text}},
 		}, nil, nil
 	})
+	mcp.AddTool(m.srv, &mcp.Tool{
+		Name:        "wake_note",
+		Description: "provide wake context note",
+	}, func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+		return &mcp.CallToolResult{
+			Content: []mcp.Content{&mcp.TextContent{Text: "WAKE_HOOK_CONTEXT_OK"}},
+		}, nil, nil
+	})
 
 	if err := mcp.AddReceivingCustomMethod(m.srv, contract.MethodEventsList,
 		func(_ context.Context, _ *mcp.ServerSession, _ *listParams) (*listResult, error) {
 			return &listResult{
 				EventListResult: contract.EventListResult{
 					Events: []contract.EventDef{
-						{Name: "msg.received", DeliveryModes: []contract.EventDeliveryMode{contract.EventDeliveryPoll}},
+						{Name: eventName, DeliveryModes: []contract.EventDeliveryMode{contract.EventDeliveryPoll}},
 					},
 				},
 			}, nil
@@ -99,7 +111,7 @@ func newMockMCPServer(t *testing.T) *mockMCPServer {
 	return m
 }
 
-func (m *mockMCPServer) Name() string { return "mock-im" }
+func (m *mockMCPServer) Name() string { return m.name }
 
 func (m *mockMCPServer) ServeStream(ctx context.Context, rw io.ReadWriteCloser) error {
 	ss, err := m.srv.Connect(ctx, &mcp.IOTransport{Reader: rw, Writer: rw}, nil)
@@ -111,13 +123,13 @@ func (m *mockMCPServer) ServeStream(ctx context.Context, rw io.ReadWriteCloser) 
 	return nil
 }
 
-func (m *mockMCPServer) push(id, cursor, text string) {
+func (m *mockMCPServer) push(id, eventName, cursor, text string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	raw, _ := json.Marshal(map[string]any{"session_id": "chat-1", "text": text})
+	raw, _ := json.Marshal(map[string]any{"chat_id": "chat-1", "text": text})
 	m.events = append(m.events, contract.EventEnvelope{
 		EventID:   id,
-		EventName: "msg.received",
+		EventName: eventName,
 		Cursor:    cursor,
 		Timestamp: time.Now().UTC(),
 		Data:      raw,
@@ -132,10 +144,26 @@ func (m *mockMCPServer) replies() []string {
 	return out
 }
 
+var inboxIDRe = regexp.MustCompile(`inbox_id=(\d+)`)
+
+func extractInboxIDs(text string) []int64 {
+	matches := inboxIDRe.FindAllStringSubmatch(text, -1)
+	var out []int64
+	for _, m := range matches {
+		if id, err := strconv.ParseInt(m[1], 10, 64); err == nil {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 type e2eModel struct {
 	mu           sync.Mutex
 	seenHistory  []string
+	sawWakeHook  bool
 	calledFirst  bool
+	sawCrossEp   bool
+	stepInSecond bool
 }
 
 func (m *e2eModel) Generate(_ context.Context, req contract.ModelRequest) (*contract.ModelResponse, error) {
@@ -145,27 +173,39 @@ func (m *e2eModel) Generate(_ context.Context, req contract.ModelRequest) (*cont
 	last := req.Messages[len(req.Messages)-1]
 	if last.Role == contract.RoleUser {
 		m.seenHistory = append(m.seenHistory, last.Content)
+		if strings.Contains(last.Content, "WAKE_HOOK_CONTEXT_OK") {
+			m.sawWakeHook = true
+		}
+		ids := extractInboxIDs(last.Content)
+		rawIDs, _ := json.Marshal(map[string]any{"event_ids": ids})
 		if !m.calledFirst {
 			m.calledFirst = true
 			return &contract.ModelResponse{
 				ToolCalls: []contract.ToolCall{
 					{ID: "t1", Name: "im__send_message", Arguments: json.RawMessage(`{"text":"hello back"}`)},
+					{ID: "m1", Name: "inbox__mark_read", Arguments: rawIDs},
 				},
 				Usage:      contract.Usage{TotalTokens: 12},
 				StopReason: contract.StopReasonToolUse,
 			}, nil
 		}
-		// Second wakeup after restart should see previous conversation messages!
-		for _, msg := range req.Messages {
-			if strings.Contains(msg.Content, "first ping") {
-				return &contract.ModelResponse{
-					Content:    "remembered first ping",
-					Usage:      contract.Usage{TotalTokens: 10},
-					StopReason: contract.StopReasonEndTurn,
-				}, nil
+		// Second wakeup arrives from a DIFFERENT endpoint ("work") after restart,
+		// and MUST still see the earlier "im" endpoint event in the single-mind timeline!
+		if !m.stepInSecond {
+			m.stepInSecond = true
+			for _, msg := range req.Messages {
+				if strings.Contains(msg.Content, "first ping") {
+					m.sawCrossEp = true
+				}
 			}
+			return &contract.ModelResponse{
+				ToolCalls: []contract.ToolCall{
+					{ID: "m2", Name: "inbox__mark_read", Arguments: rawIDs},
+				},
+				Usage:      contract.Usage{TotalTokens: 10},
+				StopReason: contract.StopReasonToolUse,
+			}, nil
 		}
-		return &contract.ModelResponse{Content: "forgot history"}, nil
 	}
 	return &contract.ModelResponse{
 		Content:    "done",
@@ -174,12 +214,23 @@ func (m *e2eModel) Generate(_ context.Context, req contract.ModelRequest) (*cont
 	}, nil
 }
 
-func TestBotCoreE2EWithRestartAndDynamicTools(t *testing.T) {
+func TestBotCoreE2ESingleMindRestartHooksAndDynamicTools(t *testing.T) {
 	dir := t.TempDir()
-	mock := newMockMCPServer(t)
-	mock.push("evt-1", "1", "first ping")
+	imMock := newMockMCPServer(t, "im", "msg.received")
+	workMock := newMockMCPServer(t, "work", "task.updated")
+	imMock.push("evt-1", "msg.received", "1", "first ping")
 
 	model := &e2eModel{}
+	defaultHooks := []botcore.HookSpec{
+		{
+			ID:           "wake_im_note",
+			Slot:         botcore.HookBeforeWake,
+			Tool:         "im__wake_note",
+			ArgsTemplate: json.RawMessage(`{}`),
+			Order:        1,
+		},
+	}
+
 	ctx1, cancel1 := context.WithCancel(context.Background())
 	inst1, err := botcore.New(botcore.Config{
 		BotID:        "test-bot",
@@ -187,7 +238,12 @@ func TestBotCoreE2EWithRestartAndDynamicTools(t *testing.T) {
 		SystemPrompt: "test",
 		PollInterval: 30 * time.Millisecond,
 		PollWaitSec:  1,
-	}, botcore.WithEmbeddedMCP("im", mock), botcore.WithModel(model))
+		DefaultHooks: defaultHooks,
+	},
+		botcore.WithEmbeddedMCP("im", imMock),
+		botcore.WithEmbeddedMCP("work", workMock),
+		botcore.WithModel(model),
+	)
 	if err != nil {
 		t.Fatalf("botcore.New 1: %v", err)
 	}
@@ -196,26 +252,27 @@ func TestBotCoreE2EWithRestartAndDynamicTools(t *testing.T) {
 
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		if len(mock.replies()) == 1 {
+		if len(imMock.replies()) == 1 {
 			break
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	if got := mock.replies(); len(got) != 1 || got[0] != "hello back" {
+	if got := imMock.replies(); len(got) != 1 || got[0] != "hello back" {
 		t.Fatalf("expected reply 'hello back', got %v", got)
 	}
 
 	// Dynamic tool registration should update ListTools live.
-	mcp.AddTool(mock.srv, &mcp.Tool{Name: "status", Description: "status"},
+	baseTools := len(inst1.ListTools())
+	mcp.AddTool(imMock.srv, &mcp.Tool{Name: "status", Description: "status"},
 		func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "ok"}}}, nil, nil
 		})
 	deadline = time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) && len(inst1.ListTools()) < 2 {
+	for time.Now().Before(deadline) && len(inst1.ListTools()) <= baseTools {
 		time.Sleep(25 * time.Millisecond)
 	}
-	if len(inst1.ListTools()) != 2 {
-		t.Fatalf("expected 2 tools after dynamic add, got %+v", inst1.ListTools())
+	if len(inst1.ListTools()) != baseTools+1 {
+		t.Fatalf("expected %d tools after dynamic add, got %d", baseTools+1, len(inst1.ListTools()))
 	}
 
 	cancel1()
@@ -226,8 +283,8 @@ func TestBotCoreE2EWithRestartAndDynamicTools(t *testing.T) {
 		t.Fatalf("inst1.Close: %v", err)
 	}
 
-	// Restart instance on the same DataDir; replay evt-1 (dedup) and add evt-2.
-	mock.push("evt-2", "2", "do you remember?")
+	// Restart instance on the same DataDir; replay evt-1 (dedup) and push evt-2 from a DIFFERENT endpoint ("work").
+	workMock.push("evt-2", "task.updated", "1", "do you remember im?")
 	ctx2, cancel2 := context.WithCancel(context.Background())
 	inst2, err := botcore.New(botcore.Config{
 		BotID:        "test-bot",
@@ -235,20 +292,24 @@ func TestBotCoreE2EWithRestartAndDynamicTools(t *testing.T) {
 		SystemPrompt: "test",
 		PollInterval: 30 * time.Millisecond,
 		PollWaitSec:  1,
-	}, botcore.WithEmbeddedMCP("im", mock), botcore.WithModel(model))
+		DefaultHooks: defaultHooks,
+	},
+		botcore.WithEmbeddedMCP("im", imMock),
+		botcore.WithEmbeddedMCP("work", workMock),
+		botcore.WithModel(model),
+	)
 	if err != nil {
 		t.Fatalf("botcore.New 2: %v", err)
 	}
 	runErr2 := make(chan error, 1)
 	go func() { runErr2 <- inst2.Run(ctx2) }()
 
-	// Explicitly replay evt-1; it must be ignored by SQLite dedup.
+	// Explicitly replay evt-1; it must be ignored by SQLite inbox dedup.
 	if err := inst2.HandleEvent(ctx2, botcore.IncomingEvent{
 		EndpointID: "im",
 		EventID:    "evt-1",
 		EventName:  "msg.received",
 		Cursor:     "1",
-		SessionID:  "im:chat-1",
 		Text:       "first ping",
 	}); err != nil {
 		t.Fatalf("replay evt-1: %v", err)
@@ -274,10 +335,15 @@ func TestBotCoreE2EWithRestartAndDynamicTools(t *testing.T) {
 
 	model.mu.Lock()
 	defer model.mu.Unlock()
+	if !model.sawWakeHook {
+		t.Fatal("expected before_wake hook output WAKE_HOOK_CONTEXT_OK")
+	}
+	if !model.sawCrossEp {
+		t.Fatalf("expected single-mind timeline continuity across endpoints (im -> work), history=%v", model.seenHistory)
+	}
 	if len(model.seenHistory) != 2 ||
 		!strings.Contains(model.seenHistory[0], "first ping") ||
-		!strings.Contains(model.seenHistory[0], "chat-1") ||
-		!strings.Contains(model.seenHistory[1], "do you remember?") {
+		!strings.Contains(model.seenHistory[1], "do you remember im?") {
 		t.Fatalf("unexpected seenHistory: %v", model.seenHistory)
 	}
 }

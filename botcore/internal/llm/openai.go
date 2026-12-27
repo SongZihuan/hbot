@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -136,7 +137,7 @@ func (a *OpenAIAdapter) generateChatCompletions(ctx context.Context, req contrac
 
 	resp, err := a.client.Chat.Completions.New(ctx, params)
 	if err != nil {
-		return nil, fmt.Errorf("llm/openai chat completions: %w", err)
+		return nil, formatOpenAIError("llm/openai chat completions", err)
 	}
 	out := &contract.ModelResponse{
 		Usage: contract.Usage{
@@ -216,7 +217,7 @@ func (a *OpenAIAdapter) generateResponses(ctx context.Context, req contract.Mode
 
 	resp, err := a.client.Responses.New(ctx, params)
 	if err != nil {
-		return nil, fmt.Errorf("llm/openai responses: %w", err)
+		return nil, formatOpenAIError("llm/openai responses", err)
 	}
 	out := &contract.ModelResponse{
 		Content: resp.OutputText(),
@@ -248,6 +249,26 @@ func (a *OpenAIAdapter) generateResponses(ctx context.Context, req contract.Mode
 	return out, nil
 }
 
+func formatOpenAIError(op string, err error) error {
+	var apiErr *openai.Error
+	if errors.As(err, &apiErr) {
+		detail := strings.TrimSpace(apiErr.RawJSON())
+		if detail == "" {
+			detail = strings.TrimSpace(apiErr.Message)
+		}
+		if detail == "" {
+			detail = strings.TrimSpace(string(apiErr.DumpResponse(true)))
+		}
+		if len(detail) > 1024 {
+			detail = detail[:1024] + "..."
+		}
+		if detail != "" {
+			return fmt.Errorf("%s: %w (body=%s)", op, err, detail)
+		}
+	}
+	return fmt.Errorf("%s: %w", op, err)
+}
+
 func decodeSchemaMap(raw json.RawMessage) map[string]any {
 	if len(raw) == 0 {
 		return map[string]any{"type": "object", "properties": map[string]any{}}
@@ -255,6 +276,46 @@ func decodeSchemaMap(raw json.RawMessage) map[string]any {
 	var m map[string]any
 	if err := json.Unmarshal(raw, &m); err != nil || m == nil {
 		return map[string]any{"type": "object", "properties": map[string]any{}}
+	}
+	return sanitizeSchema(m)
+}
+
+// sanitizeSchema normalizes JSON Schema 2020-12 output (e.g. from google/jsonschema-go)
+// into strict OpenAI / OpenAI-compatible function-calling schemas.
+func sanitizeSchema(m map[string]any) map[string]any {
+	if m == nil {
+		return map[string]any{"type": "object", "properties": map[string]any{}}
+	}
+	delete(m, "$schema")
+	delete(m, "additionalProperties")
+
+	if rawType, ok := m["type"].([]any); ok {
+		chosen := ""
+		for _, elem := range rawType {
+			if s, ok := elem.(string); ok && s != "null" && s != "" {
+				chosen = s
+				break
+			}
+		}
+		if chosen == "" {
+			chosen = "string"
+		}
+		m["type"] = chosen
+	}
+
+	if props, ok := m["properties"].(map[string]any); ok {
+		for k, v := range props {
+			if pm, ok := v.(map[string]any); ok {
+				props[k] = sanitizeSchema(pm)
+			}
+		}
+		m["properties"] = props
+	} else if t, _ := m["type"].(string); t == "object" {
+		m["properties"] = map[string]any{}
+	}
+
+	if items, ok := m["items"].(map[string]any); ok {
+		m["items"] = sanitizeSchema(items)
 	}
 	return m
 }
