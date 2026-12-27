@@ -885,3 +885,40 @@ func TestEngineMidTurnInjectDoesNotBreakParallelToolCalls(t *testing.T) {
 		t.Fatalf("invalid message adjacency in step 2: %+v", msgs)
 	}
 }
+
+func TestEngineStepBudgetSoftLandingReminder(t *testing.T) {
+	var sawWarning bool
+	model := &scriptModel{
+		fn: func(_ context.Context, step int, req contract.ModelRequest) (*contract.ModelResponse, error) {
+			if step <= 3 {
+				return &contract.ModelResponse{
+					ToolCalls: []contract.ToolCall{{ID: "c", Name: "ep__noop", Arguments: json.RawMessage(`{}`)}},
+				}, nil
+			}
+			if step == 4 {
+				last := req.Messages[len(req.Messages)-1]
+				if last.Role == contract.RoleUser && strings.Contains(last.Content, "[budget warning]") && strings.Contains(last.Content, "2 step(s) remaining") {
+					sawWarning = true
+				}
+				return &contract.ModelResponse{
+					ToolCalls: []contract.ToolCall{{ID: "m", Name: "inbox__mark_read", Arguments: json.RawMessage(`{"event_ids":[1]}`)}},
+				}, nil
+			}
+			return &contract.ModelResponse{Content: "wrapped up cleanly"}, nil
+		},
+	}
+	hub := &fakeHub{
+		tools: []contract.ToolSpec{{Name: "ep__noop"}},
+	}
+	eng := NewEngine(EngineDeps{
+		Config: EngineConfig{BotID: "b1", MaxSteps: 5},
+		Model:  model,
+		Hub:    hub,
+	})
+	if err := eng.HandleEvent(context.Background(), IncomingEvent{EndpointID: "ep", EventID: "e-wrap", EventName: "msg", Text: "big task"}); err != nil {
+		t.Fatalf("expected clean wrap-up before hitting max steps, got %v", err)
+	}
+	if !sawWarning {
+		t.Fatal("expected [budget warning] with 2 step(s) remaining on step 4")
+	}
+}

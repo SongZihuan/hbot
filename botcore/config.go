@@ -43,7 +43,7 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("%w: data dir is required", contract.ErrInvalidConfig)
 	}
 	if c.MaxSteps <= 0 {
-		c.MaxSteps = 12
+		c.MaxSteps = 32
 	}
 	if c.TimelineLimit <= 0 {
 		if c.HistoryLimit > 0 {

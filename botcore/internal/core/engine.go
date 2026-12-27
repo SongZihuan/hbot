@@ -89,7 +89,7 @@ type Engine struct {
 func NewEngine(deps EngineDeps) *Engine {
 	cfg := deps.Config
 	if cfg.MaxSteps <= 0 {
-		cfg.MaxSteps = 12
+		cfg.MaxSteps = 32
 	}
 	if cfg.TimelineLimit <= 0 {
 		cfg.TimelineLimit = 40
@@ -507,6 +507,7 @@ func (e *Engine) runWakeCycle(ctx context.Context, batch []contract.InboxEvent) 
 	})
 
 	sleepRejects := 0
+	budgetWarned := false
 	var finalNote string
 
 	drainMidTurn := func() error {
@@ -774,6 +775,23 @@ func (e *Engine) runWakeCycle(ctx context.Context, batch []contract.InboxEvent) 
 			if derr := drainMidTurn(); derr != nil {
 				failRemaining(derr)
 				return derr
+			}
+		}
+
+		// Soft-landing reminder: warn the agent once when <= 2 steps remain so it can wrap up cleanly.
+		if e.cfg.MaxSteps >= 4 && !budgetWarned {
+			remaining := e.cfg.MaxSteps - budget.Steps()
+			if remaining > 0 && remaining <= 2 {
+				budgetWarned = true
+				messages = append(messages, contract.Message{
+					Role: contract.RoleUser,
+					Content: fmt.Sprintf(
+						"[budget warning] You have only %d step(s) remaining in this wake cycle (%d/%d used). Wrap up now: record any unfinished work on your workboard, send a status update if needed, call inbox__mark_read for delivered events, and stop calling tools to sleep.",
+						remaining, budget.Steps(), e.cfg.MaxSteps,
+					),
+					CreatedAt: time.Now().UTC(),
+				})
+				e.logger.Info("core: injected step budget warning", "remaining", remaining, "max_steps", e.cfg.MaxSteps)
 			}
 		}
 	}

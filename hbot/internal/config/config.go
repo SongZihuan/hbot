@@ -150,7 +150,7 @@ func DefaultConfig(homeDir string) Config {
 			{
 				ID:               "default",
 				SystemPrompt:     "You are a concise, reliable digital teammate. Track ongoing cross-channel work on your workboard, keep long-term rules/notes updated, and confirm delivered events via inbox__mark_read before sleeping.",
-				MaxSteps:         12,
+				MaxSteps:         32,
 				TimelineLimit:    40,
 				CompactThreshold: 50,
 				PollInterval:     "2s",
@@ -287,7 +287,7 @@ func (c *Config) Validate() error {
 		seen[b.ID] = struct{}{}
 
 		if b.MaxSteps <= 0 {
-			b.MaxSteps = 12
+			b.MaxSteps = 32
 		}
 		if b.PollInterval != "" {
 			if _, err := time.ParseDuration(b.PollInterval); err != nil {
