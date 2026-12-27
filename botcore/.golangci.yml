@@ -12,8 +12,6 @@ linters:
           files:
             - "**/internal/core/**/*.go"
           deny:
-            - pkg: "github.com/SongZihuan/hbot/botcore/internal/loop"
-              desc: "internal/core 必须处于底层，禁止依赖 internal/loop"
             - pkg: "github.com/SongZihuan/hbot/botcore/internal/llm"
               desc: "internal/core 必须处于底层，禁止依赖 internal/llm"
             - pkg: "github.com/SongZihuan/hbot/botcore/internal/memory"

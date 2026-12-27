@@ -11,8 +11,7 @@ HBot（宿主二进制与控制面底座：hbot/cmd/hbot + hbot/internal/{config
   └── 按配置接入外部标准 MCP 端点（hbots /mcp、独立 IM MCP Server、SaaS MCP 等）
   ▼
 BotCore（*botcore.Instance，纯 Go 嵌入式单 Bot 微内核库，对外仅暴露根包）
-  ├── Core（botcore/internal/core：领域模型、预算、事件与能力注册表）
-  ├── Loop（botcore/internal/loop：LLM + Harness 推理循环、休眠与唤醒推进）
+  ├── Core（botcore/internal/core：核心引擎 Engine、推理循环、领域模型、预算、事件与能力注册表）
   ├── LLM（botcore/internal/llm：内置 OpenAI/Anthropic 兼容 HTTP+SSE 客户端）
   ├── Memory（botcore/internal/memory：轻状态包 SQLite + Markdown + Checkpoint + Cursor）
   └── MCP Engine（botcore/internal/mcp：Core + subscriptions/listen + events + tasks）
@@ -29,9 +28,8 @@ Contract（github.com/.../hbot/contract：零业务依赖、零 hbots 概念的�
 | **装配宿主** | **应用装配层** | `App` (`hbot/internal/app`) | HBot 唯一总装配层：读取配置，实例化 `vault`、`host`、`botcore`、可选 `telegram` 及外部 MCP 端点传输层。 |
 | **控制面** | **宿主调度器** | `Host` (`hbot/internal/host`) | 管理 `1..N` 个 Bot 实例的启动、停止、健康监测、空闲休眠回收以及轻状态包导出/导入迁移。 |
 | **安全隔离** | **凭据隔离库** | `Vault` (`hbot/internal/vault`) | 通用的实例级凭据存储，按 `(bot_id, endpoint_id)` 隔离保管 Bearer Token、OAuth 2.1 令牌及内嵌模块凭据；仅在传输层注入，`botcore` 推理上下文不可见。 |
-| **内核门面** | **单 Bot 微内核** | `BotCore` (`botcore`, `*botcore.Instance`) | 对标 `botgate` 的纯 Go 嵌入式微内核库，对外仅暴露根包；内聚 `core`、`loop`、`llm`、`memory`、`mcp`，零外部依赖也可完整运行。 |
-| **内核底层** | **核心域** | `Core` (`botcore/internal/core`) | 领域模型、推理预算、事件模型与能力注册表，禁止反向依赖其他 `botcore/internal/*` 同级子包。 |
-| **推理编排** | **推理循环** | `Loop` (`botcore/internal/loop`) | 极简 LLM + Harness 执行循环：消费唤醒事件、加载记忆与 Checkpoint、调用模型与 MCP 工具、落盘后进入休眠。 |
+| **内核门面** | **单 Bot 微内核** | `BotCore` (`botcore`, `*botcore.Instance`) | 对标 `botgate` 的纯 Go 嵌入式微内核库，对外仅暴露根包；内聚 `core`、`llm`、`memory`、`mcp`，零外部依赖也可完整运行。 |
+| **内核核心** | **核心引擎** | `Core` (`botcore/internal/core`, `*core.Engine`) | 核心运行时引擎与领域层：消费唤醒事件、加载记忆与 Checkpoint、调用模型与 MCP 工具、落盘后进入休眠，同时维护推理预算、事件模型与能力注册表；禁止反向依赖其他 `botcore/internal/*` 同级子包。 |
 | **模型接入** | **内置模型客户端** | `LLM` (`botcore/internal/llm`) | 内置于 `botcore` 的纯 HTTP + SSE 模型客户端（兼容 OpenAI / Anthropic 接口），支持通过 Option 按端口替换。 |
 | **状态存储** | **记忆与状态引擎** | `Memory` (`botcore/internal/memory`) | 基于 `modernc.org/sqlite` 与 Markdown 文件管理单 Bot 的轻状态包（上下文、长期记忆、Checkpoint 与事件游标）。 |
 | **协议引擎** | **MCP 客户端引擎** | `MCP Engine` (`botcore/internal/mcp`) | `botcore` 一等公民外部接入引擎，实现标准 MCP 核心协议并按能力协商渐进增强 `subscriptions/listen`、`events` 与 `tasks`。 |

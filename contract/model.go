@@ -83,7 +83,7 @@ type ModelResponse struct {
 
 // Model is the minimal port implemented by LLM communication adapters.
 // Implementations handle only wire serialization and transport; agent loop
-// orchestration belongs inside botcore/internal/loop.
+// orchestration belongs inside botcore/internal/core.
 type Model interface {
 	Generate(ctx context.Context, req ModelRequest) (*ModelResponse, error)
 }

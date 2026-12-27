@@ -6,8 +6,8 @@ import (
 	"log/slog"
 	"sync"
 
+	"github.com/SongZihuan/hbot/botcore/internal/core"
 	"github.com/SongZihuan/hbot/botcore/internal/llm"
-	"github.com/SongZihuan/hbot/botcore/internal/loop"
 	mcpclient "github.com/SongZihuan/hbot/botcore/internal/mcp"
 	"github.com/SongZihuan/hbot/botcore/internal/memory"
 	"github.com/SongZihuan/hbot/contract"
@@ -15,19 +15,18 @@ import (
 
 // Instance is a single self-contained Bot microkernel runtime.
 type Instance struct {
-	cfg      Config
-	logger   *slog.Logger
-	model    contract.Model
-	memory   contract.MemoryStore
-	ownMem   bool
-	hub      *mcpclient.Hub
-	runner   *loop.Runner
-	mu       sync.Mutex
-	started  bool
-	closed   bool
+	cfg     Config
+	logger  *slog.Logger
+	memory  contract.MemoryStore
+	ownMem  bool
+	hub     *mcpclient.Hub
+	engine  *core.Engine
+	mu      sync.Mutex
+	started bool
+	closed  bool
 }
 
-// New constructs a botcore Instance with built-in memory, MCP hub, and Harness loop.
+// New constructs a botcore Instance with built-in memory, MCP hub, and core Engine.
 func New(cfg Config, opts ...Option) (*Instance, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
@@ -95,22 +94,28 @@ func New(cfg Config, opts ...Option) (*Instance, error) {
 		Logger:       logger,
 	})
 
-	runner := loop.NewRunner(loop.Config{
-		SystemPrompt: cfg.SystemPrompt,
-		MaxSteps:     cfg.MaxSteps,
-		MaxTokens:    cfg.MaxTokens,
-		HistoryLimit: cfg.HistoryLimit,
-		TurnTimeout:  cfg.TurnTimeout,
-	}, model, mem, hub, logger)
+	engine := core.NewEngine(core.EngineDeps{
+		Config: core.EngineConfig{
+			BotID:        cfg.BotID,
+			SystemPrompt: cfg.SystemPrompt,
+			MaxSteps:     cfg.MaxSteps,
+			MaxTokens:    cfg.MaxTokens,
+			HistoryLimit: cfg.HistoryLimit,
+			TurnTimeout:  cfg.TurnTimeout,
+		},
+		Model:  model,
+		Memory: mem,
+		Hub:    hub,
+		Logger: logger,
+	})
 
 	return &Instance{
 		cfg:    cfg,
 		logger: logger,
-		model:  model,
 		memory: mem,
 		ownMem: ownMem,
 		hub:    hub,
-		runner: runner,
+		engine: engine,
 	}, nil
 }
 
@@ -136,21 +141,7 @@ func (i *Instance) Run(ctx context.Context) error {
 	if err := i.Start(ctx); err != nil {
 		return err
 	}
-	for {
-		select {
-		case <-ctx.Done():
-			return nil
-		case ev := <-i.hub.Events():
-			if err := i.HandleEvent(ctx, ev); err != nil && ctx.Err() == nil {
-				i.logger.Error("botcore: handle event failed",
-					"bot_id", i.cfg.BotID,
-					"endpoint", ev.EndpointID,
-					"event_id", ev.EventID,
-					"err", err,
-				)
-			}
-		}
-	}
+	return i.engine.Run(ctx)
 }
 
 // HandleEvent runs one reasoning wakeup turn for ev.
@@ -161,12 +152,12 @@ func (i *Instance) HandleEvent(ctx context.Context, ev IncomingEvent) error {
 	if closed {
 		return ErrClosed
 	}
-	return i.runner.HandleEvent(ctx, ev)
+	return i.engine.HandleEvent(ctx, ev)
 }
 
 // ListTools returns all currently discovered qualified MCP tool specs.
 func (i *Instance) ListTools() []contract.ToolSpec {
-	return i.hub.ListTools()
+	return i.engine.ListTools()
 }
 
 // Close shuts down MCP sessions and closes owned memory storage.

@@ -15,8 +15,7 @@ hbot/ （唯一宿主二进制与控制面底座：CLI / 生命周期 / 凭据�
   ├── 装配可选起步平级模块（通过 contract 内嵌标准 MCP 传输）
   │     └── telegram/   官方起步模块：标准 MCP + io.modelcontextprotocol/events（可内嵌亦可独立运行）
   ├── 嵌入 botcore/（纯 Go 嵌入式单 Bot 微内核库，仅暴露根包）
-  │     ├── internal/core/     领域模型、预算、事件与能力注册表（底层零同级 internal 依赖）
-  │     ├── internal/loop/     LLM + Harness 推理循环、上下文管理与休眠唤醒推进
+  │     ├── internal/core/     核心引擎 Engine、推理循环、领域模型、预算、事件与能力注册表（底层零同级 internal 依赖）
   │     ├── internal/llm/      内置标准模型客户端（OpenAI / Anthropic 兼容 HTTP+SSE，可替换）
   │     ├── internal/memory/   轻状态包存储（modernc.org/sqlite + Markdown + Checkpoint + Cursor）
   │     └── internal/mcp/      一等公民 MCP 客户端引擎（Core + subscriptions/listen + events + tasks）
@@ -29,7 +28,7 @@ contract/ （零业务依赖、零 hbots 概念的极简契约模块）
 各层职责与边界如下：
 
 - **契约层（`contract/`）**：定义内嵌 MCP 传输契约、传输层鉴权注入接口，以及可选的 `Model` / `Memory` 替换端口。零业务依赖、零 `hbots` 概念，不依赖 `botcore`、`telegram` 或 `hbot`。
-- **单 Bot 微内核（`botcore/`）**：对标 `botgate/` 的纯 Go 嵌入式微内核库，整个模块对外**只暴露根包**。`llm`、`memory`、`loop` 与 `mcp` 都是微内核完整运行不可缺少的核心器官，因此内聚于 `botcore/internal/`；它不读取配置文件或环境变量，不持有凭据明文，也不包含具体 IM 或 `hbots` 概念。
+- **单 Bot 微内核（`botcore/`）**：对标 `botgate/` 的纯 Go 嵌入式微内核库，整个模块对外**只暴露根包**。`core`（含核心引擎 `Engine`）、`llm`、`memory` 与 `mcp` 都是微内核完整运行不可缺少的核心器官，因此内聚于 `botcore/internal/`；它不读取配置文件或环境变量，不持有凭据明文，也不包含具体 IM 或 `hbots` 概念。
 - **官方起步平级模块（`telegram/`）**：顶层平级 Go 模块（扁平布局）。按标准 **MCP + `io.modelcontextprotocol/events`** 实现（收消息推事件唤醒，发消息暴露 `send_message` 工具）。只接收纯 Go `Config`（带 `Validate()`），不读配置/环境变量，不依赖 `botcore` 或 `hbot`；既可通过内存传输内嵌进 `hbot` 实现单二进制开箱即用，也可独立运行为标准 MCP Server。**删除该模块不影响 `botcore` 与 `hbot` 完整性**。
 - **唯一装配层与宿主二进制（`hbot/`）**：仓库对外唯一二进制（对标 `hbots/`）。负责加载配置与环境变量、按 `bot_id + endpoint` 在 `vault/` 中隔离保管并注入凭据、通过 `host/` 管理 `1..N` 个 Bot 的生命周期与轻状态包迁移、在 `app/` 中装配 `botcore`、`telegram/` 与外部 MCP 端点，并通过薄 CLI 外壳提供运维与启停命令。
 
@@ -39,7 +38,7 @@ contract/ （零业务依赖、零 hbots 概念的极简契约模块）
 
 1. **零 `hbots` 耦合与可删除性测试**：
    - `contract/`、`botcore/` 与 `hbot/` 核心包中**不出现任何 `hbots` 专属概念**（无 `pipeline`、`query/cmd` 二分、`notify.pull`、`hbots_token` 等术语与代码）；不设过渡性专属适配层。
-   - **模块划分遵循「可删除性测试」**：删掉后系统不再完整的核心能力（`llm`、`memory`、`loop`、`mcp`）内聚在 `botcore/internal/`；删掉后核心依然完整的可选连接器（如 `telegram/`）作为平级独立模块存在。
+   - **模块划分遵循「可删除性测试」**：删掉后系统不再完整的核心能力（`core`、`llm`、`memory`、`mcp`）内聚在 `botcore/internal/`；删掉后核心依然完整的可选连接器（如 `telegram/`）作为平级独立模块存在。
 2. **对外接入口收敛为标准 MCP**：不再分别设计互不相通的 Tool 插件、Webhook 插件与 IM Channel 插件体系。工具调用、资源读取、元数据变更通知、异步事件唤醒与长耗时任务跟踪，全部收敛为标准 MCP 的双向交互模型。
 3. **凭据与推理上下文物理隔离**：宿主 `vault/` 保管所有端点与起步模块的访问凭据，仅在装配期通过不透明传输层注入器（如 HTTP `RoundTripper` / 鉴权提供器）交给 `mcp` 传输层或内嵌模块；`botcore` 的 Prompt、工具返回、记忆与日志均无法读取凭据明文。
 4. **内核自包含与最小公开 API**：`botcore` 根包仅暴露极简入口（`New`、`WithEndpoint`、`WithEmbeddedMCP`、`WithModel`、`WithMemory`、`Run`、`Close` 及少量核心选项与哨兵错误），仅依赖 `botcore` 与 `contract` 即可被任意 Go 项目独立嵌入运行。
@@ -89,7 +88,7 @@ contract/ （零业务依赖、零 hbots 概念的极简契约模块）
 
 1. **监听等待（0-Token 休眠）**：没有待处理事件时，`botcore` 卸载活跃上下文内存，仅保持极轻的 MCP 事件监听（`events/stream`、`events/poll` 定时器或 `events/subscribe` 回调监听）。
 2. **事件到达与幂等去重**：收到新事件后，先基于 `(endpoint_id, eventId)` 去重并按 `bot_id` 串行投递。
-3. **推理与行动（`loop`）**：从 `memory` 加载最新 Checkpoint 与相关长期记忆，组装上下文调用 `llm`，按需执行 MCP `tools/call` 或更新 `tasks`。
+3. **推理与行动（`core.Engine`）**：从 `memory` 加载最新 Checkpoint 与相关长期记忆，组装上下文调用 `llm`，按需执行 MCP `tools/call` 或更新 `tasks`。
 4. **落盘再休眠**：本轮推理结束后，原子持久化更新后的记忆、Checkpoint 与最新事件 `cursor`，释放活跃上下文重新进入休眠。
 
 ### 4.3 轻状态包规范与跨宿主机迁移
@@ -122,8 +121,7 @@ contract/ （零业务依赖、零 hbots 概念的极简契约模块）
 │   ├── options.go            # Option 定义
 │   ├── types.go              # 对外公开类型与哨兵错误
 │   ├── internal/
-│   │   ├── core/             # 领域模型、推理预算、事件与能力注册表（零同级 internal 依赖）
-│   │   ├── loop/             # LLM + Harness 推理循环、上下文拼装与休眠唤醒推进
+│   │   ├── core/             # 核心引擎 Engine、推理循环、领域模型、推理预算、事件与能力注册表（零同级 internal 依赖）
 │   │   ├── llm/              # 内置 OpenAI / Anthropic 兼容 HTTP+SSE 客户端
 │   │   ├── memory/           # 轻状态包存储（modernc.org/sqlite + Markdown + Checkpoint + Cursor）
 │   │   └── mcp/              # 一等公民 MCP 客户端引擎（stdio/HTTP + listen + events + tasks）
@@ -147,7 +145,7 @@ contract/ （零业务依赖、零 hbots 概念的极简契约模块）
 | 模块 / 包 | 禁止依赖 | 约束目的 |
 | --- | --- | --- |
 | `contract/` | `botcore/`、`telegram/`、`hbot/`、配置/CLI 库及任何业务依赖 | 保持契约零依赖、零 `hbots` 概念 |
-| `botcore/internal/core/` | `botcore/internal/{loop,llm,memory,mcp}` | 强制 `botcore` 内部单向 DAG，底层领域模型保持纯粹 |
+| `botcore/internal/core/` | `botcore/internal/{llm,memory,mcp}` | 强制 `botcore` 内部单向 DAG，核心引擎与领域模型仅依赖抽象端口 |
 | `botcore/`（全部包） | `hbot/`、`telegram/`、`koanf`、`viper`、`cobra`、`pflag` 等配置/CLI 库 | 保证微内核可独立嵌入、零配置耦合、零具体 IM 耦合 |
 | `telegram/` | `botcore/`、`hbot/`、`koanf`、`viper`、`cobra`、`pflag` 等配置/CLI 库 | 保证起步模块仅依赖 `contract/`（及标准协议库），随时可删除或迁出独立仓库 |
 | `hbot/cmd/` | `botcore/`、`contract/`、`telegram/` | 强制 `cmd/` 为薄 CLI 外壳，经 `hbot/internal/` 调用 |

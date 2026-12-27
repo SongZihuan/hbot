@@ -6,7 +6,7 @@ import (
 	"github.com/SongZihuan/hbot/contract"
 )
 
-// MCPHub defines the capability and event port consumed by botcore/internal/loop.
+// MCPHub defines the capability and event port consumed by core.Engine.
 type MCPHub interface {
 	Start(ctx context.Context) error
 	ListTools() []contract.ToolSpec

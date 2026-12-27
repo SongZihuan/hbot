@@ -15,8 +15,7 @@ flowchart TB
     end
 
     subgraph Kernel["botcore（纯 Go 嵌入式微内核，仅暴露根包）"]
-        Core["core（领域模型 / 预算 / 注册表）"]
-        Loop["loop（LLM + Harness 推理与唤醒循环）"]
+        Core["core（Engine 核心引擎 / 推理与唤醒循环 / 预算 / 注册表）"]
         LLM["llm（OpenAI / Anthropic 兼容）"]
         Mem["memory（SQLite + Markdown 轻状态包）"]
         MCP["mcp（Core + subscriptions/listen + events + tasks）"]
@@ -39,7 +38,7 @@ flowchart TB
 
 ## 核心特性与设计定位
 
-- **自包含极简微内核**：`botcore` 内聚 `core`、`loop`、`llm`、`memory`、`mcp`，零外部依赖即可独立嵌入或单机运行；纯 Go 零 CGO（`modernc.org/sqlite`），打包即迁移。
+- **自包含极简微内核**：`botcore` 内聚 `core`、`llm`、`memory`、`mcp`，零外部依赖即可独立嵌入或单机运行；纯 Go 零 CGO（`modernc.org/sqlite`），打包即迁移。
 - **对外单一收敛入口（标准 MCP）**：工具调用、资源读取、元数据热更新（`POST subscriptions/listen`）、主动事件唤醒（`io.modelcontextprotocol/events`）与长耗时任务跟踪（`io.modelcontextprotocol/tasks`）全部收敛到标准 MCP，按能力协商渐进增强。
 - **零 `hbots` 耦合、开箱独立可用**：`hbot` 不内置任何 `hbots` 专属概念或过渡适配层。无 `hbots` 时，搭配顶层起步模块 `telegram/` 即可在单机跑通「收消息唤醒 → 记忆推理 → 调 MCP 工具 → 回复并休眠」闭环；接入 `hbots` 时仅需配置一个标准 MCP 端点。
 - **凭据与推理上下文物理隔离**：宿主 `vault/` 按 `(bot_id, endpoint_id)` 保管凭据并仅在传输层注入，Prompt、工具返回、记忆与日志均无法触及明文凭据。
@@ -61,7 +60,7 @@ flowchart TB
 ```text
 hbot/ (go.work)
 ├── contract/     # 零业务依赖、零 hbots 概念的极简契约模块
-├── botcore/      # 纯 Go 嵌入式单 Bot 微内核库（仅暴露根包，含 core/loop/llm/memory/mcp）
+├── botcore/      # 纯 Go 嵌入式单 Bot 微内核库（仅暴露根包，含 core/llm/memory/mcp）
 ├── telegram/     # 官方起步平级模块（标准 MCP + Events，可内存内嵌或独立运行，随时可删）
 └── hbot/         # 唯一宿主二进制与控制面底座（cmd/hbot + config/vault/host/app）
 ```
