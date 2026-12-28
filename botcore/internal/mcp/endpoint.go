@@ -150,7 +150,7 @@ func cloneHTTPClient(src *http.Client) *http.Client {
 func (h *Hub) watchEvents(ctx context.Context, endpointID string, cs *mcp.ClientSession) {
 	listRes, err := CallEventsList(ctx, cs, contract.EventListParams{})
 	if err != nil {
-		// Gracefully degrade for standard MCP servers without SEP-3415 support.
+		// 对不支持 SEP-3415 的标准 MCP Server 做降级处理。
 		h.opts.Logger.Debug("mcp: endpoint does not advertise SEP-3415 events/list", "endpoint", endpointID, "err", err)
 		return
 	}
@@ -186,8 +186,8 @@ func supportsPoll(modes []contract.EventDeliveryMode) bool {
 
 func (h *Hub) pollEventLoop(ctx context.Context, endpointID string, cs *mcp.ClientSession, eventName string) {
 	cursor := ""
-	if h.opts.Memory != nil {
-		if saved, err := h.opts.Memory.GetEventCursor(ctx, endpointID, eventName); err == nil {
+	if h.opts.State != nil {
+		if saved, err := h.opts.State.GetEventCursor(ctx, endpointID, eventName); err == nil {
 			cursor = saved
 		}
 	}

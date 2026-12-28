@@ -101,7 +101,7 @@ func sanitizeTimelineMessages(msgs []Message) []Message {
 	for i := 0; i < len(msgs); i++ {
 		m := msgs[i]
 		if m.Role == RoleTool {
-			// Orphan tool message with no preceding matching assistant(tool_calls).
+			// 没有前置匹配 assistant(tool_calls) 的孤立 tool 消息。
 			continue
 		}
 		if m.Role != RoleAssistant || len(m.ToolCalls) == 0 {

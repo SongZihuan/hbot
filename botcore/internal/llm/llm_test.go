@@ -237,7 +237,7 @@ func TestDecodeSchemaMapSanitizesForOpenAI(t *testing.T) {
 	if _, ok := meta["properties"].(map[string]any); !ok {
 		t.Fatalf("expected nested meta.properties map, got %v", meta)
 	}
-	// Empty object schema without properties gets properties:{}.
+	// 缺少 properties 的空对象 Schema 会补上 properties:{}。
 	empty := decodeSchemaMap(json.RawMessage(`{"type":"object","additionalProperties":false}`))
 	if _, ok := empty["properties"].(map[string]any); !ok {
 		t.Fatalf("expected empty object to have properties map, got %v", empty)

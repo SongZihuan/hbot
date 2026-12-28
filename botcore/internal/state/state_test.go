@@ -22,10 +22,10 @@ func TestSQLiteStoreV2Persistence(t *testing.T) {
 		t.Fatalf("manifest missing: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, memoryDirName)); err != nil {
-		t.Fatalf("memory dir missing: %v", err)
+		t.Fatalf("缺少 memory 目录: %v", err)
 	}
 
-	// Timeline append & compaction.
+	// 时间线追加与压缩。
 	id1, err := s.AppendTimeline(ctx, core.Message{Role: core.RoleUser, Content: "msg-1"})
 	if err != nil {
 		t.Fatalf("AppendTimeline 1: %v", err)
@@ -45,7 +45,7 @@ func TestSQLiteStoreV2Persistence(t *testing.T) {
 		t.Fatalf("CompactTimeline: %v", err)
 	}
 
-	// Atomic inbox enqueue, dedup, and cursor advance.
+	// Inbox 原子入队、去重并推进 cursor。
 	inboxID1, newly, err := s.EnqueueInbox(ctx, core.InboxEvent{
 		EndpointID: "tg",
 		EventID:    "evt-1",
@@ -57,7 +57,7 @@ func TestSQLiteStoreV2Persistence(t *testing.T) {
 	if err != nil || !newly || inboxID1 <= 0 {
 		t.Fatalf("expected new inbox event, got id=%d newly=%v err=%v", inboxID1, newly, err)
 	}
-	// Duplicate event still advances cursor!
+	// 重复事件仍会推进 cursor。
 	inboxIDDup, newlyDup, err := s.EnqueueInbox(ctx, core.InboxEvent{
 		EndpointID: "tg",
 		EventID:    "evt-1",
@@ -73,7 +73,7 @@ func TestSQLiteStoreV2Persistence(t *testing.T) {
 		t.Fatalf("expected cursor 11 after atomic enqueue, got %q err=%v", cur, err)
 	}
 
-	// Failure tracking transitions to dead after maxAttempts.
+	// 失败次数达到 maxAttempts 后转为 dead。
 	inboxID2, newly2, err := s.EnqueueInbox(ctx, core.InboxEvent{
 		EndpointID: "tg",
 		EventID:    "evt-2",
@@ -102,7 +102,7 @@ func TestSQLiteStoreV2Persistence(t *testing.T) {
 		t.Fatalf("MarkInboxRead: %v", err)
 	}
 
-	// Hooks and routines.
+	// Hook 与 Routine。
 	if err := s.PutHook(ctx, core.HookSpec{
 		ID:           "h2",
 		Slot:         core.HookBeforeWake,
@@ -134,7 +134,7 @@ func TestSQLiteStoreV2Persistence(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 
-	// Reopen and verify everything persisted.
+	// 重新打开并确认全部数据已持久化。
 	s2, err := Open("bot-1", dir)
 	if err != nil {
 		t.Fatalf("Reopen: %v", err)

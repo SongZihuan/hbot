@@ -15,7 +15,7 @@ import (
 func (s *SQLiteStore) EnqueueInbox(ctx context.Context, ev core.InboxEvent) (int64, bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, false, fmt.Errorf("memory: begin inbox tx: %w", err)
+		return 0, false, fmt.Errorf("state: begin inbox tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
@@ -45,11 +45,11 @@ func (s *SQLiteStore) EnqueueInbox(ctx context.Context, ev core.InboxEvent) (int
 		eventTime.UTC().Format(time.RFC3339Nano), receivedAt.UTC().Format(time.RFC3339Nano),
 	)
 	if err != nil {
-		return 0, false, fmt.Errorf("memory: insert inbox: %w", err)
+		return 0, false, fmt.Errorf("state: insert inbox: %w", err)
 	}
 	affected, err := res.RowsAffected()
 	if err != nil {
-		return 0, false, fmt.Errorf("memory: inbox rows affected: %w", err)
+		return 0, false, fmt.Errorf("state: inbox rows affected: %w", err)
 	}
 
 	if ev.Cursor != "" && ev.EventName != "" {
@@ -65,17 +65,17 @@ func (s *SQLiteStore) EnqueueInbox(ctx context.Context, ev core.InboxEvent) (int
 
 	if affected == 0 {
 		if err := tx.Commit(); err != nil {
-			return 0, false, fmt.Errorf("memory: commit dedup inbox tx: %w", err)
+			return 0, false, fmt.Errorf("state: commit dedup inbox tx: %w", err)
 		}
 		return 0, false, nil
 	}
 
 	id, err := res.LastInsertId()
 	if err != nil {
-		return 0, false, fmt.Errorf("memory: inbox last insert id: %w", err)
+		return 0, false, fmt.Errorf("state: inbox last insert id: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, false, fmt.Errorf("memory: commit inbox tx: %w", err)
+		return 0, false, fmt.Errorf("state: commit inbox tx: %w", err)
 	}
 	return id, true, nil
 }
@@ -84,7 +84,7 @@ func (s *SQLiteStore) ListInbox(ctx context.Context, status core.InboxStatus, li
 	query, args := inboxListQuery(status, limit)
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("memory: list inbox: %w", err)
+		return nil, fmt.Errorf("state: list inbox: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -97,7 +97,7 @@ func (s *SQLiteStore) ListInbox(ctx context.Context, status core.InboxStatus, li
 			&ev.Text, &rawData, &statusStr, &ev.Policy, &ev.Attempts,
 			&ev.LastError, &eventTimeStr, &receivedStr,
 		); err != nil {
-			return nil, fmt.Errorf("memory: scan inbox: %w", err)
+			return nil, fmt.Errorf("state: scan inbox: %w", err)
 		}
 		ev.Status = core.InboxStatus(statusStr)
 		if rawData != "" {
@@ -112,7 +112,7 @@ func (s *SQLiteStore) ListInbox(ctx context.Context, status core.InboxStatus, li
 		out = append(out, ev)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("memory: iterate inbox: %w", err)
+		return nil, fmt.Errorf("state: iterate inbox: %w", err)
 	}
 	return out, nil
 }
@@ -137,7 +137,7 @@ func (s *SQLiteStore) MarkInboxRead(ctx context.Context, ids []int64) error {
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("memory: begin mark read tx: %w", err)
+		return fmt.Errorf("state: begin mark read tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
@@ -145,11 +145,11 @@ func (s *SQLiteStore) MarkInboxRead(ctx context.Context, ids []int64) error {
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE inbox SET status = ? WHERE id = ?`, string(core.InboxRead), id,
 		); err != nil {
-			return fmt.Errorf("memory: mark inbox read %d: %w", id, err)
+			return fmt.Errorf("state: mark inbox read %d: %w", id, err)
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("memory: commit mark read tx: %w", err)
+		return fmt.Errorf("state: commit mark read tx: %w", err)
 	}
 	return nil
 }
@@ -160,7 +160,7 @@ func (s *SQLiteStore) RecordInboxFailure(ctx context.Context, ids []int64, errMs
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("memory: begin failure tx: %w", err)
+		return fmt.Errorf("state: begin failure tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
@@ -171,7 +171,7 @@ func (s *SQLiteStore) RecordInboxFailure(ctx context.Context, ids []int64, errMs
 			continue
 		}
 		if err != nil {
-			return fmt.Errorf("memory: read inbox attempts %d: %w", id, err)
+			return fmt.Errorf("state: read inbox attempts %d: %w", id, err)
 		}
 		attempts++
 		nextStatus := core.InboxUnread
@@ -182,11 +182,11 @@ func (s *SQLiteStore) RecordInboxFailure(ctx context.Context, ids []int64, errMs
 			`UPDATE inbox SET attempts = ?, last_error = ?, status = ? WHERE id = ? AND status != ?`,
 			attempts, errMsg, string(nextStatus), id, string(core.InboxRead),
 		); err != nil {
-			return fmt.Errorf("memory: update inbox failure %d: %w", id, err)
+			return fmt.Errorf("state: update inbox failure %d: %w", id, err)
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("memory: commit failure tx: %w", err)
+		return fmt.Errorf("state: commit failure tx: %w", err)
 	}
 	return nil
 }

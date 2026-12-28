@@ -39,7 +39,7 @@ type EndpointConfig struct {
 // HubOptions 配置 Hub。
 type HubOptions struct {
 	Registry     *core.CapabilityRegistry
-	Memory       core.MemoryStore
+	State        core.StateStore
 	PollInterval time.Duration
 	PollWaitSec  int
 	Logger       *slog.Logger

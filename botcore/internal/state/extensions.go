@@ -44,14 +44,14 @@ func (s *SQLiteStore) PutHook(ctx context.Context, h core.HookSpec) error {
 		h.ID, string(h.Slot), h.Tool, args, h.Order, h.TimeoutMs, h.MaxBytes, ts.UTC().Format(time.RFC3339Nano),
 	)
 	if err != nil {
-		return fmt.Errorf("memory: put hook: %w", err)
+		return fmt.Errorf("state: put hook: %w", err)
 	}
 	return nil
 }
 
 func (s *SQLiteStore) DeleteHook(ctx context.Context, id string) error {
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM hooks WHERE id = ?`, id); err != nil {
-		return fmt.Errorf("memory: delete hook: %w", err)
+		return fmt.Errorf("state: delete hook: %w", err)
 	}
 	return nil
 }
@@ -69,7 +69,7 @@ func (s *SQLiteStore) ListHooks(ctx context.Context, slot core.HookSlot) ([]core
 			 FROM hooks WHERE slot = ? ORDER BY sort_order ASC, id ASC`, string(slot))
 	}
 	if err != nil {
-		return nil, fmt.Errorf("memory: list hooks: %w", err)
+		return nil, fmt.Errorf("state: list hooks: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -78,7 +78,7 @@ func (s *SQLiteStore) ListHooks(ctx context.Context, slot core.HookSlot) ([]core
 		var h core.HookSpec
 		var slotStr, argsStr, updatedStr string
 		if err := rows.Scan(&h.ID, &slotStr, &h.Tool, &argsStr, &h.Order, &h.TimeoutMs, &h.MaxBytes, &updatedStr); err != nil {
-			return nil, fmt.Errorf("memory: scan hook: %w", err)
+			return nil, fmt.Errorf("state: scan hook: %w", err)
 		}
 		h.Slot = core.HookSlot(slotStr)
 		if argsStr != "" {
@@ -90,7 +90,7 @@ func (s *SQLiteStore) ListHooks(ctx context.Context, slot core.HookSlot) ([]core
 		out = append(out, h)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("memory: iterate hooks: %w", err)
+		return nil, fmt.Errorf("state: iterate hooks: %w", err)
 	}
 	return out, nil
 }
@@ -105,7 +105,7 @@ func (s *SQLiteStore) PutRoutine(ctx context.Context, r core.RoutineSpec) error 
 	}
 	stepsRaw, err := json.Marshal(r.Steps)
 	if err != nil {
-		return fmt.Errorf("memory: marshal routine steps: %w", err)
+		return fmt.Errorf("state: marshal routine steps: %w", err)
 	}
 	ts := r.UpdatedAt
 	if ts.IsZero() {
@@ -123,14 +123,14 @@ func (s *SQLiteStore) PutRoutine(ctx context.Context, r core.RoutineSpec) error 
 		r.Name, r.Description, schema, string(stepsRaw), r.OutputTemplate, ts.UTC().Format(time.RFC3339Nano),
 	)
 	if err != nil {
-		return fmt.Errorf("memory: put routine: %w", err)
+		return fmt.Errorf("state: put routine: %w", err)
 	}
 	return nil
 }
 
 func (s *SQLiteStore) DeleteRoutine(ctx context.Context, name string) error {
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM routines WHERE name = ?`, name); err != nil {
-		return fmt.Errorf("memory: delete routine: %w", err)
+		return fmt.Errorf("state: delete routine: %w", err)
 	}
 	return nil
 }
@@ -140,7 +140,7 @@ func (s *SQLiteStore) ListRoutines(ctx context.Context) ([]core.RoutineSpec, err
 		`SELECT name, description, input_schema, steps_json, output_template, updated_at
 		 FROM routines ORDER BY name ASC`)
 	if err != nil {
-		return nil, fmt.Errorf("memory: list routines: %w", err)
+		return nil, fmt.Errorf("state: list routines: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -149,14 +149,14 @@ func (s *SQLiteStore) ListRoutines(ctx context.Context) ([]core.RoutineSpec, err
 		var r core.RoutineSpec
 		var schemaStr, stepsStr, updatedStr string
 		if err := rows.Scan(&r.Name, &r.Description, &schemaStr, &stepsStr, &r.OutputTemplate, &updatedStr); err != nil {
-			return nil, fmt.Errorf("memory: scan routine: %w", err)
+			return nil, fmt.Errorf("state: scan routine: %w", err)
 		}
 		if schemaStr != "" {
 			r.InputSchema = json.RawMessage(schemaStr)
 		}
 		if stepsStr != "" {
 			if err := json.Unmarshal([]byte(stepsStr), &r.Steps); err != nil {
-				return nil, fmt.Errorf("memory: unmarshal routine steps: %w", err)
+				return nil, fmt.Errorf("state: unmarshal routine steps: %w", err)
 			}
 		}
 		if t, err := time.Parse(time.RFC3339Nano, updatedStr); err == nil {
@@ -165,7 +165,7 @@ func (s *SQLiteStore) ListRoutines(ctx context.Context) ([]core.RoutineSpec, err
 		out = append(out, r)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("memory: iterate routines: %w", err)
+		return nil, fmt.Errorf("state: iterate routines: %w", err)
 	}
 	return out, nil
 }

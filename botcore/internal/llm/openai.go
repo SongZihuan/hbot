@@ -44,8 +44,7 @@ func NewOpenAI(cfg Config) (*OpenAIAdapter, error) {
 	hc := cloneHTTPClient(cfg.HTTPClient, cfg.AuthInjector)
 	opts := []option.RequestOption{
 		option.WithHTTPClient(hc),
-		// Placeholder key so the SDK doesn't fail missing env checks when auth is
-		// injected by vault HTTPAuthInjector at the RoundTripper boundary.
+		// 占位 Key：真实鉴权由 HTTPAuthInjector 在 RoundTripper 边界注入，避免 SDK 因缺少环境变量失败。
 		option.WithAPIKey("vault-injected"),
 	}
 	if baseURL := strings.TrimSpace(cfg.BaseURL); baseURL != "" {

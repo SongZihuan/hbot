@@ -49,7 +49,7 @@ func (h *fakeHub) CallTool(ctx context.Context, name string, args []byte) (ToolR
 func (h *fakeHub) Events() <-chan IncomingEvent { return h.events }
 func (h *fakeHub) Close() error                 { return nil }
 
-type fakeMemoryStore struct {
+type fakeStateStore struct {
 	mu       sync.Mutex
 	nextID   int64
 	timeline []Message
@@ -61,8 +61,8 @@ type fakeMemoryStore struct {
 	routines map[string]RoutineSpec
 }
 
-func newFakeMemoryStore() *fakeMemoryStore {
-	return &fakeMemoryStore{
+func newFakeStateStore() *fakeStateStore {
+	return &fakeStateStore{
 		seen:     make(map[string]bool),
 		cursors:  make(map[string]string),
 		hooks:    make(map[string]HookSpec),
@@ -70,7 +70,7 @@ func newFakeMemoryStore() *fakeMemoryStore {
 	}
 }
 
-func (s *fakeMemoryStore) AppendTimeline(_ context.Context, msg Message) (int64, error) {
+func (s *fakeStateStore) AppendTimeline(_ context.Context, msg Message) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.nextID++
@@ -79,7 +79,7 @@ func (s *fakeMemoryStore) AppendTimeline(_ context.Context, msg Message) (int64,
 	return msg.ID, nil
 }
 
-func (s *fakeMemoryStore) ListActiveTimeline(_ context.Context, limit int) ([]Message, error) {
+func (s *fakeStateStore) ListActiveTimeline(_ context.Context, limit int) ([]Message, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	msgs := s.timeline
@@ -91,7 +91,7 @@ func (s *fakeMemoryStore) ListActiveTimeline(_ context.Context, limit int) ([]Me
 	return out, nil
 }
 
-func (s *fakeMemoryStore) CompactTimeline(_ context.Context, upToID int64, summary TimelineSummary) error {
+func (s *fakeStateStore) CompactTimeline(_ context.Context, upToID int64, summary TimelineSummary) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	kept := make([]Message, 0, len(s.timeline))
@@ -106,7 +106,7 @@ func (s *fakeMemoryStore) CompactTimeline(_ context.Context, upToID int64, summa
 	return nil
 }
 
-func (s *fakeMemoryStore) LoadSummary(_ context.Context) (*TimelineSummary, error) {
+func (s *fakeStateStore) LoadSummary(_ context.Context) (*TimelineSummary, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.summary == nil {
@@ -116,7 +116,7 @@ func (s *fakeMemoryStore) LoadSummary(_ context.Context) (*TimelineSummary, erro
 	return &cp, nil
 }
 
-func (s *fakeMemoryStore) EnqueueInbox(_ context.Context, ev InboxEvent) (int64, bool, error) {
+func (s *fakeStateStore) EnqueueInbox(_ context.Context, ev InboxEvent) (int64, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if ev.Cursor != "" && ev.EventName != "" {
@@ -136,7 +136,7 @@ func (s *fakeMemoryStore) EnqueueInbox(_ context.Context, ev InboxEvent) (int64,
 	return ev.ID, true, nil
 }
 
-func (s *fakeMemoryStore) ListInbox(_ context.Context, status InboxStatus, limit int) ([]InboxEvent, error) {
+func (s *fakeStateStore) ListInbox(_ context.Context, status InboxStatus, limit int) ([]InboxEvent, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var out []InboxEvent
@@ -151,7 +151,7 @@ func (s *fakeMemoryStore) ListInbox(_ context.Context, status InboxStatus, limit
 	return out, nil
 }
 
-func (s *fakeMemoryStore) MarkInboxRead(_ context.Context, ids []int64) error {
+func (s *fakeStateStore) MarkInboxRead(_ context.Context, ids []int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	set := make(map[int64]bool, len(ids))
@@ -166,7 +166,7 @@ func (s *fakeMemoryStore) MarkInboxRead(_ context.Context, ids []int64) error {
 	return nil
 }
 
-func (s *fakeMemoryStore) RecordInboxFailure(_ context.Context, ids []int64, errMsg string, maxAttempts int) error {
+func (s *fakeStateStore) RecordInboxFailure(_ context.Context, ids []int64, errMsg string, maxAttempts int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	set := make(map[int64]bool, len(ids))
@@ -186,34 +186,34 @@ func (s *fakeMemoryStore) RecordInboxFailure(_ context.Context, ids []int64, err
 	return nil
 }
 
-func (s *fakeMemoryStore) GetEventCursor(_ context.Context, endpointID, eventName string) (string, error) {
+func (s *fakeStateStore) GetEventCursor(_ context.Context, endpointID, eventName string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.cursors[endpointID+"\x00"+eventName], nil
 }
 
-func (s *fakeMemoryStore) SaveEventCursor(_ context.Context, cursor EventCursor) error {
+func (s *fakeStateStore) SaveEventCursor(_ context.Context, cursor EventCursor) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.cursors[cursor.EndpointID+"\x00"+cursor.EventName] = cursor.Cursor
 	return nil
 }
 
-func (s *fakeMemoryStore) PutHook(_ context.Context, h HookSpec) error {
+func (s *fakeStateStore) PutHook(_ context.Context, h HookSpec) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.hooks[h.ID] = h
 	return nil
 }
 
-func (s *fakeMemoryStore) DeleteHook(_ context.Context, id string) error {
+func (s *fakeStateStore) DeleteHook(_ context.Context, id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.hooks, id)
 	return nil
 }
 
-func (s *fakeMemoryStore) ListHooks(_ context.Context, slot HookSlot) ([]HookSpec, error) {
+func (s *fakeStateStore) ListHooks(_ context.Context, slot HookSlot) ([]HookSpec, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var out []HookSpec
@@ -234,21 +234,21 @@ func (s *fakeMemoryStore) ListHooks(_ context.Context, slot HookSlot) ([]HookSpe
 	return out, nil
 }
 
-func (s *fakeMemoryStore) PutRoutine(_ context.Context, r RoutineSpec) error {
+func (s *fakeStateStore) PutRoutine(_ context.Context, r RoutineSpec) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.routines[r.Name] = r
 	return nil
 }
 
-func (s *fakeMemoryStore) DeleteRoutine(_ context.Context, name string) error {
+func (s *fakeStateStore) DeleteRoutine(_ context.Context, name string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.routines, name)
 	return nil
 }
 
-func (s *fakeMemoryStore) ListRoutines(_ context.Context) ([]RoutineSpec, error) {
+func (s *fakeStateStore) ListRoutines(_ context.Context) ([]RoutineSpec, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var out []RoutineSpec
@@ -259,11 +259,11 @@ func (s *fakeMemoryStore) ListRoutines(_ context.Context) ([]RoutineSpec, error)
 	return out, nil
 }
 
-func (s *fakeMemoryStore) Close() error { return nil }
+func (s *fakeStateStore) Close() error { return nil }
 
 func TestEngineToolLoopAndSleepGate(t *testing.T) {
 	ctx := context.Background()
-	store := newFakeMemoryStore()
+	store := newFakeStateStore()
 
 	var sawGateReminder bool
 	model := &scriptModel{
@@ -280,7 +280,7 @@ func TestEngineToolLoopAndSleepGate(t *testing.T) {
 				if last.ToolResult == nil || !last.ToolResult.IsError {
 					t.Fatalf("expected error ToolResult, got %+v", last)
 				}
-				// Attempt to sleep WITHOUT calling inbox__mark_read -> must be rejected!
+				// 未调用 inbox__mark_read 就试图休眠，必须被驳回。
 				return &ModelResponse{
 					Content:    "trying to sleep early",
 					Usage:      Usage{TotalTokens: 10},
@@ -317,7 +317,7 @@ func TestEngineToolLoopAndSleepGate(t *testing.T) {
 	eng := NewEngine(EngineDeps{
 		Config: EngineConfig{MaxSteps: 6, MaxTokens: 100},
 		Model:  model,
-		Memory: store,
+		State:  store,
 		Hub:    hub,
 	})
 	ev := IncomingEvent{
@@ -338,7 +338,7 @@ func TestEngineToolLoopAndSleepGate(t *testing.T) {
 		t.Fatalf("expected 4 model calls, got %d", model.callCount())
 	}
 
-	// Duplicate event should be skipped.
+	// 重复事件应被跳过。
 	if err := eng.HandleEvent(ctx, ev); err != nil {
 		t.Fatalf("HandleEvent dup: %v", err)
 	}
@@ -358,7 +358,7 @@ func TestEngineToolLoopAndSleepGate(t *testing.T) {
 
 func TestEngineHooksBeforeSystemWakeAndSleep(t *testing.T) {
 	ctx := context.Background()
-	store := newFakeMemoryStore()
+	store := newFakeStateStore()
 	sleepCheckCalls := 0
 	var gotSearchArgs string
 
@@ -396,7 +396,7 @@ func TestEngineHooksBeforeSystemWakeAndSleep(t *testing.T) {
 			if strings.Contains(req.System, "AGENTS RULE: always verify") {
 				sawSystem = true
 			}
-			// before_system must NOT leak event text.
+			// before_system 不得泄漏事件正文。
 			if strings.Contains(req.System, `say "hi"`) {
 				t.Fatalf("event text leaked into System prompt: %s", req.System)
 			}
@@ -410,7 +410,7 @@ func TestEngineHooksBeforeSystemWakeAndSleep(t *testing.T) {
 				}, nil
 			}
 			if step == 2 {
-				// First sleep attempt -> rejected by board__check before_sleep hook.
+				// 第一次休眠应被 board__check 的 before_sleep Hook 驳回。
 				return &ModelResponse{Content: "done?"}, nil
 			}
 			if strings.Contains(req.Messages[len(req.Messages)-1].Content, "Task T1 is still unclosed") {
@@ -430,9 +430,9 @@ func TestEngineHooksBeforeSystemWakeAndSleep(t *testing.T) {
 				{ID: "sleep_board", Slot: HookBeforeSleep, Tool: "board__check", ArgsTemplate: json.RawMessage(`{}`), Order: 1},
 			},
 		},
-		Model:  model,
-		Memory: store,
-		Hub:    hub,
+		Model: model,
+		State: store,
+		Hub:   hub,
 	})
 
 	err := eng.HandleEvent(ctx, IncomingEvent{
@@ -447,7 +447,7 @@ func TestEngineHooksBeforeSystemWakeAndSleep(t *testing.T) {
 	if !sawSystem || !sawWake || !sawSleepReject {
 		t.Fatalf("expected system=%v wake=%v sleepReject=%v", sawSystem, sawWake, sawSleepReject)
 	}
-	// Verify JSON escaping in rendered args template.
+	// 校验渲染后的参数模板已正确做 JSON 转义。
 	var parsed map[string]string
 	if err := json.Unmarshal([]byte(gotSearchArgs), &parsed); err != nil || parsed["query"] != `say "hi"` {
 		t.Fatalf("expected safely escaped query JSON, got %q (err=%v)", gotSearchArgs, err)
@@ -456,7 +456,7 @@ func TestEngineHooksBeforeSystemWakeAndSleep(t *testing.T) {
 
 func TestEngineRoutinesDefineCallAndMount(t *testing.T) {
 	ctx := context.Background()
-	store := newFakeMemoryStore()
+	store := newFakeStateStore()
 	hub := &fakeHub{
 		tools: []ToolSpec{
 			{Name: "clock__now"},
@@ -516,7 +516,7 @@ func TestEngineRoutinesDefineCallAndMount(t *testing.T) {
 	eng := NewEngine(EngineDeps{
 		Config: EngineConfig{BotID: "b1"},
 		Model:  model,
-		Memory: store,
+		State:  store,
 		Hub:    hub,
 	})
 	if err := eng.HandleEvent(ctx, IncomingEvent{EndpointID: "ep", EventID: "e1", EventName: "msg", Text: "setup"}); err != nil {
@@ -529,7 +529,7 @@ func TestEngineRoutinesDefineCallAndMount(t *testing.T) {
 		t.Fatalf("expected sawRoutineInTools=%v sawWakeBrief=%v", sawRoutineInTools, sawWakeBrief)
 	}
 
-	// Verify recursion guard blocks self-loop routine.
+	// 校验递归保护会拦住自循环 Routine。
 	if err := eng.routines.Put(ctx, RoutineSpec{
 		Name:  "self_loop",
 		Steps: []RoutineStep{{ID: "s1", Tool: "routine__self_loop", Args: json.RawMessage(`{}`)}},
@@ -632,7 +632,7 @@ func TestEngineActorInterruptAndInject(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for slow__op to start")
 	}
-	// Send urgent interrupt while tool is blocked.
+	// 工具阻塞期间发送紧急 interrupt。
 	hub.events <- IncomingEvent{EndpointID: "ep", EventID: "e2", EventName: "msg", Text: "STOP NOW"}
 
 	select {
@@ -696,7 +696,7 @@ func TestEngineBudgetExceededAndOutputTruncation(t *testing.T) {
 }
 
 func TestEngineTimelineCompaction(t *testing.T) {
-	store := newFakeMemoryStore()
+	store := newFakeStateStore()
 	for i := 0; i < 6; i++ {
 		_, _ = store.AppendTimeline(context.Background(), Message{Role: RoleUser, Content: "old"})
 	}
@@ -723,7 +723,7 @@ func TestEngineTimelineCompaction(t *testing.T) {
 	eng := NewEngine(EngineDeps{
 		Config: EngineConfig{CompactThreshold: 4, TimelineLimit: 20},
 		Model:  model,
-		Memory: store,
+		State:  store,
 	})
 	if err := eng.HandleEvent(context.Background(), IncomingEvent{EndpointID: "ep", EventID: "e1", EventName: "msg", Text: "trigger"}); err != nil {
 		t.Fatalf("HandleEvent: %v", err)
@@ -759,9 +759,9 @@ func TestModelTriageParsingAndFallback(t *testing.T) {
 
 func TestSanitizeTimelineMessagesSelfHealsInterleavedAndMissingTools(t *testing.T) {
 	raw := []Message{
-		// Leading orphan tool message must be dropped.
+		// 开头的孤立 tool 消息必须被丢弃。
 		{Role: RoleTool, ToolResult: &ToolResult{ToolCallID: "orphan", Name: "x", Content: "bad"}},
-		// Interleaved user message between parallel tool responses.
+		// 并行 tool 回复之间插入了 user 消息。
 		{Role: RoleAssistant, ToolCalls: []ToolCall{
 			{ID: "tc1", Name: "t1"},
 			{ID: "tc2", Name: "t2"},
@@ -769,7 +769,7 @@ func TestSanitizeTimelineMessagesSelfHealsInterleavedAndMissingTools(t *testing.
 		{Role: RoleTool, ToolResult: &ToolResult{ToolCallID: "tc1", Name: "t1", Content: "r1"}},
 		{Role: RoleUser, Content: "mid-turn inject"},
 		{Role: RoleTool, ToolResult: &ToolResult{ToolCallID: "tc2", Name: "t2", Content: "r2"}},
-		// Missing tool response after crash must be synthesized.
+		// 崩溃后缺失的 tool 回复必须被补齐。
 		{Role: RoleAssistant, ToolCalls: []ToolCall{
 			{ID: "tc3", Name: "t3"},
 			{ID: "tc4", Name: "t4"},
@@ -809,7 +809,7 @@ func TestEngineMidTurnInjectDoesNotBreakParallelToolCalls(t *testing.T) {
 		events: make(chan IncomingEvent, 10),
 		callFn: func(_ context.Context, name string, _ []byte) (ToolResult, error) {
 			if name == "t__one" {
-				// Inject a new event RIGHT WHILE tc1 is executing inside a parallel batch.
+				// 在并行批次中 tc1 仍在执行时注入新事件。
 				_ = eng.IngestEvent(ctx, IncomingEvent{
 					EndpointID: "ep",
 					EventID:    "e-inject",

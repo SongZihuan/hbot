@@ -16,7 +16,7 @@ import (
 type Instance struct {
 	cfg     Config
 	logger  *slog.Logger
-	memory  core.MemoryStore
+	state   core.StateStore
 	hub     *mcpclient.Hub
 	engine  *core.Engine
 	mu      sync.Mutex
@@ -40,25 +40,25 @@ func New(cfg Config, opts ...Option) (*Instance, error) {
 		logger = slog.Default()
 	}
 
-	mem, err := state.Open(cfg.BotID, cfg.DataDir)
+	store, err := state.Open(cfg.BotID, cfg.DataDir)
 	if err != nil {
 		return nil, err
 	}
 
 	model, err := newLLMModel(cfg.LLM)
 	if err != nil {
-		_ = mem.Close()
+		_ = store.Close()
 		return nil, err
 	}
 
 	triage, err := resolveTriage(o.triage, cfg.TriageLLM)
 	if err != nil {
-		_ = mem.Close()
+		_ = store.Close()
 		return nil, err
 	}
 
 	hub := mcpclient.NewHub(toMCPEndpoints(o.endpoints), mcpclient.HubOptions{
-		Memory:       mem,
+		State:        store,
 		PollInterval: cfg.PollInterval,
 		PollWaitSec:  cfg.PollWaitSec,
 		Logger:       logger,
@@ -67,7 +67,7 @@ func New(cfg Config, opts ...Option) (*Instance, error) {
 	engine := core.NewEngine(core.EngineDeps{
 		Config: engineConfigFrom(cfg),
 		Model:  model,
-		Memory: mem,
+		State:  store,
 		Hub:    hub,
 		Triage: triage,
 		Logger: logger,
@@ -76,7 +76,7 @@ func New(cfg Config, opts ...Option) (*Instance, error) {
 	return &Instance{
 		cfg:    cfg,
 		logger: logger,
-		memory: mem,
+		state:  store,
 		hub:    hub,
 		engine: engine,
 	}, nil
@@ -196,22 +196,22 @@ func (i *Instance) DeleteHook(ctx context.Context, id string) error {
 
 // ListSavedHooks 离线打开 Bot 轻状态包并列出持久化生命周期 Hook。
 func ListSavedHooks(ctx context.Context, botID, dataDir string) ([]HookSpec, error) {
-	mem, err := state.Open(botID, dataDir)
+	store, err := state.Open(botID, dataDir)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = mem.Close() }()
-	return mem.ListHooks(ctx, "")
+	defer func() { _ = store.Close() }()
+	return store.ListHooks(ctx, "")
 }
 
 // DeleteSavedHook 离线打开 Bot 轻状态包并按 ID 删除 Hook。
 func DeleteSavedHook(ctx context.Context, botID, dataDir, hookID string) error {
-	mem, err := state.Open(botID, dataDir)
+	store, err := state.Open(botID, dataDir)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = mem.Close() }()
-	return mem.DeleteHook(ctx, hookID)
+	defer func() { _ = store.Close() }()
+	return store.DeleteHook(ctx, hookID)
 }
 
 // Close 关闭 MCP 会话以及本实例持有的状态存储。
@@ -228,9 +228,9 @@ func (i *Instance) Close() error {
 	if err := i.hub.Close(); err != nil {
 		firstErr = fmt.Errorf("botcore: close hub: %w", err)
 	}
-	if i.memory != nil {
-		if err := i.memory.Close(); err != nil && firstErr == nil {
-			firstErr = fmt.Errorf("botcore: close memory: %w", err)
+	if i.state != nil {
+		if err := i.state.Close(); err != nil && firstErr == nil {
+			firstErr = fmt.Errorf("botcore: close state: %w", err)
 		}
 	}
 	return firstErr

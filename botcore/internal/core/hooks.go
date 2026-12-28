@@ -20,9 +20,9 @@ const (
 type ToolCaller func(ctx context.Context, qualifiedName string, args []byte) (ToolResult, error)
 
 // HookRunner 保存并执行挂在 before_system、before_wake、before_sleep 上的生命周期 Hook。
-// 有 MemoryStore 时走持久化，否则回退到内存映射，便于无状态运行与测试。
+// 有 StateStore 时走持久化，否则回退到内存映射，便于无状态运行与测试。
 type HookRunner struct {
-	memory MemoryStore
+	state  StateStore
 	logger *slog.Logger
 
 	mu       sync.RWMutex
@@ -30,12 +30,12 @@ type HookRunner struct {
 }
 
 // NewHookRunner 构造 HookRunner。
-func NewHookRunner(mem MemoryStore, logger *slog.Logger) *HookRunner {
+func NewHookRunner(store StateStore, logger *slog.Logger) *HookRunner {
 	if logger == nil {
 		logger = slog.Default()
 	}
 	return &HookRunner{
-		memory:   mem,
+		state:    store,
 		logger:   logger,
 		memHooks: make(map[string]HookSpec),
 	}
@@ -67,8 +67,8 @@ func (r *HookRunner) Seed(ctx context.Context, defaults []HookSpec) error {
 
 // Put 保存或更新一条 Hook 定义。
 func (r *HookRunner) Put(ctx context.Context, h HookSpec) error {
-	if r.memory != nil {
-		return r.memory.PutHook(ctx, h)
+	if r.state != nil {
+		return r.state.PutHook(ctx, h)
 	}
 	h.UpdatedAt = time.Now().UTC()
 	r.mu.Lock()
@@ -79,8 +79,8 @@ func (r *HookRunner) Put(ctx context.Context, h HookSpec) error {
 
 // Delete 按 ID 删除 Hook。
 func (r *HookRunner) Delete(ctx context.Context, id string) error {
-	if r.memory != nil {
-		return r.memory.DeleteHook(ctx, id)
+	if r.state != nil {
+		return r.state.DeleteHook(ctx, id)
 	}
 	r.mu.Lock()
 	delete(r.memHooks, id)
@@ -90,8 +90,8 @@ func (r *HookRunner) Delete(ctx context.Context, id string) error {
 
 // List 返回指定槽位的 Hook；slot 为空时返回全部，并按 slot、order、id 排序。
 func (r *HookRunner) List(ctx context.Context, slot HookSlot) ([]HookSpec, error) {
-	if r.memory != nil {
-		return r.memory.ListHooks(ctx, slot)
+	if r.state != nil {
+		return r.state.ListHooks(ctx, slot)
 	}
 	r.mu.RLock()
 	out := make([]HookSpec, 0, len(r.memHooks))

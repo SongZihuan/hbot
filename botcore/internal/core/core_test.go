@@ -44,7 +44,7 @@ func TestCapabilityRegistry(t *testing.T) {
 		t.Fatalf("unexpected binding: %+v, err=%v", b, err)
 	}
 
-	// Replacing tools removes stale ones.
+	// 替换工具后应移除过期条目。
 	reg.ReplaceEndpointTools("tg", []ToolSpec{
 		{Name: "reply", Description: "reply"},
 	})

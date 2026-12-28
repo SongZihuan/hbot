@@ -28,7 +28,7 @@ func NewAnthropic(cfg Config) (*AnthropicAdapter, error) {
 	hc := cloneHTTPClient(cfg.HTTPClient, cfg.AuthInjector)
 	opts := []option.RequestOption{
 		option.WithHTTPClient(hc),
-		// Placeholder API key; real auth header is injected by vault HTTPAuthInjector.
+		// 占位 API Key；真实鉴权头由 HTTPAuthInjector 注入。
 		option.WithAPIKey("vault-injected"),
 	}
 	if strings.TrimSpace(cfg.BaseURL) != "" {

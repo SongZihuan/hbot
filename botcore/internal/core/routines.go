@@ -23,16 +23,16 @@ func QualifyRoutineName(name string) string {
 
 // RoutineExecutor 把声明式 JSON 宏 Routine 存成标准工具并执行。
 type RoutineExecutor struct {
-	memory MemoryStore
+	state StateStore
 
 	mu          sync.RWMutex
 	memRoutines map[string]RoutineSpec
 }
 
 // NewRoutineExecutor 构造 RoutineExecutor。
-func NewRoutineExecutor(mem MemoryStore) *RoutineExecutor {
+func NewRoutineExecutor(store StateStore) *RoutineExecutor {
 	return &RoutineExecutor{
-		memory:      mem,
+		state:       store,
 		memRoutines: make(map[string]RoutineSpec),
 	}
 }
@@ -77,8 +77,8 @@ func (e *RoutineExecutor) Put(ctx context.Context, r RoutineSpec) error {
 			r.Steps[i].ID = fmt.Sprintf("step%d", i+1)
 		}
 	}
-	if e.memory != nil {
-		return e.memory.PutRoutine(ctx, r)
+	if e.state != nil {
+		return e.state.PutRoutine(ctx, r)
 	}
 	r.UpdatedAt = time.Now().UTC()
 	e.mu.Lock()
@@ -89,8 +89,8 @@ func (e *RoutineExecutor) Put(ctx context.Context, r RoutineSpec) error {
 
 // Delete 按名称删除 Routine 定义。
 func (e *RoutineExecutor) Delete(ctx context.Context, name string) error {
-	if e.memory != nil {
-		return e.memory.DeleteRoutine(ctx, name)
+	if e.state != nil {
+		return e.state.DeleteRoutine(ctx, name)
 	}
 	e.mu.Lock()
 	delete(e.memRoutines, name)
@@ -100,8 +100,8 @@ func (e *RoutineExecutor) Delete(ctx context.Context, name string) error {
 
 // List 返回全部已存 Routine 定义。
 func (e *RoutineExecutor) List(ctx context.Context) ([]RoutineSpec, error) {
-	if e.memory != nil {
-		return e.memory.ListRoutines(ctx)
+	if e.state != nil {
+		return e.state.ListRoutines(ctx)
 	}
 	e.mu.RLock()
 	out := make([]RoutineSpec, 0, len(e.memRoutines))
