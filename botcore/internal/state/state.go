@@ -30,7 +30,7 @@ type Manifest struct {
 	UpdatedAt     time.Time `json:"updated_at"`
 }
 
-// SQLiteStore 基于 state.db（WAL 模式）实现 core.MemoryStore。
+// SQLiteStore 基于 state.db（WAL 模式）实现 core.StateStore。
 // <dataDir>/memory/ 下的 Markdown 文件由 notes 起步 MCP Server 管理。
 type SQLiteStore struct {
 	botID   string
@@ -48,7 +48,7 @@ func Open(botID, dataDir string) (*SQLiteStore, error) {
 	}
 	memDir := filepath.Join(dataDir, memoryDirName)
 	if err := os.MkdirAll(memDir, 0o700); err != nil {
-		return nil, fmt.Errorf("memory: create dir: %w", err)
+		return nil, fmt.Errorf("state: create dir: %w", err)
 	}
 	if err := ensureManifest(botID, dataDir); err != nil {
 		return nil, err
@@ -57,7 +57,7 @@ func Open(botID, dataDir string) (*SQLiteStore, error) {
 	dbPath := filepath.Join(dataDir, stateDBFileName)
 	db, err := sql.Open("sqlite", dbPath)
 	if err != nil {
-		return nil, fmt.Errorf("memory: open sqlite: %w", err)
+		return nil, fmt.Errorf("state: open sqlite: %w", err)
 	}
 	db.SetMaxOpenConns(1)
 
@@ -78,7 +78,7 @@ func ensureManifest(botID, dataDir string) error {
 	if _, err := os.Stat(path); err == nil {
 		return nil
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("memory: stat manifest: %w", err)
+		return fmt.Errorf("state: stat manifest: %w", err)
 	}
 	now := time.Now().UTC()
 	m := Manifest{
@@ -89,10 +89,10 @@ func ensureManifest(botID, dataDir string) error {
 	}
 	raw, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
-		return fmt.Errorf("memory: marshal manifest: %w", err)
+		return fmt.Errorf("state: marshal manifest: %w", err)
 	}
 	if err := os.WriteFile(path, append(raw, '\n'), 0o600); err != nil {
-		return fmt.Errorf("memory: write manifest: %w", err)
+		return fmt.Errorf("state: write manifest: %w", err)
 	}
 	return nil
 }
@@ -105,13 +105,13 @@ func (s *SQLiteStore) initSchema(ctx context.Context) error {
 	}
 	for _, p := range pragmas {
 		if _, err := s.db.ExecContext(ctx, p); err != nil {
-			return fmt.Errorf("memory: %s: %w", p, err)
+			return fmt.Errorf("state: %s: %w", p, err)
 		}
 	}
 
 	var ver int
 	if err := s.db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&ver); err != nil {
-		return fmt.Errorf("memory: read user_version: %w", err)
+		return fmt.Errorf("state: read user_version: %w", err)
 	}
 	if ver >= schemaVersion {
 		return nil
@@ -181,7 +181,7 @@ func (s *SQLiteStore) initSchema(ctx context.Context) error {
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
-			return fmt.Errorf("memory: migrate: %w", err)
+			return fmt.Errorf("state: migrate: %w", err)
 		}
 	}
 	return nil

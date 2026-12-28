@@ -18,13 +18,13 @@ func (s *SQLiteStore) AppendTimeline(ctx context.Context, msg core.Message) (int
 	if len(msg.ToolCalls) > 0 {
 		tcJSON, err = json.Marshal(msg.ToolCalls)
 		if err != nil {
-			return 0, fmt.Errorf("memory: marshal tool_calls: %w", err)
+			return 0, fmt.Errorf("state: marshal tool_calls: %w", err)
 		}
 	}
 	if msg.ToolResult != nil {
 		trJSON, err = json.Marshal(msg.ToolResult)
 		if err != nil {
-			return 0, fmt.Errorf("memory: marshal tool_result: %w", err)
+			return 0, fmt.Errorf("state: marshal tool_result: %w", err)
 		}
 	}
 	ts := msg.CreatedAt
@@ -37,11 +37,11 @@ func (s *SQLiteStore) AppendTimeline(ctx context.Context, msg core.Message) (int
 		string(msg.Role), msg.Content, string(tcJSON), string(trJSON), ts.UTC().Format(time.RFC3339Nano),
 	)
 	if err != nil {
-		return 0, fmt.Errorf("memory: append timeline: %w", err)
+		return 0, fmt.Errorf("state: append timeline: %w", err)
 	}
 	id, err := res.LastInsertId()
 	if err != nil {
-		return 0, fmt.Errorf("memory: timeline last insert id: %w", err)
+		return 0, fmt.Errorf("state: timeline last insert id: %w", err)
 	}
 	return id, nil
 }
@@ -64,7 +64,7 @@ func (s *SQLiteStore) ListActiveTimeline(ctx context.Context, limit int) ([]core
 		)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("memory: list active timeline: %w", err)
+		return nil, fmt.Errorf("state: list active timeline: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -73,7 +73,7 @@ func (s *SQLiteStore) ListActiveTimeline(ctx context.Context, limit int) ([]core
 		var id int64
 		var role, content, tcJSON, trJSON, createdStr string
 		if err := rows.Scan(&id, &role, &content, &tcJSON, &trJSON, &createdStr); err != nil {
-			return nil, fmt.Errorf("memory: scan timeline: %w", err)
+			return nil, fmt.Errorf("state: scan timeline: %w", err)
 		}
 		m := core.Message{
 			ID:      id,
@@ -82,13 +82,13 @@ func (s *SQLiteStore) ListActiveTimeline(ctx context.Context, limit int) ([]core
 		}
 		if tcJSON != "" {
 			if err := json.Unmarshal([]byte(tcJSON), &m.ToolCalls); err != nil {
-				return nil, fmt.Errorf("memory: unmarshal tool_calls: %w", err)
+				return nil, fmt.Errorf("state: unmarshal tool_calls: %w", err)
 			}
 		}
 		if trJSON != "" {
 			var tr core.ToolResult
 			if err := json.Unmarshal([]byte(trJSON), &tr); err != nil {
-				return nil, fmt.Errorf("memory: unmarshal tool_result: %w", err)
+				return nil, fmt.Errorf("state: unmarshal tool_result: %w", err)
 			}
 			m.ToolResult = &tr
 		}
@@ -98,7 +98,7 @@ func (s *SQLiteStore) ListActiveTimeline(ctx context.Context, limit int) ([]core
 		out = append(out, m)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("memory: iterate timeline: %w", err)
+		return nil, fmt.Errorf("state: iterate timeline: %w", err)
 	}
 	return out, nil
 }
@@ -106,7 +106,7 @@ func (s *SQLiteStore) ListActiveTimeline(ctx context.Context, limit int) ([]core
 func (s *SQLiteStore) CompactTimeline(ctx context.Context, upToID int64, summary core.TimelineSummary) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("memory: begin compact tx: %w", err)
+		return fmt.Errorf("state: begin compact tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
@@ -114,7 +114,7 @@ func (s *SQLiteStore) CompactTimeline(ctx context.Context, upToID int64, summary
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE timeline SET compacted = 1 WHERE id <= ? AND compacted = 0`, upToID,
 		); err != nil {
-			return fmt.Errorf("memory: mark timeline compacted: %w", err)
+			return fmt.Errorf("state: mark timeline compacted: %w", err)
 		}
 	}
 	ts := summary.UpdatedAt
@@ -131,10 +131,10 @@ func (s *SQLiteStore) CompactTimeline(ctx context.Context, upToID int64, summary
 			updated_at=excluded.updated_at`,
 		summary.Summary, summary.CompactedUpTo, summary.StepCount, ts.UTC().Format(time.RFC3339Nano),
 	); err != nil {
-		return fmt.Errorf("memory: upsert summary: %w", err)
+		return fmt.Errorf("state: upsert summary: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("memory: commit compact tx: %w", err)
+		return fmt.Errorf("state: commit compact tx: %w", err)
 	}
 	return nil
 }
@@ -149,7 +149,7 @@ func (s *SQLiteStore) LoadSummary(ctx context.Context) (*core.TimelineSummary, e
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("memory: load summary: %w", err)
+		return nil, fmt.Errorf("state: load summary: %w", err)
 	}
 	if t, err := time.Parse(time.RFC3339Nano, updatedStr); err == nil {
 		sum.UpdatedAt = t

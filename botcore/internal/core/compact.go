@@ -71,8 +71,8 @@ func (e *Engine) maybeCompactTimeline(ctx context.Context, prevSum *TimelineSumm
 }
 
 func (e *Engine) appendTimeline(ctx context.Context, msg Message) (int64, error) {
-	if e.memory != nil {
-		return e.memory.AppendTimeline(ctx, msg)
+	if e.state != nil {
+		return e.state.AppendTimeline(ctx, msg)
 	}
 	e.mu.Lock()
 	e.memNextID++
@@ -83,8 +83,8 @@ func (e *Engine) appendTimeline(ctx context.Context, msg Message) (int64, error)
 }
 
 func (e *Engine) listActiveTimeline(ctx context.Context, limit int) ([]Message, error) {
-	if e.memory != nil {
-		return e.memory.ListActiveTimeline(ctx, limit)
+	if e.state != nil {
+		return e.state.ListActiveTimeline(ctx, limit)
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -98,8 +98,8 @@ func (e *Engine) listActiveTimeline(ctx context.Context, limit int) ([]Message, 
 }
 
 func (e *Engine) compactTimeline(ctx context.Context, upToID int64, sum TimelineSummary) error {
-	if e.memory != nil {
-		return e.memory.CompactTimeline(ctx, upToID, sum)
+	if e.state != nil {
+		return e.state.CompactTimeline(ctx, upToID, sum)
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -116,8 +116,8 @@ func (e *Engine) compactTimeline(ctx context.Context, upToID int64, sum Timeline
 }
 
 func (e *Engine) loadSummary(ctx context.Context) (*TimelineSummary, error) {
-	if e.memory != nil {
-		return e.memory.LoadSummary(ctx)
+	if e.state != nil {
+		return e.state.LoadSummary(ctx)
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()

@@ -116,7 +116,7 @@ func TestHubEmbeddedToolsAndEvents(t *testing.T) {
 		t.Fatal("timed out waiting for SEP-3415 event")
 	}
 
-	// Dynamic tool registration triggers ToolListChangedHandler refresh.
+	// 动态注册工具会触发 ToolListChangedHandler 刷新。
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "added",
 		Description: "added later",

@@ -231,8 +231,8 @@ func newE2ELLMServer(t *testing.T) *e2eLLMServer {
 						"usage": map[string]any{"prompt_tokens": 6, "completion_tokens": 6, "total_tokens": 12},
 					}
 				} else if !m.stepInSecond {
-					// Second wakeup arrives from a DIFFERENT endpoint ("work") after restart,
-					// and MUST still see the earlier "im" endpoint event in the single-mind timeline!
+					// 重启后第二次唤醒来自另一个端点（"work"），
+					// 单一主体时间线仍必须能看到先前 "im" 端点的事件。
 					m.stepInSecond = true
 					for _, msg := range req.Messages {
 						if strings.Contains(msg.Content, "first ping") {
@@ -342,7 +342,7 @@ func TestBotCoreE2ESingleMindRestartHooksAndDynamicTools(t *testing.T) {
 		t.Fatalf("expected reply 'hello back', got %v", got)
 	}
 
-	// Dynamic tool registration should update ListTools live.
+	// 动态注册工具后 ListTools 应即时更新。
 	baseTools := len(inst1.ListTools())
 	mcp.AddTool(imMock.srv, &mcp.Tool{Name: "status", Description: "status"},
 		func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
@@ -364,7 +364,7 @@ func TestBotCoreE2ESingleMindRestartHooksAndDynamicTools(t *testing.T) {
 		t.Fatalf("inst1.Close: %v", err)
 	}
 
-	// Restart instance on the same DataDir; replay evt-1 (dedup) and push evt-2 from a DIFFERENT endpoint ("work").
+	// 在同一 DataDir 上重启实例；重放 evt-1（去重），并从另一个端点（"work"）推送 evt-2。
 	workMock.push("evt-2", "task.updated", "1", "do you remember im?")
 	ctx2, cancel2 := context.WithCancel(context.Background())
 	inst2, err := botcore.New(botcore.Config{
@@ -385,7 +385,7 @@ func TestBotCoreE2ESingleMindRestartHooksAndDynamicTools(t *testing.T) {
 	runErr2 := make(chan error, 1)
 	go func() { runErr2 <- inst2.Run(ctx2) }()
 
-	// Explicitly replay evt-1; it must be ignored by SQLite inbox dedup.
+	// 显式重放 evt-1；SQLite Inbox 去重必须忽略它。
 	if err := inst2.HandleEvent(ctx2, botcore.IncomingEvent{
 		EndpointID: "im",
 		EventID:    "evt-1",

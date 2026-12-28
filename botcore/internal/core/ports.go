@@ -108,6 +108,6 @@ func parseTriageAction(raw string) TriageAction {
 	if err := json.Unmarshal([]byte(s), &parsed); err == nil {
 		return TriageAction(strings.ToLower(strings.TrimSpace(parsed.Action)))
 	}
-	// Accept bare token fallback just in case.
+	// 兜底接受裸 token。
 	return TriageAction(strings.ToLower(strings.Trim(s, `"'`)))
 }

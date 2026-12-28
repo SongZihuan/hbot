@@ -21,7 +21,7 @@ func (s *SQLiteStore) GetEventCursor(ctx context.Context, endpointID, eventName 
 		return "", nil
 	}
 	if err != nil {
-		return "", fmt.Errorf("memory: get cursor: %w", err)
+		return "", fmt.Errorf("state: get cursor: %w", err)
 	}
 	return cursor, nil
 }
@@ -44,7 +44,7 @@ func upsertCursorTx(ctx context.Context, tx *sql.Tx, cursor core.EventCursor) er
 		cursor.EndpointID, cursor.EventName, cursor.Cursor, ts.UTC().Format(time.RFC3339Nano),
 	)
 	if err != nil {
-		return fmt.Errorf("memory: save cursor: %w", err)
+		return fmt.Errorf("state: save cursor: %w", err)
 	}
 	return nil
 }
@@ -63,7 +63,7 @@ func upsertCursorExec(ctx context.Context, db *sql.DB, cursor core.EventCursor) 
 		cursor.EndpointID, cursor.EventName, cursor.Cursor, ts.UTC().Format(time.RFC3339Nano),
 	)
 	if err != nil {
-		return fmt.Errorf("memory: save cursor: %w", err)
+		return fmt.Errorf("state: save cursor: %w", err)
 	}
 	return nil
 }

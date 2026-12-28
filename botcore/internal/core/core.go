@@ -31,19 +31,19 @@ type EngineConfig struct {
 type EngineDeps struct {
 	Config EngineConfig
 	Model  Model
-	Memory MemoryStore
+	State  StateStore
 	Hub    MCPHub
 	Triage EventTriage
 	Logger *slog.Logger
 }
 
 // Engine 是单一主体 Bot 运行时内核。
-// 它只依赖抽象端口（Model、MemoryStore、MCPHub、EventTriage），
+// 它只依赖抽象端口（Model、StateStore、MCPHub、EventTriage），
 // 禁止导入同级 internal 实现包。
 type Engine struct {
 	cfg      EngineConfig
 	model    Model
-	memory   MemoryStore
+	state    StateStore
 	hub      MCPHub
 	triage   EventTriage
 	hooks    *HookRunner
@@ -52,16 +52,16 @@ type Engine struct {
 
 	wakeCh chan struct{}
 
-	// Actor state guarded by mu.
+	// 由 mu 保护的 Actor 状态。
 	mu              sync.Mutex
 	busy            bool
 	currentActivity string
-	interruptCh     chan struct{} // replaced per wake cycle when busy
+	interruptCh     chan struct{} // 忙碌时每个唤醒周期都会替换
 	queuedMidTurn   []InboxEvent
 	passiveUnread   int
 	passiveSince    time.Time
 
-	// In-memory fallback storage when MemoryStore is nil (unit tests / stateless mode).
+	// StateStore 为空时的内存回退存储（单测 / 无状态模式）。
 	memNextID   int64
 	memInbox    []InboxEvent
 	memSeen     map[string]bool
@@ -113,11 +113,11 @@ func NewEngine(deps EngineDeps) *Engine {
 	e := &Engine{
 		cfg:      cfg,
 		model:    deps.Model,
-		memory:   deps.Memory,
+		state:    deps.State,
 		hub:      deps.Hub,
 		triage:   triage,
-		hooks:    NewHookRunner(deps.Memory, logger),
-		routines: NewRoutineExecutor(deps.Memory),
+		hooks:    NewHookRunner(deps.State, logger),
+		routines: NewRoutineExecutor(deps.State),
 		logger:   logger,
 		wakeCh:   make(chan struct{}, 1),
 		memSeen:  make(map[string]bool),

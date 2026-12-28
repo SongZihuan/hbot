@@ -76,7 +76,7 @@ type RoutineStep struct {
 	ID      string          `json:"id"`
 	Tool    string          `json:"tool"`
 	Args    json.RawMessage `json:"args,omitempty"`
-	OnError string          `json:"on_error,omitempty"` // "stop" (default) or "continue"
+	OnError string          `json:"on_error,omitempty"` // "stop"（默认）或 "continue"
 }
 
 // RoutineSpec 描述会被编译为标准工具的声明式多步宏。
@@ -97,17 +97,17 @@ type EventCursor struct {
 	UpdatedAt  time.Time `json:"updated_at"`
 }
 
-// MemoryStore 是单一主体 Bot 轻状态包的持久化契约。
-type MemoryStore interface {
-	// Unified continuous timeline & rolling compaction summary.
+// StateStore 是单一主体 Bot 轻状态包的持久化契约。
+type StateStore interface {
+	// 统一连续时间线与滚动压缩摘要。
 	AppendTimeline(ctx context.Context, msg Message) (int64, error)
 	ListActiveTimeline(ctx context.Context, limit int) ([]Message, error)
 	CompactTimeline(ctx context.Context, upToID int64, summary TimelineSummary) error
 	LoadSummary(ctx context.Context) (*TimelineSummary, error)
 
-	// Persistent inbox & upstream SEP-3415 event cursors.
-	// EnqueueInbox atomically inserts (or deduplicates by endpoint_id+event_id) ev and
-	// advances event_cursors when ev.Cursor and ev.EventName are non-empty.
+	// 持久化 Inbox 与上游 SEP-3415 事件位点。
+	// EnqueueInbox 原子插入（或按 endpoint_id+event_id 去重）ev；
+	// 当 ev.Cursor 与 ev.EventName 非空时同步推进 event_cursors。
 	EnqueueInbox(ctx context.Context, ev InboxEvent) (id int64, newly bool, err error)
 	ListInbox(ctx context.Context, status InboxStatus, limit int) ([]InboxEvent, error)
 	MarkInboxRead(ctx context.Context, ids []int64) error
@@ -115,12 +115,12 @@ type MemoryStore interface {
 	GetEventCursor(ctx context.Context, endpointID, eventName string) (string, error)
 	SaveEventCursor(ctx context.Context, cursor EventCursor) error
 
-	// Kernel lifecycle hooks.
+	// 内核生命周期 Hook。
 	PutHook(ctx context.Context, h HookSpec) error
 	DeleteHook(ctx context.Context, id string) error
 	ListHooks(ctx context.Context, slot HookSlot) ([]HookSpec, error)
 
-	// Kernel declarative routines.
+	// 内核声明式 Routine。
 	PutRoutine(ctx context.Context, r RoutineSpec) error
 	DeleteRoutine(ctx context.Context, name string) error
 	ListRoutines(ctx context.Context) ([]RoutineSpec, error)

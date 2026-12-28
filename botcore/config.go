@@ -16,7 +16,7 @@ type Config struct {
 	MaxSteps           int
 	MaxTokens          int
 	TimelineLimit      int
-	HistoryLimit       int // Deprecated alias for TimelineLimit.
+	HistoryLimit       int // TimelineLimit 的废弃别名。
 	CompactThreshold   int
 	TurnTimeout        time.Duration
 	PollInterval       time.Duration

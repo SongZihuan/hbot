@@ -29,8 +29,8 @@ func (e *Engine) IngestEvent(ctx context.Context, ev IncomingEvent) error {
 	}
 
 	if action == TriageDrop {
-		if e.memory != nil && ev.Cursor != "" && ev.EventName != "" {
-			_ = e.memory.SaveEventCursor(ctx, EventCursor{
+		if e.state != nil && ev.Cursor != "" && ev.EventName != "" {
+			_ = e.state.SaveEventCursor(ctx, EventCursor{
 				EndpointID: ev.EndpointID,
 				EventName:  ev.EventName,
 				Cursor:     ev.Cursor,
@@ -93,7 +93,7 @@ func (e *Engine) IngestEvent(ctx context.Context, ev IncomingEvent) error {
 		if shouldWake {
 			e.signalWake()
 		}
-	default: // TriageNextTurn
+	default: // 默认按下一轮唤醒处理
 		e.mu.Unlock()
 		e.signalWake()
 	}
@@ -152,7 +152,7 @@ func (e *Engine) triggerInterruptLocked() {
 	}
 	select {
 	case <-e.interruptCh:
-		// Already closed.
+		// 通道已经关闭。
 	default:
 		close(e.interruptCh)
 	}
@@ -215,7 +215,7 @@ func (e *Engine) drainWakeBatch(ctx context.Context, includePassiveOnly bool) ([
 		return nil, nil
 	}
 
-	// All unread events (active + passive piggybacking) wake together in order.
+	// 全部未读事件（主动事件捎带被动事件）按顺序一起唤醒。
 	e.mu.Lock()
 	e.passiveUnread = 0
 	e.passiveSince = time.Time{}
@@ -224,11 +224,11 @@ func (e *Engine) drainWakeBatch(ctx context.Context, includePassiveOnly bool) ([
 	return unread, nil
 }
 
-// --- Storage helpers supporting both MemoryStore and in-memory fallback ---
+// --- 同时支持 StateStore 与内存回退的存储辅助函数 ---
 
 func (e *Engine) enqueueInbox(ctx context.Context, ev InboxEvent) (int64, bool, error) {
-	if e.memory != nil {
-		return e.memory.EnqueueInbox(ctx, ev)
+	if e.state != nil {
+		return e.state.EnqueueInbox(ctx, ev)
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -247,8 +247,8 @@ func (e *Engine) enqueueInbox(ctx context.Context, ev InboxEvent) (int64, bool, 
 }
 
 func (e *Engine) listInbox(ctx context.Context, status InboxStatus, limit int) ([]InboxEvent, error) {
-	if e.memory != nil {
-		return e.memory.ListInbox(ctx, status, limit)
+	if e.state != nil {
+		return e.state.ListInbox(ctx, status, limit)
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -265,8 +265,8 @@ func (e *Engine) listInbox(ctx context.Context, status InboxStatus, limit int) (
 }
 
 func (e *Engine) markInboxRead(ctx context.Context, ids []int64) error {
-	if e.memory != nil {
-		return e.memory.MarkInboxRead(ctx, ids)
+	if e.state != nil {
+		return e.state.MarkInboxRead(ctx, ids)
 	}
 	set := make(map[int64]struct{}, len(ids))
 	for _, id := range ids {
@@ -283,8 +283,8 @@ func (e *Engine) markInboxRead(ctx context.Context, ids []int64) error {
 }
 
 func (e *Engine) recordInboxFailure(ctx context.Context, ids []int64, errMsg string, maxAttempts int) error {
-	if e.memory != nil {
-		return e.memory.RecordInboxFailure(ctx, ids, errMsg, maxAttempts)
+	if e.state != nil {
+		return e.state.RecordInboxFailure(ctx, ids, errMsg, maxAttempts)
 	}
 	set := make(map[int64]struct{}, len(ids))
 	for _, id := range ids {
