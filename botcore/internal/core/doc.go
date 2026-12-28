@@ -4,7 +4,7 @@
 // Inbox 消费、单轮推理与工具循环、Timeline 压缩，以及 Hook / Routine 元能力。
 // core 只依赖抽象端口，禁止导入同级 internal 实现包。
 //
-// Engine 在 StateStore 为空时可退化为内存态，便于单元测试与无持久化运行。
+// StateStore 为 Engine 的必填端口；单测通过内存替身注入，不再提供空存储回退。
 // 事件先经 Triage 决定 interrupt / inject / next_turn / passive / drop，
 // 再进入持久化 Inbox；模型休眠前必须显式确认未读事件。
 //

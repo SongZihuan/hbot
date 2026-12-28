@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-	"sync"
-	"time"
 )
 
 const (
@@ -22,19 +20,17 @@ func QualifyRoutineName(name string) string {
 }
 
 // RoutineExecutor 把声明式 JSON 宏 Routine 存成标准工具并执行。
+// StateStore 为必填端口。
 type RoutineExecutor struct {
 	state StateStore
-
-	mu          sync.RWMutex
-	memRoutines map[string]RoutineSpec
 }
 
-// NewRoutineExecutor 构造 RoutineExecutor。
+// NewRoutineExecutor 构造 RoutineExecutor。store 为必填；传入 nil 会立即 panic。
 func NewRoutineExecutor(store StateStore) *RoutineExecutor {
-	return &RoutineExecutor{
-		state:       store,
-		memRoutines: make(map[string]RoutineSpec),
+	if store == nil {
+		panic("core: StateStore is required")
 	}
+	return &RoutineExecutor{state: store}
 }
 
 // Seed 仅在尚不存在时写入默认 Routine。
@@ -77,39 +73,17 @@ func (e *RoutineExecutor) Put(ctx context.Context, r RoutineSpec) error {
 			r.Steps[i].ID = fmt.Sprintf("step%d", i+1)
 		}
 	}
-	if e.state != nil {
-		return e.state.PutRoutine(ctx, r)
-	}
-	r.UpdatedAt = time.Now().UTC()
-	e.mu.Lock()
-	e.memRoutines[r.Name] = r
-	e.mu.Unlock()
-	return nil
+	return e.state.PutRoutine(ctx, r)
 }
 
 // Delete 按名称删除 Routine 定义。
 func (e *RoutineExecutor) Delete(ctx context.Context, name string) error {
-	if e.state != nil {
-		return e.state.DeleteRoutine(ctx, name)
-	}
-	e.mu.Lock()
-	delete(e.memRoutines, name)
-	e.mu.Unlock()
-	return nil
+	return e.state.DeleteRoutine(ctx, name)
 }
 
 // List 返回全部已存 Routine 定义。
 func (e *RoutineExecutor) List(ctx context.Context) ([]RoutineSpec, error) {
-	if e.state != nil {
-		return e.state.ListRoutines(ctx)
-	}
-	e.mu.RLock()
-	out := make([]RoutineSpec, 0, len(e.memRoutines))
-	for _, r := range e.memRoutines {
-		out = append(out, r)
-	}
-	e.mu.RUnlock()
-	return out, nil
+	return e.state.ListRoutines(ctx)
 }
 
 // ToolSpecs 把已存 Routine 转为限定名 ToolSpec。

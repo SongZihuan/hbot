@@ -4,9 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
-	"sort"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -20,24 +18,23 @@ const (
 type ToolCaller func(ctx context.Context, qualifiedName string, args []byte) (ToolResult, error)
 
 // HookRunner 保存并执行挂在 before_system、before_wake、before_sleep 上的生命周期 Hook。
-// 有 StateStore 时走持久化，否则回退到内存映射，便于无状态运行与测试。
+// StateStore 为必填端口。
 type HookRunner struct {
 	state  StateStore
 	logger *slog.Logger
-
-	mu       sync.RWMutex
-	memHooks map[string]HookSpec
 }
 
-// NewHookRunner 构造 HookRunner。
+// NewHookRunner 构造 HookRunner。store 为必填；传入 nil 会立即 panic。
 func NewHookRunner(store StateStore, logger *slog.Logger) *HookRunner {
+	if store == nil {
+		panic("core: StateStore is required")
+	}
 	if logger == nil {
 		logger = slog.Default()
 	}
 	return &HookRunner{
-		state:    store,
-		logger:   logger,
-		memHooks: make(map[string]HookSpec),
+		state:  store,
+		logger: logger,
 	}
 }
 
@@ -67,50 +64,17 @@ func (r *HookRunner) Seed(ctx context.Context, defaults []HookSpec) error {
 
 // Put 保存或更新一条 Hook 定义。
 func (r *HookRunner) Put(ctx context.Context, h HookSpec) error {
-	if r.state != nil {
-		return r.state.PutHook(ctx, h)
-	}
-	h.UpdatedAt = time.Now().UTC()
-	r.mu.Lock()
-	r.memHooks[h.ID] = h
-	r.mu.Unlock()
-	return nil
+	return r.state.PutHook(ctx, h)
 }
 
 // Delete 按 ID 删除 Hook。
 func (r *HookRunner) Delete(ctx context.Context, id string) error {
-	if r.state != nil {
-		return r.state.DeleteHook(ctx, id)
-	}
-	r.mu.Lock()
-	delete(r.memHooks, id)
-	r.mu.Unlock()
-	return nil
+	return r.state.DeleteHook(ctx, id)
 }
 
 // List 返回指定槽位的 Hook；slot 为空时返回全部，并按 slot、order、id 排序。
 func (r *HookRunner) List(ctx context.Context, slot HookSlot) ([]HookSpec, error) {
-	if r.state != nil {
-		return r.state.ListHooks(ctx, slot)
-	}
-	r.mu.RLock()
-	out := make([]HookSpec, 0, len(r.memHooks))
-	for _, h := range r.memHooks {
-		if slot == "" || h.Slot == slot {
-			out = append(out, h)
-		}
-	}
-	r.mu.RUnlock()
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Slot != out[j].Slot {
-			return out[i].Slot < out[j].Slot
-		}
-		if out[i].Order != out[j].Order {
-			return out[i].Order < out[j].Order
-		}
-		return out[i].ID < out[j].ID
-	})
-	return out, nil
+	return r.state.ListHooks(ctx, slot)
 }
 
 // RunSlot 执行挂在 slot 上的全部 Hook，并返回受 maxTotalBytes 限制的合并输出。
