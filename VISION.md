@@ -146,7 +146,7 @@ HBot 保持核心极简，将工作环境、企业资料与重型算力作为独
 
 - **Phase 1：理念、架构与契约对齐（当前已完成设计文档定稿）**
   - 完成 HBot 四文档体系（`README.md`、`VISION.md`、`ARCHITECTURE.md`、`GLOSSARY.md`）；
-  - 确定扁平 `go.work` 四模块拓扑（`contract/`、`botcore/`、`telegram/`、`hbot/`）、MCP 一等公民能力协商规范与静态依赖守卫规则。
+  - 确定扁平 `go.work` 八模块拓扑（`contract/`、`botcore/`、`secret/`、`telegram/`、`notes/`、`workboard/`、`clock/`、`hbot/`）、MCP 一等公民能力协商规范与静态依赖守卫规则。
 - **Phase 2：单一主体微内核闭环（当前已实现）**
   - 完成 `contract/`、单一主体 `botcore/`（Actor 双循环、持久化 `inbox` + 休眠门禁、`EventTriage`、`hooks` + `routines`、唯一时间线与滚动压缩）及纯 Mock 测试；
   - 完成顶层起步模块 `telegram/`（真实 `update.ID` 持久化游标）、`notes/`、`workboard/`、`clock/` 及宿主二进制 `hbot/`（含 `hook list/delete` 人工接管命令）。
