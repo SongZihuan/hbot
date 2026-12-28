@@ -1,0 +1,42 @@
+# 仓库级 golangci-lint v2 配置。
+# 本次先作为 botcore 模块的代码质量门禁试点；本地与 CI 均使用 golangci-lint v2.16.0。
+# 在 botcore 目录执行时请显式指定：golangci-lint run --config ../.golangci.yml ./...
+# revive file-length-limit 按文件物理行数统计（含空行与注释），上限 400。
+version: "2"
+
+linters:
+  default: none
+  enable:
+    - revive
+    - funlen
+    - gocognit
+    - nestif
+    - staticcheck
+    - errcheck
+    - govet
+    - unused
+  settings:
+    revive:
+      rules:
+        - name: file-length-limit
+          arguments:
+            - max: 400
+              skip-comments: false
+              skip-blank-lines: false
+    funlen:
+      lines: 100
+      statements: 60
+      ignore-comments: true
+    gocognit:
+      min-complexity: 25
+    nestif:
+      min-complexity: 4
+  exclusions:
+    generated: disable
+    rules:
+      - path: _test\.go
+        linters:
+          - revive
+          - funlen
+          - gocognit
+          - nestif

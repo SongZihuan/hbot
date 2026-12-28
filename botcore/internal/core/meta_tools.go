@@ -8,14 +8,14 @@ import (
 )
 
 const (
-	toolInboxMarkRead   = "inbox__mark_read"
-	toolInboxList       = "inbox__list"
-	toolHooksList       = "hooks__list"
-	toolHooksMount      = "hooks__mount"
-	toolHooksUnmount    = "hooks__unmount"
-	toolRoutinesList    = "routines__list"
-	toolRoutinesDefine  = "routines__define"
-	toolRoutinesDelete  = "routines__delete"
+	toolInboxMarkRead  = "inbox__mark_read"
+	toolInboxList      = "inbox__list"
+	toolHooksList      = "hooks__list"
+	toolHooksMount     = "hooks__mount"
+	toolHooksUnmount   = "hooks__unmount"
+	toolRoutinesList   = "routines__list"
+	toolRoutinesDefine = "routines__define"
+	toolRoutinesDelete = "routines__delete"
 )
 
 func isMetaTool(name string) bool {
@@ -79,147 +79,172 @@ func (e *Engine) metaToolSpecs() []ToolSpec {
 	return specs
 }
 
-func (e *Engine) callMetaTool(ctx context.Context, name string, args []byte, markTurnRead func([]int64)) (ToolResult, error) {
-	errRes := func(msg string) ToolResult {
-		return ToolResult{Name: name, Content: msg, IsError: true}
-	}
-	jsonRes := func(v any) ToolResult {
-		raw, err := json.Marshal(v)
-		if err != nil {
-			return errRes(err.Error())
-		}
-		return ToolResult{Name: name, Content: string(raw)}
-	}
+func metaErr(name, msg string) ToolResult {
+	return ToolResult{Name: name, Content: msg, IsError: true}
+}
 
+func metaJSON(name string, v any) ToolResult {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return metaErr(name, err.Error())
+	}
+	return ToolResult{Name: name, Content: string(raw)}
+}
+
+func (e *Engine) callMetaTool(ctx context.Context, name string, args []byte, markTurnRead func([]int64)) (ToolResult, error) {
 	switch name {
 	case toolInboxMarkRead:
-		var p struct {
-			EventIDs []int64 `json:"event_ids"`
-		}
-		if err := json.Unmarshal(args, &p); err != nil {
-			return errRes(fmt.Sprintf("invalid args: %v", err)), nil
-		}
-		if len(p.EventIDs) == 0 {
-			return errRes("event_ids must not be empty"), nil
-		}
-		if err := e.markInboxRead(ctx, p.EventIDs); err != nil {
-			return errRes(err.Error()), nil
-		}
-		if markTurnRead != nil {
-			markTurnRead(p.EventIDs)
-		}
-		return jsonRes(map[string]any{"marked_read": p.EventIDs}), nil
-
+		return e.metaInboxMarkRead(ctx, args, markTurnRead)
 	case toolInboxList:
-		var p struct {
-			Status string `json:"status"`
-			Limit  int    `json:"limit"`
-		}
-		if len(args) > 0 {
-			if err := json.Unmarshal(args, &p); err != nil {
-				return errRes(fmt.Sprintf("invalid args: %v", err)), nil
-			}
-		}
-		if p.Limit <= 0 {
-			p.Limit = 20
-		}
-		items, err := e.listInbox(ctx, InboxStatus(p.Status), p.Limit)
-		if err != nil {
-			return errRes(err.Error()), nil
-		}
-		return jsonRes(items), nil
-
+		return e.metaInboxList(ctx, args)
 	case toolHooksList:
-		var p struct {
-			Slot string `json:"slot"`
-		}
-		if len(args) > 0 {
-			if err := json.Unmarshal(args, &p); err != nil {
-				return errRes(fmt.Sprintf("invalid args: %v", err)), nil
-			}
-		}
-		hooks, err := e.hooks.List(ctx, HookSlot(p.Slot))
-		if err != nil {
-			return errRes(err.Error()), nil
-		}
-		return jsonRes(hooks), nil
-
+		return e.metaHooksList(ctx, args)
 	case toolHooksMount:
-		if e.cfg.DisableSelfMount {
-			return ToolResult{}, fmt.Errorf("%w: self-mounting hooks is disabled", ErrUnsupported)
-		}
-		var h HookSpec
-		if err := json.Unmarshal(args, &h); err != nil {
-			return errRes(fmt.Sprintf("invalid args: %v", err)), nil
-		}
-		if !h.Slot.Valid() {
-			return errRes(fmt.Sprintf("invalid hook slot %q (allowed: before_system, before_wake, before_sleep)", h.Slot)), nil
-		}
-		if strings.TrimSpace(h.ID) == "" || strings.TrimSpace(h.Tool) == "" {
-			return errRes("id and tool are required"), nil
-		}
-		if !e.toolExists(ctx, h.Tool) {
-			return errRes(fmt.Sprintf("tool %q not found", h.Tool)), nil
-		}
-		if err := e.hooks.Put(ctx, h); err != nil {
-			return errRes(err.Error()), nil
-		}
-		return jsonRes(map[string]any{"mounted": h.ID, "slot": h.Slot, "tool": h.Tool}), nil
-
+		return e.metaHooksMount(ctx, args)
 	case toolHooksUnmount:
-		if e.cfg.DisableSelfMount {
-			return ToolResult{}, fmt.Errorf("%w: self-unmounting hooks is disabled", ErrUnsupported)
-		}
-		var p struct {
-			ID string `json:"id"`
-		}
-		if err := json.Unmarshal(args, &p); err != nil {
-			return errRes(fmt.Sprintf("invalid args: %v", err)), nil
-		}
-		if strings.TrimSpace(p.ID) == "" {
-			return errRes("id is required"), nil
-		}
-		if err := e.hooks.Delete(ctx, p.ID); err != nil {
-			return errRes(err.Error()), nil
-		}
-		return jsonRes(map[string]any{"unmounted": p.ID}), nil
-
+		return e.metaHooksUnmount(ctx, args)
 	case toolRoutinesList:
-		routines, err := e.routines.List(ctx)
-		if err != nil {
-			return errRes(err.Error()), nil
-		}
-		return jsonRes(routines), nil
-
+		return e.metaRoutinesList(ctx)
 	case toolRoutinesDefine:
-		if e.cfg.DisableSelfMount {
-			return ToolResult{}, fmt.Errorf("%w: self-defining routines is disabled", ErrUnsupported)
-		}
-		var r RoutineSpec
-		if err := json.Unmarshal(args, &r); err != nil {
-			return errRes(fmt.Sprintf("invalid args: %v", err)), nil
-		}
-		if err := e.routines.Put(ctx, r); err != nil {
-			return errRes(err.Error()), nil
-		}
-		return jsonRes(map[string]any{"defined": r.Name, "tool": QualifyRoutineName(r.Name)}), nil
-
+		return e.metaRoutinesDefine(ctx, args)
 	case toolRoutinesDelete:
-		if e.cfg.DisableSelfMount {
-			return ToolResult{}, fmt.Errorf("%w: self-deleting routines is disabled", ErrUnsupported)
-		}
-		var p struct {
-			Name string `json:"name"`
-		}
-		if err := json.Unmarshal(args, &p); err != nil {
-			return errRes(fmt.Sprintf("invalid args: %v", err)), nil
-		}
-		if err := e.routines.Delete(ctx, p.Name); err != nil {
-			return errRes(err.Error()), nil
-		}
-		return jsonRes(map[string]any{"deleted": p.Name}), nil
-
+		return e.metaRoutinesDelete(ctx, args)
 	default:
 		return ToolResult{}, fmt.Errorf("%w: %s", ErrToolNotFound, name)
 	}
+}
+
+func (e *Engine) metaInboxMarkRead(ctx context.Context, args []byte, markTurnRead func([]int64)) (ToolResult, error) {
+	var p struct {
+		EventIDs []int64 `json:"event_ids"`
+	}
+	if err := json.Unmarshal(args, &p); err != nil {
+		return metaErr(toolInboxMarkRead, fmt.Sprintf("invalid args: %v", err)), nil
+	}
+	if len(p.EventIDs) == 0 {
+		return metaErr(toolInboxMarkRead, "event_ids must not be empty"), nil
+	}
+	if err := e.markInboxRead(ctx, p.EventIDs); err != nil {
+		return metaErr(toolInboxMarkRead, err.Error()), nil
+	}
+	if markTurnRead != nil {
+		markTurnRead(p.EventIDs)
+	}
+	return metaJSON(toolInboxMarkRead, map[string]any{"marked_read": p.EventIDs}), nil
+}
+
+func (e *Engine) metaInboxList(ctx context.Context, args []byte) (ToolResult, error) {
+	var p struct {
+		Status string `json:"status"`
+		Limit  int    `json:"limit"`
+	}
+	if len(args) > 0 {
+		if err := json.Unmarshal(args, &p); err != nil {
+			return metaErr(toolInboxList, fmt.Sprintf("invalid args: %v", err)), nil
+		}
+	}
+	if p.Limit <= 0 {
+		p.Limit = 20
+	}
+	items, err := e.listInbox(ctx, InboxStatus(p.Status), p.Limit)
+	if err != nil {
+		return metaErr(toolInboxList, err.Error()), nil
+	}
+	return metaJSON(toolInboxList, items), nil
+}
+
+func (e *Engine) metaHooksList(ctx context.Context, args []byte) (ToolResult, error) {
+	var p struct {
+		Slot string `json:"slot"`
+	}
+	if len(args) > 0 {
+		if err := json.Unmarshal(args, &p); err != nil {
+			return metaErr(toolHooksList, fmt.Sprintf("invalid args: %v", err)), nil
+		}
+	}
+	hooks, err := e.hooks.List(ctx, HookSlot(p.Slot))
+	if err != nil {
+		return metaErr(toolHooksList, err.Error()), nil
+	}
+	return metaJSON(toolHooksList, hooks), nil
+}
+
+func (e *Engine) metaHooksMount(ctx context.Context, args []byte) (ToolResult, error) {
+	if e.cfg.DisableSelfMount {
+		return ToolResult{}, fmt.Errorf("%w: self-mounting hooks is disabled", ErrUnsupported)
+	}
+	var h HookSpec
+	if err := json.Unmarshal(args, &h); err != nil {
+		return metaErr(toolHooksMount, fmt.Sprintf("invalid args: %v", err)), nil
+	}
+	if !h.Slot.Valid() {
+		return metaErr(toolHooksMount, fmt.Sprintf("invalid hook slot %q (allowed: before_system, before_wake, before_sleep)", h.Slot)), nil
+	}
+	if strings.TrimSpace(h.ID) == "" || strings.TrimSpace(h.Tool) == "" {
+		return metaErr(toolHooksMount, "id and tool are required"), nil
+	}
+	if !e.toolExists(ctx, h.Tool) {
+		return metaErr(toolHooksMount, fmt.Sprintf("tool %q not found", h.Tool)), nil
+	}
+	if err := e.hooks.Put(ctx, h); err != nil {
+		return metaErr(toolHooksMount, err.Error()), nil
+	}
+	return metaJSON(toolHooksMount, map[string]any{"mounted": h.ID, "slot": h.Slot, "tool": h.Tool}), nil
+}
+
+func (e *Engine) metaHooksUnmount(ctx context.Context, args []byte) (ToolResult, error) {
+	if e.cfg.DisableSelfMount {
+		return ToolResult{}, fmt.Errorf("%w: self-unmounting hooks is disabled", ErrUnsupported)
+	}
+	var p struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(args, &p); err != nil {
+		return metaErr(toolHooksUnmount, fmt.Sprintf("invalid args: %v", err)), nil
+	}
+	if strings.TrimSpace(p.ID) == "" {
+		return metaErr(toolHooksUnmount, "id is required"), nil
+	}
+	if err := e.hooks.Delete(ctx, p.ID); err != nil {
+		return metaErr(toolHooksUnmount, err.Error()), nil
+	}
+	return metaJSON(toolHooksUnmount, map[string]any{"unmounted": p.ID}), nil
+}
+
+func (e *Engine) metaRoutinesList(ctx context.Context) (ToolResult, error) {
+	routines, err := e.routines.List(ctx)
+	if err != nil {
+		return metaErr(toolRoutinesList, err.Error()), nil
+	}
+	return metaJSON(toolRoutinesList, routines), nil
+}
+
+func (e *Engine) metaRoutinesDefine(ctx context.Context, args []byte) (ToolResult, error) {
+	if e.cfg.DisableSelfMount {
+		return ToolResult{}, fmt.Errorf("%w: self-defining routines is disabled", ErrUnsupported)
+	}
+	var r RoutineSpec
+	if err := json.Unmarshal(args, &r); err != nil {
+		return metaErr(toolRoutinesDefine, fmt.Sprintf("invalid args: %v", err)), nil
+	}
+	if err := e.routines.Put(ctx, r); err != nil {
+		return metaErr(toolRoutinesDefine, err.Error()), nil
+	}
+	return metaJSON(toolRoutinesDefine, map[string]any{"defined": r.Name, "tool": QualifyRoutineName(r.Name)}), nil
+}
+
+func (e *Engine) metaRoutinesDelete(ctx context.Context, args []byte) (ToolResult, error) {
+	if e.cfg.DisableSelfMount {
+		return ToolResult{}, fmt.Errorf("%w: self-deleting routines is disabled", ErrUnsupported)
+	}
+	var p struct {
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(args, &p); err != nil {
+		return metaErr(toolRoutinesDelete, fmt.Sprintf("invalid args: %v", err)), nil
+	}
+	if err := e.routines.Delete(ctx, p.Name); err != nil {
+		return metaErr(toolRoutinesDelete, err.Error()), nil
+	}
+	return metaJSON(toolRoutinesDelete, map[string]any{"deleted": p.Name}), nil
 }

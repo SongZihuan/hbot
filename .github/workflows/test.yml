@@ -87,6 +87,12 @@ jobs:
         with:
           version: v2.16.0
           working-directory: botcore
+      - name: 运行 botcore 代码质量检查
+        uses: golangci/golangci-lint-action@v10.0.0
+        with:
+          version: v2.16.0
+          working-directory: botcore
+          args: --config ../.golangci.yml ./...
       - name: 运行 botcore 测试
         working-directory: botcore
         run: go test ./...

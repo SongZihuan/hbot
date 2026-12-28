@@ -8,7 +8,7 @@ import (
 	"github.com/SongZihuan/hbot/botcore/internal/core"
 )
 
-// Config configures the built-in LLM communication adapter.
+// Config 配置内置模型通信适配器。
 type Config struct {
 	Provider     string
 	Model        string
@@ -19,7 +19,7 @@ type Config struct {
 	HTTPClient   *http.Client
 }
 
-// NewModel creates a provider-specific core.Model implementation.
+// NewModel 按提供方创建对应的 core.Model 实现。
 func NewModel(cfg Config) (core.Model, error) {
 	switch strings.ToLower(strings.TrimSpace(cfg.Provider)) {
 	case "openai":

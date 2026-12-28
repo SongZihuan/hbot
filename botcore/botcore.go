@@ -9,10 +9,10 @@ import (
 	"github.com/SongZihuan/hbot/botcore/internal/core"
 	"github.com/SongZihuan/hbot/botcore/internal/llm"
 	mcpclient "github.com/SongZihuan/hbot/botcore/internal/mcp"
-	"github.com/SongZihuan/hbot/botcore/internal/memory"
+	"github.com/SongZihuan/hbot/botcore/internal/state"
 )
 
-// Instance is a single self-contained single-mind Bot microkernel runtime.
+// Instance 是单个自包含的单一主体 Bot 微内核运行时。
 type Instance struct {
 	cfg     Config
 	logger  *slog.Logger
@@ -24,7 +24,7 @@ type Instance struct {
 	closed  bool
 }
 
-// New constructs a botcore Instance with built-in memory, MCP hub, and single-mind core Engine.
+// New 使用内置状态库、MCP Hub 与单一主体 Engine 构造 botcore 实例。
 func New(cfg Config, opts ...Option) (*Instance, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
@@ -40,58 +40,24 @@ func New(cfg Config, opts ...Option) (*Instance, error) {
 		logger = slog.Default()
 	}
 
-	mem, err := memory.Open(cfg.BotID, cfg.DataDir)
+	mem, err := state.Open(cfg.BotID, cfg.DataDir)
 	if err != nil {
 		return nil, err
 	}
 
-	model, err := llm.NewModel(llm.Config{
-		Provider:     cfg.LLM.Provider,
-		Model:        cfg.LLM.Model,
-		BaseURL:      cfg.LLM.BaseURL,
-		WireMode:     cfg.LLM.WireMode,
-		MaxTokens:    cfg.LLM.MaxTokens,
-		AuthInjector: cfg.LLM.AuthInjector,
-		HTTPClient:   cfg.LLM.HTTPClient,
-	})
+	model, err := newLLMModel(cfg.LLM)
 	if err != nil {
 		_ = mem.Close()
 		return nil, err
 	}
 
-	triage := o.triage
-	if triage == nil && cfg.TriageLLM != nil {
-		triageModel, err := llm.NewModel(llm.Config{
-			Provider:     cfg.TriageLLM.Provider,
-			Model:        cfg.TriageLLM.Model,
-			BaseURL:      cfg.TriageLLM.BaseURL,
-			WireMode:     cfg.TriageLLM.WireMode,
-			MaxTokens:    cfg.TriageLLM.MaxTokens,
-			AuthInjector: cfg.TriageLLM.AuthInjector,
-			HTTPClient:   cfg.TriageLLM.HTTPClient,
-		})
-		if err != nil {
-			_ = mem.Close()
-			return nil, fmt.Errorf("botcore: init triage llm: %w", err)
-		}
-		triage = core.NewModelTriage(triageModel)
+	triage, err := resolveTriage(o.triage, cfg.TriageLLM)
+	if err != nil {
+		_ = mem.Close()
+		return nil, err
 	}
 
-	epConfigs := make([]mcpclient.EndpointConfig, 0, len(o.endpoints))
-	for _, ep := range o.endpoints {
-		epConfigs = append(epConfigs, mcpclient.EndpointConfig{
-			ID:           ep.ID,
-			Kind:         ep.Kind,
-			URL:          ep.URL,
-			Command:      ep.Command,
-			Args:         ep.Args,
-			HTTPClient:   ep.HTTPClient,
-			AuthInjector: ep.AuthInjector,
-			Embedded:     ep.Embedded,
-		})
-	}
-
-	hub := mcpclient.NewHub(epConfigs, mcpclient.HubOptions{
+	hub := mcpclient.NewHub(toMCPEndpoints(o.endpoints), mcpclient.HubOptions{
 		Memory:       mem,
 		PollInterval: cfg.PollInterval,
 		PollWaitSec:  cfg.PollWaitSec,
@@ -99,24 +65,7 @@ func New(cfg Config, opts ...Option) (*Instance, error) {
 	})
 
 	engine := core.NewEngine(core.EngineDeps{
-		Config: core.EngineConfig{
-			BotID:              cfg.BotID,
-			SystemPrompt:       cfg.SystemPrompt,
-			MaxSteps:           cfg.MaxSteps,
-			MaxTokens:          cfg.MaxTokens,
-			TimelineLimit:      cfg.TimelineLimit,
-			CompactThreshold:   cfg.CompactThreshold,
-			TurnTimeout:        cfg.TurnTimeout,
-			MaxToolOutputBytes: cfg.MaxToolOutputBytes,
-			MaxInboxAttempts:   cfg.MaxInboxAttempts,
-			MaxSleepRejects:    cfg.MaxSleepRejects,
-			InterruptGrace:     cfg.InterruptGrace,
-			PassiveMaxBatch:    cfg.PassiveMaxBatch,
-			PassiveMaxWait:     cfg.PassiveMaxWait,
-			DisableSelfMount:   cfg.DisableSelfMount,
-			DefaultHooks:       cfg.DefaultHooks,
-			DefaultRoutines:    cfg.DefaultRoutines,
-		},
+		Config: engineConfigFrom(cfg),
 		Model:  model,
 		Memory: mem,
 		Hub:    hub,
@@ -133,7 +82,68 @@ func New(cfg Config, opts ...Option) (*Instance, error) {
 	}, nil
 }
 
-// Start initializes MCP connections and starts background event watchers without blocking.
+func newLLMModel(cfg LLMConfig) (core.Model, error) {
+	return llm.NewModel(llm.Config{
+		Provider:     cfg.Provider,
+		Model:        cfg.Model,
+		BaseURL:      cfg.BaseURL,
+		WireMode:     cfg.WireMode,
+		MaxTokens:    cfg.MaxTokens,
+		AuthInjector: cfg.AuthInjector,
+		HTTPClient:   cfg.HTTPClient,
+	})
+}
+
+func resolveTriage(override EventTriage, triageLLM *LLMConfig) (EventTriage, error) {
+	if override != nil || triageLLM == nil {
+		return override, nil
+	}
+	triageModel, err := newLLMModel(*triageLLM)
+	if err != nil {
+		return nil, fmt.Errorf("botcore: init triage llm: %w", err)
+	}
+	return core.NewModelTriage(triageModel), nil
+}
+
+func toMCPEndpoints(endpoints []EndpointConfig) []mcpclient.EndpointConfig {
+	epConfigs := make([]mcpclient.EndpointConfig, 0, len(endpoints))
+	for _, ep := range endpoints {
+		epConfigs = append(epConfigs, mcpclient.EndpointConfig{
+			ID:           ep.ID,
+			Kind:         ep.Kind,
+			URL:          ep.URL,
+			Command:      ep.Command,
+			Args:         ep.Args,
+			HTTPClient:   ep.HTTPClient,
+			AuthInjector: ep.AuthInjector,
+			Embedded:     ep.Embedded,
+		})
+	}
+	return epConfigs
+}
+
+func engineConfigFrom(cfg Config) core.EngineConfig {
+	return core.EngineConfig{
+		BotID:              cfg.BotID,
+		SystemPrompt:       cfg.SystemPrompt,
+		MaxSteps:           cfg.MaxSteps,
+		MaxTokens:          cfg.MaxTokens,
+		TimelineLimit:      cfg.TimelineLimit,
+		CompactThreshold:   cfg.CompactThreshold,
+		TurnTimeout:        cfg.TurnTimeout,
+		MaxToolOutputBytes: cfg.MaxToolOutputBytes,
+		MaxInboxAttempts:   cfg.MaxInboxAttempts,
+		MaxSleepRejects:    cfg.MaxSleepRejects,
+		InterruptGrace:     cfg.InterruptGrace,
+		PassiveMaxBatch:    cfg.PassiveMaxBatch,
+		PassiveMaxWait:     cfg.PassiveMaxWait,
+		DisableSelfMount:   cfg.DisableSelfMount,
+		DefaultHooks:       cfg.DefaultHooks,
+		DefaultRoutines:    cfg.DefaultRoutines,
+	}
+}
+
+// Start 初始化 MCP 连接并启动后台事件监视，调用后立即返回。
 func (i *Instance) Start(ctx context.Context) error {
 	i.mu.Lock()
 	defer i.mu.Unlock()
@@ -150,7 +160,7 @@ func (i *Instance) Start(ctx context.Context) error {
 	return nil
 }
 
-// Run starts MCP endpoints and runs the Actor event/work dual-loop until ctx is cancelled.
+// Run 启动 MCP 端点，并运行 Actor 事件/工作双循环，直到 ctx 被取消。
 func (i *Instance) Run(ctx context.Context) error {
 	if err := i.Start(ctx); err != nil {
 		return err
@@ -158,7 +168,7 @@ func (i *Instance) Run(ctx context.Context) error {
 	return i.engine.Run(ctx)
 }
 
-// HandleEvent runs one synchronous wake cycle for ev.
+// HandleEvent 为 ev 执行一次同步唤醒周期。
 func (i *Instance) HandleEvent(ctx context.Context, ev IncomingEvent) error {
 	i.mu.Lock()
 	closed := i.closed
@@ -169,24 +179,24 @@ func (i *Instance) HandleEvent(ctx context.Context, ev IncomingEvent) error {
 	return i.engine.HandleEvent(ctx, ev)
 }
 
-// ListTools returns all exposed tool specs (MCP tools, kernel meta-tools, and routines).
+// ListTools 返回全部对外工具（MCP 工具、内核元工具与 Routine）。
 func (i *Instance) ListTools() []ToolSpec {
 	return i.engine.ListTools()
 }
 
-// ListHooks returns persisted lifecycle hooks for slot (or all slots if empty).
+// ListHooks 返回指定槽位的持久化生命周期 Hook；slot 为空时返回全部。
 func (i *Instance) ListHooks(ctx context.Context, slot HookSlot) ([]HookSpec, error) {
 	return i.engine.ListHooks(ctx, slot)
 }
 
-// DeleteHook removes a persisted lifecycle hook by ID.
+// DeleteHook 按 ID 删除持久化生命周期 Hook。
 func (i *Instance) DeleteHook(ctx context.Context, id string) error {
 	return i.engine.DeleteHook(ctx, id)
 }
 
-// ListSavedHooks opens a bot's state bundle offline and lists persisted lifecycle hooks.
+// ListSavedHooks 离线打开 Bot 轻状态包并列出持久化生命周期 Hook。
 func ListSavedHooks(ctx context.Context, botID, dataDir string) ([]HookSpec, error) {
-	mem, err := memory.Open(botID, dataDir)
+	mem, err := state.Open(botID, dataDir)
 	if err != nil {
 		return nil, err
 	}
@@ -194,9 +204,9 @@ func ListSavedHooks(ctx context.Context, botID, dataDir string) ([]HookSpec, err
 	return mem.ListHooks(ctx, "")
 }
 
-// DeleteSavedHook opens a bot's state bundle offline and removes a hook by ID.
+// DeleteSavedHook 离线打开 Bot 轻状态包并按 ID 删除 Hook。
 func DeleteSavedHook(ctx context.Context, botID, dataDir, hookID string) error {
-	mem, err := memory.Open(botID, dataDir)
+	mem, err := state.Open(botID, dataDir)
 	if err != nil {
 		return err
 	}
@@ -204,7 +214,7 @@ func DeleteSavedHook(ctx context.Context, botID, dataDir, hookID string) error {
 	return mem.DeleteHook(ctx, hookID)
 }
 
-// Close shuts down MCP sessions and closes owned memory storage.
+// Close 关闭 MCP 会话以及本实例持有的状态存储。
 func (i *Instance) Close() error {
 	i.mu.Lock()
 	if i.closed {

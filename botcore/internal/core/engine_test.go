@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
-
 )
 
 type scriptModel struct {
@@ -39,8 +38,8 @@ type fakeHub struct {
 	callFn func(ctx context.Context, name string, args []byte) (ToolResult, error)
 }
 
-func (h *fakeHub) Start(_ context.Context) error  { return nil }
-func (h *fakeHub) ListTools() []ToolSpec { return h.tools }
+func (h *fakeHub) Start(_ context.Context) error { return nil }
+func (h *fakeHub) ListTools() []ToolSpec         { return h.tools }
 func (h *fakeHub) CallTool(ctx context.Context, name string, args []byte) (ToolResult, error) {
 	if h.callFn == nil {
 		return ToolResult{Name: name, Content: "ok"}, nil

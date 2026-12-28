@@ -8,14 +8,14 @@ import (
 	"time"
 )
 
-// Budget bounds a single wake cycle execution.
+// Budget 限制单次唤醒周期的执行预算。
 type Budget struct {
 	MaxSteps  int
 	MaxTokens int
 	Timeout   time.Duration
 }
 
-// BudgetTracker tracks consumption against a Budget for one wake cycle.
+// BudgetTracker 跟踪单次唤醒周期相对 Budget 的消耗。
 type BudgetTracker struct {
 	budget Budget
 	steps  int
@@ -23,7 +23,7 @@ type BudgetTracker struct {
 	start  time.Time
 }
 
-// NewBudgetTracker creates a new tracker for a wake cycle.
+// NewBudgetTracker 为一次唤醒周期创建跟踪器。
 func NewBudgetTracker(b Budget) *BudgetTracker {
 	return &BudgetTracker{
 		budget: b,
@@ -31,7 +31,7 @@ func NewBudgetTracker(b Budget) *BudgetTracker {
 	}
 }
 
-// CheckStep increments the step count and verifies budget limits.
+// CheckStep 增加步数并检查预算上限。
 func (t *BudgetTracker) CheckStep(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -46,7 +46,7 @@ func (t *BudgetTracker) CheckStep(ctx context.Context) error {
 	return nil
 }
 
-// AddTokens records token usage and checks the max token cap if configured.
+// AddTokens 记录 Token 用量；若配置了上限则同时检查。
 func (t *BudgetTracker) AddTokens(n int) error {
 	if n > 0 {
 		t.tokens += n
@@ -57,13 +57,13 @@ func (t *BudgetTracker) AddTokens(n int) error {
 	return nil
 }
 
-// Steps returns how many reasoning steps have been consumed.
+// Steps 返回已消耗的推理步数。
 func (t *BudgetTracker) Steps() int { return t.steps }
 
-// Tokens returns how many tokens have been consumed.
+// Tokens 返回已消耗的 Token 数。
 func (t *BudgetTracker) Tokens() int { return t.tokens }
 
-// IncomingEvent is a normalized wakeup signal entering the single-mind bot inbox.
+// IncomingEvent 是进入单一主体 Bot Inbox 的规范化唤醒信号。
 type IncomingEvent struct {
 	EndpointID string          `json:"endpoint_id"`
 	EventID    string          `json:"event_id"`
@@ -74,7 +74,7 @@ type IncomingEvent struct {
 	Timestamp  time.Time       `json:"timestamp"`
 }
 
-// TriageAction specifies how an inbound event should be scheduled relative to the main loop.
+// TriageAction 指定入站事件相对主循环的调度方式。
 type TriageAction string
 
 const (
@@ -85,7 +85,7 @@ const (
 	TriageDrop      TriageAction = "drop"
 )
 
-// Valid reports whether a is a known triage action.
+// Valid 报告 a 是否为已知分流行动。
 func (a TriageAction) Valid() bool {
 	switch a {
 	case TriageInterrupt, TriageInject, TriageNextTurn, TriagePassive, TriageDrop:
@@ -95,14 +95,14 @@ func (a TriageAction) Valid() bool {
 	}
 }
 
-// TriageInput carries context presented to an EventTriage classifier when a new event arrives.
+// TriageInput 携带新事件到达时交给 EventTriage 分类器的上下文。
 type TriageInput struct {
 	Event           IncomingEvent
 	EngineBusy      bool
 	CurrentActivity string
 }
 
-// ToolBinding maps a model-visible qualified tool name back to its endpoint and original tool name.
+// ToolBinding 把模型可见的限定工具名映射回端点与原始工具名。
 type ToolBinding struct {
 	QualifiedName string
 	EndpointID    string
@@ -110,5 +110,5 @@ type ToolBinding struct {
 	Spec          ToolSpec
 }
 
-// ErrToolNotFound is returned when a requested qualified tool is not in the registry.
+// ErrToolNotFound 在请求的限定工具不在注册表中时返回。
 var ErrToolNotFound = errors.Join(ErrNotFound, errors.New("core: tool not found"))

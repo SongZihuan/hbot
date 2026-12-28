@@ -7,15 +7,15 @@ import (
 	"sync"
 )
 
-// CapabilityRegistry maintains a thread-safe mapping of qualified tool names
-// ("<endpointID>__<toolName>") to their endpoint bindings.
+// CapabilityRegistry 维护限定工具名（"<endpointID>__<toolName>"）
+// 到端点绑定的线程安全映射。
 type CapabilityRegistry struct {
 	mu       sync.RWMutex
 	byName   map[string]ToolBinding
 	byServer map[string][]string
 }
 
-// NewCapabilityRegistry creates an empty CapabilityRegistry.
+// NewCapabilityRegistry 创建空的 CapabilityRegistry。
 func NewCapabilityRegistry() *CapabilityRegistry {
 	return &CapabilityRegistry{
 		byName:   make(map[string]ToolBinding),
@@ -23,7 +23,7 @@ func NewCapabilityRegistry() *CapabilityRegistry {
 	}
 }
 
-// QualifyToolName builds a deterministic model-safe tool name combining endpointID and toolName.
+// QualifyToolName 用 endpointID 与 toolName 生成对模型安全的确定性工具名。
 func QualifyToolName(endpointID, toolName string) string {
 	ep := sanitizeIdentifier(endpointID)
 	tl := sanitizeIdentifier(toolName)
@@ -47,7 +47,7 @@ func sanitizeIdentifier(s string) string {
 	return b.String()
 }
 
-// ReplaceEndpointTools atomically replaces all registered tools belonging to endpointID.
+// ReplaceEndpointTools 原子替换属于 endpointID 的全部已注册工具。
 func (r *CapabilityRegistry) ReplaceEndpointTools(endpointID string, specs []ToolSpec) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -71,7 +71,7 @@ func (r *CapabilityRegistry) ReplaceEndpointTools(endpointID string, specs []Too
 	r.byServer[endpointID] = names
 }
 
-// RemoveEndpoint removes all tools registered for endpointID.
+// RemoveEndpoint 移除 endpointID 下的全部已注册工具。
 func (r *CapabilityRegistry) RemoveEndpoint(endpointID string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -81,7 +81,7 @@ func (r *CapabilityRegistry) RemoveEndpoint(endpointID string) {
 	delete(r.byServer, endpointID)
 }
 
-// Resolve looks up a tool binding by its qualified name.
+// Resolve 按限定名查找工具绑定。
 func (r *CapabilityRegistry) Resolve(qualifiedName string) (ToolBinding, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -92,7 +92,7 @@ func (r *CapabilityRegistry) Resolve(qualifiedName string) (ToolBinding, error) 
 	return b, nil
 }
 
-// ToolSpecs returns all registered tool specs sorted deterministically by qualified name.
+// ToolSpecs 返回全部已注册工具，并按限定名确定性排序。
 func (r *CapabilityRegistry) ToolSpecs() []ToolSpec {
 	r.mu.RLock()
 	defer r.mu.RUnlock()

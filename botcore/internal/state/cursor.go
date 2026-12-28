@@ -1,0 +1,69 @@
+package state
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/SongZihuan/hbot/botcore/internal/core"
+	_ "modernc.org/sqlite"
+)
+
+func (s *SQLiteStore) GetEventCursor(ctx context.Context, endpointID, eventName string) (string, error) {
+	var cursor string
+	err := s.db.QueryRowContext(ctx,
+		`SELECT cursor FROM event_cursors WHERE endpoint_id = ? AND event_name = ?`,
+		endpointID, eventName,
+	).Scan(&cursor)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("memory: get cursor: %w", err)
+	}
+	return cursor, nil
+}
+
+func (s *SQLiteStore) SaveEventCursor(ctx context.Context, cursor core.EventCursor) error {
+	return upsertCursorExec(ctx, s.db, cursor)
+}
+
+func upsertCursorTx(ctx context.Context, tx *sql.Tx, cursor core.EventCursor) error {
+	ts := cursor.UpdatedAt
+	if ts.IsZero() {
+		ts = time.Now().UTC()
+	}
+	_, err := tx.ExecContext(ctx,
+		`INSERT INTO event_cursors (endpoint_id, event_name, cursor, updated_at)
+		 VALUES (?, ?, ?, ?)
+		 ON CONFLICT(endpoint_id, event_name) DO UPDATE SET
+			cursor=excluded.cursor,
+			updated_at=excluded.updated_at`,
+		cursor.EndpointID, cursor.EventName, cursor.Cursor, ts.UTC().Format(time.RFC3339Nano),
+	)
+	if err != nil {
+		return fmt.Errorf("memory: save cursor: %w", err)
+	}
+	return nil
+}
+
+func upsertCursorExec(ctx context.Context, db *sql.DB, cursor core.EventCursor) error {
+	ts := cursor.UpdatedAt
+	if ts.IsZero() {
+		ts = time.Now().UTC()
+	}
+	_, err := db.ExecContext(ctx,
+		`INSERT INTO event_cursors (endpoint_id, event_name, cursor, updated_at)
+		 VALUES (?, ?, ?, ?)
+		 ON CONFLICT(endpoint_id, event_name) DO UPDATE SET
+			cursor=excluded.cursor,
+			updated_at=excluded.updated_at`,
+		cursor.EndpointID, cursor.EventName, cursor.Cursor, ts.UTC().Format(time.RFC3339Nano),
+	)
+	if err != nil {
+		return fmt.Errorf("memory: save cursor: %w", err)
+	}
+	return nil
+}

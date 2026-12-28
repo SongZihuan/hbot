@@ -1,0 +1,231 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+)
+
+func (s *wakeSession) generate() (*ModelResponse, bool, error) {
+	tools := s.e.listAllTools(s.turnCtx)
+
+	// 生成过程中若收到 interrupt 事件，立即取消本步上下文。
+	stepCtx, cancelStep := context.WithCancel(s.turnCtx)
+	intWatch := s.e.currentInterruptChan()
+	stopWatch := make(chan struct{})
+	interrupted := make(chan struct{}, 1)
+	go func() {
+		select {
+		case <-intWatch:
+			select {
+			case interrupted <- struct{}{}:
+			default:
+			}
+			cancelStep()
+		case <-stopWatch:
+		case <-stepCtx.Done():
+		}
+	}()
+
+	stepStart := time.Now()
+	resp, err := s.e.model.Generate(stepCtx, ModelRequest{
+		System:   s.systemPrompt,
+		Messages: s.messages,
+		Tools:    tools,
+	})
+	close(stopWatch)
+	cancelStep()
+
+	if err != nil {
+		if s.wasInterrupted(interrupted) && s.turnCtx.Err() == nil {
+			s.e.logger.Info("core: model generation interrupted by urgent event")
+			s.e.resetInterruptChan()
+			if derr := s.drainMidTurn(); derr != nil {
+				s.failRemaining(derr)
+				return nil, false, derr
+			}
+			return nil, true, nil
+		}
+		s.failRemaining(err)
+		return nil, false, fmt.Errorf("core: model generate: %w", err)
+	}
+
+	totalTokens := resp.Usage.TotalTokens
+	if totalTokens == 0 {
+		totalTokens = resp.Usage.InputTokens + resp.Usage.OutputTokens
+	}
+	s.e.logger.Info("core: model step completed",
+		"step", s.budget.Steps(),
+		"tool_calls", len(resp.ToolCalls),
+		"tokens", totalTokens,
+		"duration", time.Since(stepStart).Round(time.Millisecond),
+	)
+	if err := s.budget.AddTokens(totalTokens); err != nil {
+		s.failRemaining(err)
+		return nil, false, err
+	}
+	return resp, false, nil
+}
+
+func (s *wakeSession) wasInterrupted(interrupted <-chan struct{}) bool {
+	select {
+	case <-interrupted:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *wakeSession) recordModelStep(resp *ModelResponse) error {
+	if !s.userPersisted {
+		if _, err := s.e.appendTimeline(s.turnCtx, s.userMsg); err != nil {
+			s.failRemaining(err)
+			return fmt.Errorf("core: append wakeup message: %w", err)
+		}
+		s.userPersisted = true
+	}
+
+	assistantMsg := Message{
+		Role:      RoleAssistant,
+		Content:   resp.Content,
+		ToolCalls: resp.ToolCalls,
+		CreatedAt: time.Now().UTC(),
+	}
+	if _, err := s.e.appendTimeline(s.turnCtx, assistantMsg); err != nil {
+		s.failRemaining(err)
+		return fmt.Errorf("core: append assistant message: %w", err)
+	}
+	s.messages = append(s.messages, assistantMsg)
+	return nil
+}
+
+func (s *wakeSession) executeToolCalls(calls []ToolCall) error {
+	// 同一助手步内必须先写完所有 tool_call_id 对应的 RoleTool 回复，再折叠 mid-turn 事件。
+	skipRemaining := false
+	for _, tc := range calls {
+		tr, skipped := s.runOneTool(tc, skipRemaining)
+		if skipped {
+			skipRemaining = true
+		}
+		toolMsg := Message{
+			Role:       RoleTool,
+			ToolResult: &tr,
+			CreatedAt:  time.Now().UTC(),
+		}
+		if _, err := s.e.appendTimeline(s.turnCtx, toolMsg); err != nil {
+			s.failRemaining(err)
+			return fmt.Errorf("core: append tool message: %w", err)
+		}
+		s.messages = append(s.messages, toolMsg)
+	}
+	if skipRemaining {
+		s.e.resetInterruptChan()
+	}
+	return nil
+}
+
+func (s *wakeSession) runOneTool(tc ToolCall, skipRemaining bool) (ToolResult, bool) {
+	tr := ToolResult{
+		ToolCallID: tc.ID,
+		Name:       tc.Name,
+	}
+	if !skipRemaining {
+		select {
+		case <-s.e.currentInterruptChan():
+			skipRemaining = true
+		default:
+		}
+	}
+	if skipRemaining {
+		tr.IsError = true
+		tr.Content = fmt.Sprintf("tool %s skipped due to urgent interrupt", tc.Name)
+		return tr, true
+	}
+
+	toolCtx, cancelTool := context.WithCancel(s.turnCtx)
+	intWatch := s.e.currentInterruptChan()
+	stopToolWatch := make(chan struct{})
+	toolInterrupted := make(chan struct{}, 1)
+	go func() {
+		select {
+		case <-intWatch:
+			// 给短工具一个短暂宽限期，再硬取消。
+			timer := time.NewTimer(s.e.cfg.InterruptGrace)
+			defer timer.Stop()
+			select {
+			case <-timer.C:
+				select {
+				case toolInterrupted <- struct{}{}:
+				default:
+				}
+				cancelTool()
+			case <-stopToolWatch:
+			case <-toolCtx.Done():
+			}
+		case <-stopToolWatch:
+		case <-toolCtx.Done():
+		}
+	}()
+
+	toolStart := time.Now()
+	res, err := s.e.callAnyTool(toolCtx, tc.Name, tc.Arguments, s.markTurnRead)
+	close(stopToolWatch)
+	cancelTool()
+
+	if s.toolWasInterrupted(toolInterrupted, err) {
+		tr.IsError = true
+		tr.Content = fmt.Sprintf("tool %s was interrupted by an urgent event before finishing; external side effect may or may not have completed", tc.Name)
+		s.e.resetInterruptChan()
+		skipRemaining = true
+	} else if err != nil {
+		tr.IsError = true
+		tr.Content = err.Error()
+	} else {
+		tr.Content = res.Content
+		tr.IsError = res.IsError
+	}
+	tr.Content = TruncateUTF8(tr.Content, s.e.cfg.MaxToolOutputBytes)
+	s.e.logger.Info("core: tool call completed",
+		"tool", tc.Name,
+		"is_error", tr.IsError,
+		"duration", time.Since(toolStart).Round(time.Millisecond),
+	)
+	return tr, skipRemaining
+}
+
+func (s *wakeSession) toolWasInterrupted(toolInterrupted <-chan struct{}, err error) bool {
+	wasToolInterrupted := s.wasInterrupted(toolInterrupted)
+	return wasToolInterrupted || (err != nil && errors.Is(err, context.Canceled) && s.turnCtx.Err() == nil)
+}
+
+func (s *wakeSession) foldMidTurnAfterTools() error {
+	if len(s.e.peekMidTurnEvents()) == 0 {
+		return nil
+	}
+	if derr := s.drainMidTurn(); derr != nil {
+		s.failRemaining(derr)
+		return derr
+	}
+	return nil
+}
+
+func (s *wakeSession) maybeWarnBudget() {
+	if s.e.cfg.MaxSteps < 4 || s.budgetWarned {
+		return
+	}
+	remaining := s.e.cfg.MaxSteps - s.budget.Steps()
+	if remaining <= 0 || remaining > 2 {
+		return
+	}
+	s.budgetWarned = true
+	s.messages = append(s.messages, Message{
+		Role: RoleUser,
+		Content: fmt.Sprintf(
+			"[budget warning] You have only %d step(s) remaining in this wake cycle (%d/%d used). Wrap up now: record any unfinished work on your workboard, send a status update if needed, call inbox__mark_read for delivered events, and stop calling tools to sleep.",
+			remaining, s.budget.Steps(), s.e.cfg.MaxSteps,
+		),
+		CreatedAt: time.Now().UTC(),
+	})
+	s.e.logger.Info("core: injected step budget warning", "remaining", remaining, "max_steps", s.e.cfg.MaxSteps)
+}

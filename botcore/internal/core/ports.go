@@ -9,22 +9,20 @@ import (
 	"strings"
 )
 
-// EmbeddedMCPServer is the consumer-side interface for optional in-process modules
-// (such as telegram/, notes/, workboard/, clock/) that expose a standard MCP server
-// over a bidirectional byte stream (e.g. net.Pipe).
+// EmbeddedMCPServer 是可选进程内模块（如 telegram/、notes/、workboard/、clock/）
+// 的消费端接口，这些模块通过双向字节流（如 net.Pipe）暴露标准 MCP Server。
 type EmbeddedMCPServer interface {
 	Name() string
 	ServeStream(ctx context.Context, rw io.ReadWriteCloser) error
 }
 
-// HTTPAuthInjector is the consumer-side interface that wraps an http.RoundTripper so
-// credentials held in the host vault are injected strictly at the transport boundary
-// and never enter reasoning context.
+// HTTPAuthInjector 是消费端接口，用于包装 http.RoundTripper，
+// 使宿主凭据只在传输边界注入，不会进入推理上下文。
 type HTTPAuthInjector interface {
 	RoundTripper(base http.RoundTripper) http.RoundTripper
 }
 
-// MCPHub defines the capability and event port consumed by core.Engine.
+// MCPHub 定义 core.Engine 消费的能力与事件端口。
 type MCPHub interface {
 	Start(ctx context.Context) error
 	ListTools() []ToolSpec
@@ -33,15 +31,15 @@ type MCPHub interface {
 	Close() error
 }
 
-// EventTriage classifies inbound events into scheduling policies outside the main work loop.
+// EventTriage 在主工作循环之外，把入站事件分类为调度策略。
 type EventTriage interface {
 	Triage(ctx context.Context, in TriageInput) (TriageAction, error)
 }
 
-// DefaultTriage implements zero-config scheduling: inject mid-turn if busy, otherwise wake next turn.
+// DefaultTriage 实现零配置调度：忙碌时步间注入，否则下一轮唤醒。
 type DefaultTriage struct{}
 
-// Triage implements EventTriage.
+// Triage 实现 EventTriage。
 func (DefaultTriage) Triage(_ context.Context, in TriageInput) (TriageAction, error) {
 	if in.EngineBusy {
 		return TriageInject, nil
@@ -49,14 +47,14 @@ func (DefaultTriage) Triage(_ context.Context, in TriageInput) (TriageAction, er
 	return TriageNextTurn, nil
 }
 
-// ModelTriage wraps a fast, lightweight Model to classify incoming events.
-// On any error or invalid response, it falls back safely to DefaultTriage.
+// ModelTriage 用快速轻量模型分类入站事件。
+// 出错或响应非法时安全回退到 DefaultTriage。
 type ModelTriage struct {
 	model    Model
 	fallback DefaultTriage
 }
 
-// NewModelTriage constructs a model-backed EventTriage classifier.
+// NewModelTriage 构造基于模型的 EventTriage 分类器。
 func NewModelTriage(m Model) *ModelTriage {
 	return &ModelTriage{model: m}
 }
@@ -71,7 +69,7 @@ Allowed actions:
 - "passive": low-priority notification to accumulate without waking immediately
 - "drop": clear spam/noise to discard`
 
-// Triage classifies in using the configured lightweight model.
+// Triage 使用配置的轻量模型对 in 进行分类。
 func (t *ModelTriage) Triage(ctx context.Context, in TriageInput) (TriageAction, error) {
 	if t == nil || t.model == nil {
 		return t.fallback.Triage(ctx, in)

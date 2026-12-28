@@ -47,7 +47,7 @@ type eventUnsubscribeResult struct {
 	contract.EventUnsubscribeResult
 }
 
-// RegisterEventsClient registers SEP-3415 custom methods on an MCP client.
+// RegisterEventsClient 在 MCP 客户端上注册 SEP-3415 自定义方法。
 func RegisterEventsClient(c *mcp.Client) error {
 	if err := mcp.AddSendingCustomMethod[*eventListParams, *eventListResult](c, contract.MethodEventsList); err != nil {
 		return err
@@ -61,7 +61,7 @@ func RegisterEventsClient(c *mcp.Client) error {
 	return mcp.AddSendingCustomMethod[*eventUnsubscribeParams, *eventUnsubscribeResult](c, contract.MethodEventsUnsubscribe)
 }
 
-// CallEventsList calls SEP-3415 events/list on the session.
+// CallEventsList 在会话上调用 SEP-3415 events/list。
 func CallEventsList(ctx context.Context, cs *mcp.ClientSession, p contract.EventListParams) (contract.EventListResult, error) {
 	res, err := mcp.CallCustomMethod[*eventListParams, *eventListResult](ctx, cs, contract.MethodEventsList, &eventListParams{EventListParams: p})
 	if err != nil {
@@ -70,7 +70,7 @@ func CallEventsList(ctx context.Context, cs *mcp.ClientSession, p contract.Event
 	return res.EventListResult, nil
 }
 
-// CallEventsPoll calls SEP-3415 events/poll on the session.
+// CallEventsPoll 在会话上调用 SEP-3415 events/poll。
 func CallEventsPoll(ctx context.Context, cs *mcp.ClientSession, p contract.EventPollParams) (contract.EventPollResult, error) {
 	res, err := mcp.CallCustomMethod[*eventPollParams, *eventPollResult](ctx, cs, contract.MethodEventsPoll, &eventPollParams{EventPollParams: p})
 	if err != nil {
@@ -79,7 +79,7 @@ func CallEventsPoll(ctx context.Context, cs *mcp.ClientSession, p contract.Event
 	return res.EventPollResult, nil
 }
 
-// CallEventsSubscribe calls SEP-3415 events/subscribe on the session.
+// CallEventsSubscribe 在会话上调用 SEP-3415 events/subscribe。
 func CallEventsSubscribe(ctx context.Context, cs *mcp.ClientSession, p contract.EventSubscribeParams) (contract.EventSubscribeResult, error) {
 	res, err := mcp.CallCustomMethod[*eventSubscribeParams, *eventSubscribeResult](ctx, cs, contract.MethodEventsSubscribe, &eventSubscribeParams{EventSubscribeParams: p})
 	if err != nil {
@@ -88,7 +88,7 @@ func CallEventsSubscribe(ctx context.Context, cs *mcp.ClientSession, p contract.
 	return res.EventSubscribeResult, nil
 }
 
-// CallEventsUnsubscribe calls SEP-3415 events/unsubscribe on the session.
+// CallEventsUnsubscribe 在会话上调用 SEP-3415 events/unsubscribe。
 func CallEventsUnsubscribe(ctx context.Context, cs *mcp.ClientSession, p contract.EventUnsubscribeParams) (contract.EventUnsubscribeResult, error) {
 	res, err := mcp.CallCustomMethod[*eventUnsubscribeParams, *eventUnsubscribeResult](ctx, cs, contract.MethodEventsUnsubscribe, &eventUnsubscribeParams{EventUnsubscribeParams: p})
 	if err != nil {
