@@ -11,6 +11,7 @@ func (e *Engine) ListTools() []ToolSpec {
 	return e.listAllTools(context.Background())
 }
 
+// listAllTools 汇总 MCP 工具、内核元工具与 Routine，并按名称排序保证稳定暴露。
 func (e *Engine) listAllTools(ctx context.Context) []ToolSpec {
 	var out []ToolSpec
 	if e.hub != nil {
@@ -24,6 +25,7 @@ func (e *Engine) listAllTools(ctx context.Context) []ToolSpec {
 	return out
 }
 
+// toolExists 判断限定名工具当前是否可调用，供 Hook 挂载校验。
 func (e *Engine) toolExists(ctx context.Context, name string) bool {
 	for _, t := range e.listAllTools(ctx) {
 		if t.Name == name {
@@ -33,6 +35,7 @@ func (e *Engine) toolExists(ctx context.Context, name string) bool {
 	return false
 }
 
+// callAnyTool 按元工具、Routine、MCP 的顺序路由一次工具调用。
 func (e *Engine) callAnyTool(ctx context.Context, name string, args []byte, markTurnRead func([]int64)) (ToolResult, error) {
 	if isMetaTool(name) {
 		return e.callMetaTool(ctx, name, args, markTurnRead)

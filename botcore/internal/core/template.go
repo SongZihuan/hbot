@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 )
 
+// placeholderRe 匹配 {{path}} 模板占位符。
 var placeholderRe = regexp.MustCompile(`\{\{\s*([a-zA-Z0-9_.\-]+)\s*\}\}`)
 
 // RenderJSONTemplate 遍历 JSON 模板，把 {{path}} 占位符安全替换为 JSON 编码值，
@@ -30,6 +31,7 @@ func RenderJSONTemplate(raw json.RawMessage, vars map[string]any) (json.RawMessa
 	return out, nil
 }
 
+// renderAny 递归渲染 JSON 模板节点中的占位符。
 func renderAny(v any, vars map[string]any) any {
 	switch x := v.(type) {
 	case map[string]any:
@@ -77,6 +79,7 @@ func RenderTextTemplate(tmpl string, vars map[string]any) string {
 	})
 }
 
+// formatTemplateValue 把模板变量格式化为可嵌入文本的字符串。
 func formatTemplateValue(v any) string {
 	switch x := v.(type) {
 	case string:
@@ -95,6 +98,7 @@ func formatTemplateValue(v any) string {
 	return fmt.Sprint(v)
 }
 
+// lookupPath 按点分路径读取模板变量，支持对象与数组下标。
 func lookupPath(vars map[string]any, path string) (any, bool) {
 	if len(vars) == 0 {
 		return nil, false

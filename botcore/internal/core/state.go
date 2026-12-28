@@ -10,9 +10,12 @@ import (
 type InboxStatus string
 
 const (
+	// InboxUnread 表示事件已落盘但尚未被模型确认。
 	InboxUnread InboxStatus = "unread"
-	InboxRead   InboxStatus = "read"
-	InboxDead   InboxStatus = "dead"
+	// InboxRead 表示模型已显式确认该事件。
+	InboxRead InboxStatus = "read"
+	// InboxDead 表示事件失败次数达到上限，不再自动重试。
+	InboxDead InboxStatus = "dead"
 )
 
 // InboxEvent 是已落盘、等待 Bot 显式确认的入站事件。
@@ -44,9 +47,12 @@ type TimelineSummary struct {
 type HookSlot string
 
 const (
+	// HookBeforeSystem 在组装系统提示前执行，用于注入稳定上下文。
 	HookBeforeSystem HookSlot = "before_system"
-	HookBeforeWake   HookSlot = "before_wake"
-	HookBeforeSleep  HookSlot = "before_sleep"
+	// HookBeforeWake 在唤醒消息写入前执行，用于补充本轮事件相关材料。
+	HookBeforeWake HookSlot = "before_wake"
+	// HookBeforeSleep 在模型试图休眠时执行，返回非空文本即驳回休眠。
+	HookBeforeSleep HookSlot = "before_sleep"
 )
 
 // Valid 报告 s 是否为受支持的 Hook 槽位。

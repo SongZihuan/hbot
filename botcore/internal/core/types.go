@@ -78,11 +78,16 @@ type IncomingEvent struct {
 type TriageAction string
 
 const (
+	// TriageInterrupt 表示紧急打断当前推理或工具调用。
 	TriageInterrupt TriageAction = "interrupt"
-	TriageInject    TriageAction = "inject"
-	TriageNextTurn  TriageAction = "next_turn"
-	TriagePassive   TriageAction = "passive"
-	TriageDrop      TriageAction = "drop"
+	// TriageInject 表示把事件折叠进当前忙碌轮次的下一步。
+	TriageInject TriageAction = "inject"
+	// TriageNextTurn 表示空闲时立即唤醒，忙碌时等本轮结束后再处理。
+	TriageNextTurn TriageAction = "next_turn"
+	// TriagePassive 表示低优先级事件先积压，达到批量或等待上限再唤醒。
+	TriagePassive TriageAction = "passive"
+	// TriageDrop 表示丢弃噪声事件，但仍推进上游 cursor。
+	TriageDrop TriageAction = "drop"
 )
 
 // Valid 报告 a 是否为已知分流行动。

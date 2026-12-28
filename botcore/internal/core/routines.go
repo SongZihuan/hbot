@@ -8,10 +8,13 @@ import (
 )
 
 const (
-	routinePrefix   = "routine__"
+	// routinePrefix 是 Routine 暴露给模型时的工具名前缀。
+	routinePrefix = "routine__"
+	// maxRoutineDepth 限制 Routine 互相调用的最大深度，防止自循环。
 	maxRoutineDepth = 4
 )
 
+// routineDepthKey 是在 context 中传递 Routine 调用深度的私有键类型。
 type routineDepthKey struct{}
 
 // QualifyRoutineName 生成 Routine 对模型可见的确定性工具名。
@@ -177,6 +180,7 @@ func (e *RoutineExecutor) Execute(ctx context.Context, qualifiedName string, raw
 	}, nil
 }
 
+// runRoutineStep 执行 Routine 的单步，并按 on_error 决定继续或中止。
 func runRoutineStep(stepCtx context.Context, qualifiedName string, s RoutineStep, input map[string]any, stepValues map[string]any, call ToolCaller) (string, any, *ToolResult) {
 	if err := stepCtx.Err(); err != nil {
 		return "", nil, &ToolResult{
@@ -218,6 +222,7 @@ func runRoutineStep(stepCtx context.Context, qualifiedName string, s RoutineStep
 	return fmt.Sprintf("[%s]\n%s", s.ID, res.Content), parseRoutineStepValue(res.Content), nil
 }
 
+// parseRoutineStepValue 在步骤输出为 JSON 时解析为对象，便于后续模板引用。
 func parseRoutineStepValue(content string) any {
 	// 输出若是合法 JSON，模板可引用 {{steps.tasks.0.id}} 这类嵌套字段。
 	var parsed any

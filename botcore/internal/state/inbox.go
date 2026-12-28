@@ -12,6 +12,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+// EnqueueInbox 原子写入 Inbox；重复 event_id 会被忽略，但仍推进 cursor。
 func (s *SQLiteStore) EnqueueInbox(ctx context.Context, ev core.InboxEvent) (int64, bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -80,6 +81,7 @@ func (s *SQLiteStore) EnqueueInbox(ctx context.Context, ev core.InboxEvent) (int
 	return id, true, nil
 }
 
+// ListInbox 按状态列出 Inbox 事件。
 func (s *SQLiteStore) ListInbox(ctx context.Context, status core.InboxStatus, limit int) ([]core.InboxEvent, error) {
 	query, args := inboxListQuery(status, limit)
 	rows, err := s.db.QueryContext(ctx, query, args...)
@@ -117,6 +119,7 @@ func (s *SQLiteStore) ListInbox(ctx context.Context, status core.InboxStatus, li
 	return out, nil
 }
 
+// inboxListQuery 按状态与条数上限生成 Inbox 查询语句。
 func inboxListQuery(status core.InboxStatus, limit int) (string, []any) {
 	const cols = `SELECT id, endpoint_id, event_id, event_name, cursor, text, raw_data, status, policy, attempts, last_error, event_time, received_at FROM inbox`
 	switch {
@@ -131,6 +134,7 @@ func inboxListQuery(status core.InboxStatus, limit int) (string, []any) {
 	}
 }
 
+// MarkInboxRead 把指定 Inbox 事件标为已读。
 func (s *SQLiteStore) MarkInboxRead(ctx context.Context, ids []int64) error {
 	if len(ids) == 0 {
 		return nil
@@ -154,6 +158,7 @@ func (s *SQLiteStore) MarkInboxRead(ctx context.Context, ids []int64) error {
 	return nil
 }
 
+// RecordInboxFailure 增加失败次数，达到上限后转为 dead，且不改已读事件。
 func (s *SQLiteStore) RecordInboxFailure(ctx context.Context, ids []int64, errMsg string, maxAttempts int) error {
 	if len(ids) == 0 {
 		return nil

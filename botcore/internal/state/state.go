@@ -16,10 +16,14 @@ import (
 )
 
 const (
+	// manifestFileName 是轻状态包清单文件名。
 	manifestFileName = "manifest.json"
-	stateDBFileName  = "state.db"
-	memoryDirName    = "memory"
-	schemaVersion    = 2
+	// stateDBFileName 是轻状态包 SQLite 数据库文件名。
+	stateDBFileName = "state.db"
+	// memoryDirName 是给 notes 模块存放 Markdown 笔记的目录名，本包只负责创建。
+	memoryDirName = "memory"
+	// schemaVersion 是当前 state.db 的 schema 版本。
+	schemaVersion = 2
 )
 
 // Manifest 描述不含凭据的 Bot 轻状态包。
@@ -73,6 +77,7 @@ func Open(botID, dataDir string) (*SQLiteStore, error) {
 	return s, nil
 }
 
+// ensureManifest 在清单不存在时写入初始 manifest.json。
 func ensureManifest(botID, dataDir string) error {
 	path := filepath.Join(dataDir, manifestFileName)
 	if _, err := os.Stat(path); err == nil {
@@ -97,6 +102,7 @@ func ensureManifest(botID, dataDir string) error {
 	return nil
 }
 
+// initSchema 设置 WAL 并在需要时创建时间线、Inbox、cursor、Hook 与 Routine 表。
 func (s *SQLiteStore) initSchema(ctx context.Context) error {
 	pragmas := []string{
 		`PRAGMA journal_mode=WAL`,
@@ -187,6 +193,7 @@ func (s *SQLiteStore) initSchema(ctx context.Context) error {
 	return nil
 }
 
+// Close 关闭底层连接或状态库，并尽量做 WAL checkpoint。
 func (s *SQLiteStore) Close() error {
 	if s.db == nil {
 		return nil

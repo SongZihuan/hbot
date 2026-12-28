@@ -15,6 +15,7 @@ linters:
     - errcheck
     - govet
     - unused
+    - godoclint
   settings:
     revive:
       rules:
@@ -31,6 +32,16 @@ linters:
       min-complexity: 25
     nestif:
       min-complexity: 4
+    godoclint:
+      default: none
+      enable:
+        - require-pkg-doc
+        - require-doc
+        - start-with-name
+      options:
+        require-doc:
+          ignore-exported: false
+          ignore-unexported: false
   exclusions:
     generated: disable
     rules:
@@ -40,3 +51,4 @@ linters:
           - funlen
           - gocognit
           - nestif
+          - godoclint

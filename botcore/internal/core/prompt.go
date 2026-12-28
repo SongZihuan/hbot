@@ -6,12 +6,14 @@ import (
 	"strings"
 )
 
+// kernelProtocolPrompt 是内核协议提示，约束模型必须用工具对外行动并显式确认 Inbox。
 const kernelProtocolPrompt = `You are a single continuously running digital employee.
 - User messages are external event observations, not traditional chat turns.
 - Your plain text output is internal reasoning/notes for yourself and will NOT be sent externally; use tools to reply, record tasks, or take any external action.
 - Every delivered inbox event has a numeric inbox_id. You MUST call inbox__mark_read with its inbox_id once handled (or transferred to your workboard/clock) before sleeping.
 - When no further actions remain for this wake cycle, stop calling tools to return to sleep.`
 
+// buildSystemPrompt 拼接内核协议、用户系统提示与 before_system Hook 输出。
 func buildSystemPrompt(userPrompt, beforeSystemText string) string {
 	var parts []string
 	parts = append(parts, kernelProtocolPrompt)
@@ -24,6 +26,7 @@ func buildSystemPrompt(userPrompt, beforeSystemText string) string {
 	return strings.Join(parts, "\n\n---\n\n")
 }
 
+// buildWakeVars 构造 before_wake Hook 可用的模板变量。
 func buildWakeVars(nowStr, botID string, batch []InboxEvent) map[string]any {
 	var texts []string
 	last := InboxEvent{}
@@ -52,6 +55,7 @@ func buildWakeVars(nowStr, botID string, batch []InboxEvent) map[string]any {
 	}
 }
 
+// formatWakeMessage 把本轮事件格式化为模型可见的唤醒用户消息。
 func formatWakeMessage(nowStr, beforeWakeText string, batch []InboxEvent) string {
 	var b strings.Builder
 	b.WriteString("[now: ")
@@ -74,6 +78,7 @@ func formatWakeMessage(nowStr, beforeWakeText string, batch []InboxEvent) string
 	return strings.TrimSpace(b.String())
 }
 
+// summarizeBatchActivity 生成当前活动摘要，供分流器判断是否打断。
 func summarizeBatchActivity(batch []InboxEvent) string {
 	if len(batch) == 0 {
 		return ""
@@ -82,6 +87,7 @@ func summarizeBatchActivity(batch []InboxEvent) string {
 	return fmt.Sprintf("handling %d event(s), latest=%s/%s: %s", len(batch), ev.EndpointID, ev.EventName, TruncateUTF8(ev.Text, 120))
 }
 
+// sortedIDs 把未读事件 ID 排成稳定顺序，便于门禁提示与失败记账。
 func sortedIDs(m map[int64]InboxEvent) []int64 {
 	ids := make([]int64, 0, len(m))
 	for id := range m {
@@ -115,6 +121,7 @@ func sanitizeTimelineMessages(msgs []Message) []Message {
 	return out
 }
 
+// repairAssistantToolBlock 修复单个助手工具块的回复邻接关系。
 func repairAssistantToolBlock(msgs []Message, i int) ([]Message, int) {
 	m := msgs[i]
 	expected := make(map[string]struct{}, len(m.ToolCalls))
@@ -143,6 +150,7 @@ func repairAssistantToolBlock(msgs []Message, i int) ([]Message, int) {
 	return out, j - 1
 }
 
+// collectMatchedTool 收集与当前助手 tool_calls 匹配的 tool 回复。
 func collectMatchedTool(next Message, expected map[string]struct{}, matched map[string]Message) {
 	if next.ToolResult == nil {
 		return
@@ -152,6 +160,7 @@ func collectMatchedTool(next Message, expected map[string]struct{}, matched map[
 	}
 }
 
+// orderedToolReplies 按 tool_calls 顺序重排回复，缺失时补中断占位。
 func orderedToolReplies(calls []ToolCall, matched map[string]Message) []Message {
 	out := make([]Message, 0, len(calls))
 	for _, tc := range calls {

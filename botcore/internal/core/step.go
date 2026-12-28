@@ -7,6 +7,7 @@ import (
 	"time"
 )
 
+// generate 调用模型，并在 interrupt 到达时取消本步生成。
 func (s *wakeSession) generate() (*ModelResponse, bool, error) {
 	tools := s.e.listAllTools(s.turnCtx)
 
@@ -68,6 +69,7 @@ func (s *wakeSession) generate() (*ModelResponse, bool, error) {
 	return resp, false, nil
 }
 
+// wasInterrupted 非阻塞地判断打断通道是否已触发。
 func (s *wakeSession) wasInterrupted(interrupted <-chan struct{}) bool {
 	select {
 	case <-interrupted:
@@ -77,6 +79,7 @@ func (s *wakeSession) wasInterrupted(interrupted <-chan struct{}) bool {
 	}
 }
 
+// recordModelStep 在首次模型成功后落盘唤醒消息，并追加助手回复。
 func (s *wakeSession) recordModelStep(resp *ModelResponse) error {
 	if !s.userPersisted {
 		if _, err := s.e.appendTimeline(s.turnCtx, s.userMsg); err != nil {
@@ -100,6 +103,7 @@ func (s *wakeSession) recordModelStep(resp *ModelResponse) error {
 	return nil
 }
 
+// executeToolCalls 顺序执行本步工具，并保证每个 tool_call 都有对应回复。
 func (s *wakeSession) executeToolCalls(calls []ToolCall) error {
 	// 同一助手步内必须先写完所有 tool_call_id 对应的 RoleTool 回复，再折叠 mid-turn 事件。
 	skipRemaining := false
@@ -125,6 +129,7 @@ func (s *wakeSession) executeToolCalls(calls []ToolCall) error {
 	return nil
 }
 
+// runOneTool 执行单个工具，并在 interrupt 时跳过或宽限取消。
 func (s *wakeSession) runOneTool(tc ToolCall, skipRemaining bool) (ToolResult, bool) {
 	tr := ToolResult{
 		ToolCallID: tc.ID,
@@ -194,11 +199,13 @@ func (s *wakeSession) runOneTool(tc ToolCall, skipRemaining bool) (ToolResult, b
 	return tr, skipRemaining
 }
 
+// toolWasInterrupted 判断工具是否因紧急事件被取消。
 func (s *wakeSession) toolWasInterrupted(toolInterrupted <-chan struct{}, err error) bool {
 	wasToolInterrupted := s.wasInterrupted(toolInterrupted)
 	return wasToolInterrupted || (err != nil && errors.Is(err, context.Canceled) && s.turnCtx.Err() == nil)
 }
 
+// foldMidTurnAfterTools 在本步全部工具回复写完后再折叠中途事件。
 func (s *wakeSession) foldMidTurnAfterTools() error {
 	if len(s.e.peekMidTurnEvents()) == 0 {
 		return nil
@@ -210,6 +217,7 @@ func (s *wakeSession) foldMidTurnAfterTools() error {
 	return nil
 }
 
+// maybeWarnBudget 在剩余步数很少时提醒模型收尾，且每轮只提醒一次。
 func (s *wakeSession) maybeWarnBudget() {
 	if s.e.cfg.MaxSteps < 4 || s.budgetWarned {
 		return

@@ -11,6 +11,7 @@ import (
 	"github.com/openai/openai-go/v4"
 )
 
+// formatOpenAIError 把 OpenAI SDK 错误附上截断后的响应体，便于排查网关问题。
 func formatOpenAIError(op string, err error) error {
 	var apiErr *openai.Error
 	if !errors.As(err, &apiErr) {
@@ -23,6 +24,7 @@ func formatOpenAIError(op string, err error) error {
 	return fmt.Errorf("%s: %w (body=%s)", op, err, detail)
 }
 
+// openaiErrorDetail 提取 OpenAI API 错误的可读细节并限制长度。
 func openaiErrorDetail(apiErr *openai.Error) string {
 	detail := strings.TrimSpace(apiErr.RawJSON())
 	if detail == "" {
@@ -37,6 +39,7 @@ func openaiErrorDetail(apiErr *openai.Error) string {
 	return detail
 }
 
+// decodeSchemaMap 把工具 InputSchema 解码为 map，失败时回退为空对象 Schema。
 func decodeSchemaMap(raw json.RawMessage) map[string]any {
 	if len(raw) == 0 {
 		return map[string]any{"type": "object", "properties": map[string]any{}}
@@ -88,6 +91,7 @@ func sanitizeSchema(m map[string]any) map[string]any {
 	return m
 }
 
+// rawJSONString 把工具参数转成字符串，空值回退为 {}。
 func rawJSONString(raw json.RawMessage) string {
 	if len(raw) == 0 {
 		return "{}"
@@ -95,6 +99,7 @@ func rawJSONString(raw json.RawMessage) string {
 	return string(raw)
 }
 
+// normalizeJSONRaw 规范化模型返回的 JSON 参数字符串。
 func normalizeJSONRaw(s string) json.RawMessage {
 	trimmed := strings.TrimSpace(s)
 	if trimmed == "" {
@@ -103,6 +108,7 @@ func normalizeJSONRaw(s string) json.RawMessage {
 	return json.RawMessage(trimmed)
 }
 
+// isLoopbackHTTP 判断 BaseURL 是否为本地 HTTP，以便允许非 TLS 回环地址。
 func isLoopbackHTTP(rawURL string) bool {
 	u, err := url.Parse(rawURL)
 	if err != nil || !strings.EqualFold(u.Scheme, "http") {

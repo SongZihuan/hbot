@@ -2,6 +2,7 @@ package botcore
 
 import "log/slog"
 
+// options 收集 New 的可选装配项，避免把可变依赖塞进 Config。
 type options struct {
 	endpoints []EndpointConfig
 	triage    EventTriage

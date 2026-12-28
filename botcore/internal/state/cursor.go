@@ -11,6 +11,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+// GetEventCursor 读取指定端点事件流已保存的 cursor；没有记录时返回空字符串。
 func (s *SQLiteStore) GetEventCursor(ctx context.Context, endpointID, eventName string) (string, error) {
 	var cursor string
 	err := s.db.QueryRowContext(ctx,
@@ -26,10 +27,12 @@ func (s *SQLiteStore) GetEventCursor(ctx context.Context, endpointID, eventName 
 	return cursor, nil
 }
 
+// SaveEventCursor 保存指定端点事件流的最新 cursor。
 func (s *SQLiteStore) SaveEventCursor(ctx context.Context, cursor core.EventCursor) error {
 	return upsertCursorExec(ctx, s.db, cursor)
 }
 
+// upsertCursorTx 在事务中写入或更新事件 cursor。
 func upsertCursorTx(ctx context.Context, tx *sql.Tx, cursor core.EventCursor) error {
 	ts := cursor.UpdatedAt
 	if ts.IsZero() {
@@ -49,6 +52,7 @@ func upsertCursorTx(ctx context.Context, tx *sql.Tx, cursor core.EventCursor) er
 	return nil
 }
 
+// upsertCursorExec 在非事务连接上写入或更新事件 cursor。
 func upsertCursorExec(ctx context.Context, db *sql.DB, cursor core.EventCursor) error {
 	ts := cursor.UpdatedAt
 	if ts.IsZero() {

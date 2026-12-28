@@ -9,32 +9,54 @@ import (
 
 // EngineConfig 配置单一主体核心引擎 Engine。
 type EngineConfig struct {
-	BotID              string
-	SystemPrompt       string
-	MaxSteps           int
-	MaxTokens          int
-	TimelineLimit      int
-	CompactThreshold   int
-	TurnTimeout        time.Duration
+	// BotID 标识当前 Bot，写入日志与提示词变量；无默认值，由宿主传入。
+	BotID string
+	// SystemPrompt 是用户侧系统提示，会拼在内核协议提示之后；空字符串表示只用内核协议。
+	SystemPrompt string
+	// MaxSteps 限制单次唤醒周期的推理步数；<=0 时默认为 32。
+	MaxSteps int
+	// MaxTokens 限制单次唤醒周期累计 Token；<=0 表示不限制。
+	MaxTokens int
+	// TimelineLimit 是组装上下文时读取的活跃时间线条数；<=0 时默认为 40。
+	TimelineLimit int
+	// CompactThreshold 是触发滚动压缩的活跃时间线条数；<=0 时默认为 50。
+	CompactThreshold int
+	// TurnTimeout 是单次唤醒周期的总超时；<=0 时默认为 5 分钟。
+	TurnTimeout time.Duration
+	// MaxToolOutputBytes 截断单次工具输出，避免撑爆上下文；<=0 时默认为 16384。
 	MaxToolOutputBytes int
-	MaxInboxAttempts   int
-	MaxSleepRejects    int
-	InterruptGrace     time.Duration
-	PassiveMaxBatch    int
-	PassiveMaxWait     time.Duration
-	DisableSelfMount   bool
-	DefaultHooks       []HookSpec
-	DefaultRoutines    []RoutineSpec
+	// MaxInboxAttempts 是未读事件失败重试上限，达到后转为 dead；<=0 时默认为 3。
+	MaxInboxAttempts int
+	// MaxSleepRejects 是休眠门禁连续驳回上限；<=0 时默认为 2。
+	MaxSleepRejects int
+	// InterruptGrace 是 interrupt 到达后留给进行中工具的宽限期；<=0 时默认为 1500ms。
+	InterruptGrace time.Duration
+	// PassiveMaxBatch 是被动事件积压到该数量后强制唤醒；<=0 时默认为 20。
+	PassiveMaxBatch int
+	// PassiveMaxWait 是被动事件最长等待时间；<=0 时默认为 10 分钟。
+	PassiveMaxWait time.Duration
+	// DisableSelfMount 为 true 时禁止模型自行挂载 Hook 或定义 Routine。
+	DisableSelfMount bool
+	// DefaultHooks 是启动时仅在 ID 不存在时写入的默认 Hook。
+	DefaultHooks []HookSpec
+	// DefaultRoutines 是启动时仅在名称不存在时写入的默认 Routine。
+	DefaultRoutines []RoutineSpec
 }
 
 // EngineDeps 汇总注入 Engine 的被驱动端口与配置。
 // State 为必填端口，其余端口可按运行模式省略。
 type EngineDeps struct {
+	// Config 是引擎运行参数。
 	Config EngineConfig
-	Model  Model
-	State  StateStore
-	Hub    MCPHub
+	// Model 是主推理模型；唤醒周期依赖它生成回复。
+	Model Model
+	// State 是必填持久化端口。
+	State StateStore
+	// Hub 可选；为空时不启动事件采集，工具列表也不含 MCP 工具。
+	Hub MCPHub
+	// Triage 可选；为空时使用 DefaultTriage。
 	Triage EventTriage
+	// Logger 可选；为空时使用 slog.Default。
 	Logger *slog.Logger
 }
 
@@ -135,9 +157,7 @@ func (e *Engine) Run(ctx context.Context) error {
 	e.startIngressLoop(ctx, &ingressWG)
 	defer ingressWG.Wait()
 
-	// 崩溃恢复：启动后立刻检查重启前遗留的未读事件。
-	e.signalWake()
-
+	// 主循环首轮会立刻 tryWakeBatch，扫描重启前遗留的未读事件，无需在循环前额外 signalWake。
 	for {
 		if ctx.Err() != nil {
 			return nil
@@ -151,6 +171,7 @@ func (e *Engine) Run(ctx context.Context) error {
 	}
 }
 
+// startIngressLoop 在后台持续从 Hub 收事件并写入 Inbox，避免主循环被采集阻塞。
 func (e *Engine) startIngressLoop(ctx context.Context, ingressWG *sync.WaitGroup) {
 	if e.hub == nil {
 		return
@@ -177,6 +198,7 @@ func (e *Engine) startIngressLoop(ctx context.Context, ingressWG *sync.WaitGroup
 	}()
 }
 
+// tryWakeBatch 尝试取出一批未读事件并执行唤醒周期；有批次被处理时返回 true。
 func (e *Engine) tryWakeBatch(ctx context.Context, includePassiveOnly bool, drainErr, cycleErr string) bool {
 	batch, err := e.drainWakeBatch(ctx, includePassiveOnly)
 	if err != nil && ctx.Err() == nil {
@@ -192,14 +214,19 @@ func (e *Engine) tryWakeBatch(ctx context.Context, includePassiveOnly bool, drai
 	return true
 }
 
+// waitForWake 在没有可立即处理的批次时等待新事件、被动超时或取消。
 func (e *Engine) waitForWake(ctx context.Context) bool {
 	passiveTimer, passiveCh := e.passiveWaitTimer()
 	select {
 	case <-ctx.Done():
-		stopTimer(passiveTimer)
+		if passiveTimer != nil {
+			passiveTimer.Stop()
+		}
 		return true
 	case <-e.wakeCh:
-		stopTimer(passiveTimer)
+		if passiveTimer != nil {
+			passiveTimer.Stop()
+		}
 		return false
 	case <-passiveCh:
 		e.tryWakeBatch(ctx, true, "core: drain passive inbox failed", "core: passive wake cycle failed")
@@ -207,6 +234,7 @@ func (e *Engine) waitForWake(ctx context.Context) bool {
 	}
 }
 
+// passiveWaitTimer 在存在被动积压时返回剩余等待定时器，否则返回空通道。
 func (e *Engine) passiveWaitTimer() (*time.Timer, <-chan time.Time) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -221,12 +249,6 @@ func (e *Engine) passiveWaitTimer() (*time.Timer, <-chan time.Time) {
 	return timer, timer.C
 }
 
-func stopTimer(timer *time.Timer) {
-	if timer != nil {
-		timer.Stop()
-	}
-}
-
 // ListHooks 返回持久化的生命周期 Hook。
 func (e *Engine) ListHooks(ctx context.Context, slot HookSlot) ([]HookSpec, error) {
 	return e.hooks.List(ctx, slot)
@@ -237,6 +259,7 @@ func (e *Engine) DeleteHook(ctx context.Context, id string) error {
 	return e.hooks.Delete(ctx, id)
 }
 
+// sleepRetry 在唤醒周期失败后短暂等待，避免错误时空转打满 CPU。
 func sleepRetry(ctx context.Context, d time.Duration) {
 	timer := time.NewTimer(d)
 	defer timer.Stop()

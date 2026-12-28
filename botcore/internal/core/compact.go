@@ -6,10 +6,12 @@ import (
 	"time"
 )
 
+// compactSystemPrompt 是 Timeline 压缩专用系统提示，要求保留未完成任务与关键 ID。
 const compactSystemPrompt = `Summarize the following earlier timeline entries of a single-mind digital employee.
 Preserve all unresolved task references, IDs (chat_id, run_id, task_id, event_id), decisions, key facts, and lessons learned.
 Respond concisely with plain text only.`
 
+// maybeCompactTimeline 在休眠获批后按阈值压缩较早时间线，失败只记日志不阻断休眠。
 func (e *Engine) maybeCompactTimeline(ctx context.Context, prevSum *TimelineSummary, steps int, _ string) {
 	if e.cfg.CompactThreshold <= 0 {
 		return
@@ -70,18 +72,22 @@ func (e *Engine) maybeCompactTimeline(ctx context.Context, prevSum *TimelineSumm
 	}
 }
 
+// appendTimeline 把一条消息写入 StateStore 时间线，供后续轮次组装上下文。
 func (e *Engine) appendTimeline(ctx context.Context, msg Message) (int64, error) {
 	return e.state.AppendTimeline(ctx, msg)
 }
 
+// listActiveTimeline 读取尚未压缩的活跃时间线，供本轮提示词拼接。
 func (e *Engine) listActiveTimeline(ctx context.Context, limit int) ([]Message, error) {
 	return e.state.ListActiveTimeline(ctx, limit)
 }
 
+// compactTimeline 把指定 ID 及之前的时间线条目标记为已压缩并保存摘要。
 func (e *Engine) compactTimeline(ctx context.Context, upToID int64, sum TimelineSummary) error {
 	return e.state.CompactTimeline(ctx, upToID, sum)
 }
 
+// loadSummary 读取滚动摘要；没有摘要时返回 nil，而不是空对象。
 func (e *Engine) loadSummary(ctx context.Context) (*TimelineSummary, error) {
 	return e.state.LoadSummary(ctx)
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+// connectEndpoint 连接单个 MCP 端点，完成工具刷新并启动事件监视。
 func (h *Hub) connectEndpoint(ctx context.Context, cfg EndpointConfig) error {
 	if strings.TrimSpace(cfg.ID) == "" {
 		return fmt.Errorf("%w: endpoint ID is required", core.ErrInvalidConfig)
@@ -96,6 +97,7 @@ func (h *Hub) connectEndpoint(ctx context.Context, cfg EndpointConfig) error {
 	return nil
 }
 
+// buildTransport 按端点类型构造 embedded、stdio 或 HTTP 传输。
 func (h *Hub) buildTransport(ctx context.Context, cfg EndpointConfig) (mcp.Transport, error) {
 	switch cfg.Kind {
 	case EndpointEmbedded:
@@ -139,6 +141,7 @@ func (h *Hub) buildTransport(ctx context.Context, cfg EndpointConfig) (mcp.Trans
 	}
 }
 
+// cloneHTTPClient 复制 HTTP 客户端并在需要时挂上凭据注入 RoundTripper。
 func cloneHTTPClient(src *http.Client) *http.Client {
 	if src == nil {
 		return &http.Client{}
@@ -147,6 +150,7 @@ func cloneHTTPClient(src *http.Client) *http.Client {
 	return &cp
 }
 
+// watchEvents 探测 SEP-3415 能力，并为支持 poll 的事件启动轮询。
 func (h *Hub) watchEvents(ctx context.Context, endpointID string, cs *mcp.ClientSession) {
 	listRes, err := CallEventsList(ctx, cs, contract.EventListParams{})
 	if err != nil {
@@ -172,6 +176,7 @@ func (h *Hub) watchEvents(ctx context.Context, endpointID string, cs *mcp.Client
 	}
 }
 
+// supportsPoll 判断事件定义是否支持 poll 投递；未声明模式时默认支持。
 func supportsPoll(modes []contract.EventDeliveryMode) bool {
 	if len(modes) == 0 {
 		return true
@@ -184,6 +189,7 @@ func supportsPoll(modes []contract.EventDeliveryMode) bool {
 	return false
 }
 
+// pollEventLoop 按 cursor 长轮询单个事件流，失败后按间隔重试。
 func (h *Hub) pollEventLoop(ctx context.Context, endpointID string, cs *mcp.ClientSession, eventName string) {
 	cursor := ""
 	if h.opts.State != nil {
@@ -219,6 +225,7 @@ func (h *Hub) pollEventLoop(ctx context.Context, endpointID string, cs *mcp.Clie
 	}
 }
 
+// consumePollResult 把一轮 poll 结果写入事件通道并推进本地 cursor。
 func (h *Hub) consumePollResult(ctx context.Context, endpointID, eventName, cursor string, res contract.EventPollResult) string {
 	for _, env := range res.Events {
 		if env.EventName == "" {
@@ -235,6 +242,7 @@ func (h *Hub) consumePollResult(ctx context.Context, endpointID, eventName, curs
 	return cursor
 }
 
+// sleepCtx 等待一段时间，若 ctx 取消则返回 false。
 func sleepCtx(ctx context.Context, d time.Duration) bool {
 	timer := time.NewTimer(d)
 	defer timer.Stop()
