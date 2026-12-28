@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// EngineConfig 配置单一主体核心引擎 Engine。
+// EngineConfig 配置单一主体核心引擎 [Engine]。
 type EngineConfig struct {
 	// BotID 标识当前 Bot，写入日志与提示词变量；无默认值，由宿主传入。
 	BotID string
@@ -43,8 +43,9 @@ type EngineConfig struct {
 	DefaultRoutines []RoutineSpec
 }
 
-// EngineDeps 汇总注入 Engine 的被驱动端口与配置。
-// State 为必填端口，其余端口可按运行模式省略。
+// EngineDeps 汇总注入 [Engine] 的被驱动端口与配置。
+//
+// [EngineDeps.State] 为必填端口，其余端口可按运行模式省略。
 type EngineDeps struct {
 	// Config 是引擎运行参数。
 	Config EngineConfig
@@ -61,8 +62,9 @@ type EngineDeps struct {
 }
 
 // Engine 是单一主体 Bot 运行时内核。
-// 它只依赖抽象端口（Model、StateStore、MCPHub、EventTriage），
-// 禁止导入同级 internal 实现包。
+//
+// 它只依赖抽象端口 [Model]、[StateStore]、[MCPHub]、[EventTriage]，
+// 禁止导入同级 internal 实现包。主循环见 [Engine.Run]。
 type Engine struct {
 	cfg      EngineConfig
 	model    Model
@@ -85,8 +87,10 @@ type Engine struct {
 	passiveSince    time.Time
 }
 
-// NewEngine 根据注入端口构造单一主体核心引擎。
-// StateStore 为必填端口；传入 nil 会立即 panic。
+// NewEngine 根据注入端口构造单一主体核心引擎 [Engine]。
+//
+// [EngineDeps.State] 为必填端口；传入 nil 会立即 panic。
+// 未设置的数值配置会写入默认值，并尝试写入 DefaultHooks / DefaultRoutines。
 func NewEngine(deps EngineDeps) *Engine {
 	if deps.State == nil {
 		panic("core: StateStore is required")
@@ -150,8 +154,10 @@ func NewEngine(deps EngineDeps) *Engine {
 	return e
 }
 
-// Run 运行 Actor 双循环：并发事件入口把事件写入持久化 Inbox，
-// 单一主脑工作循环串行消费未读事件，直到 ctx 被取消。
+// Run 运行 Actor 双循环，直到 ctx 被取消。
+//
+// 并发事件入口把事件写入持久化 Inbox；单一主脑工作循环串行消费未读事件。
+// 启动后首轮会立刻 [Engine.tryWakeBatch]，扫描重启前遗留的未读事件。
 func (e *Engine) Run(ctx context.Context) error {
 	var ingressWG sync.WaitGroup
 	e.startIngressLoop(ctx, &ingressWG)
@@ -171,7 +177,9 @@ func (e *Engine) Run(ctx context.Context) error {
 	}
 }
 
-// startIngressLoop 在后台持续从 Hub 收事件并写入 Inbox，避免主循环被采集阻塞。
+// startIngressLoop 在后台持续从 [MCPHub] 收事件并写入 Inbox，避免主循环被采集阻塞。
+//
+// Hub 为空时直接返回，不启动采集协程。
 func (e *Engine) startIngressLoop(ctx context.Context, ingressWG *sync.WaitGroup) {
 	if e.hub == nil {
 		return
@@ -208,9 +216,11 @@ const (
 	wakePassiveTimeout wakeMode = "passive_timeout"
 )
 
-// tryWakeBatch 按 mode 尝试取出一批未读事件并执行唤醒周期。
-// handled 为 true 表示本轮取出了非空批次并已尝试执行唤醒周期（失败会记日志并短暂退避）；
-// 为 false 表示当前没有可立即处理的批次，主循环应进入等待。
+// tryWakeBatch 按 [wakeMode] 尝试取出一批未读事件并执行唤醒周期。
+//
+// 返回值：
+//   - handled == true：本轮取出了非空批次并已尝试执行唤醒周期（失败会记日志并短暂退避）。
+//   - handled == false：当前没有可立即处理的批次，主循环应进入等待。
 func (e *Engine) tryWakeBatch(ctx context.Context, mode wakeMode) (handled bool) {
 	batch, err := e.drainWakeBatch(ctx, mode)
 	if err != nil && ctx.Err() == nil {
@@ -243,7 +253,10 @@ func (m wakeMode) cycleErr() string {
 }
 
 // waitForWake 在没有可立即处理的批次时等待新事件、被动超时或取消。
-// stop 为 true 表示 ctx 已取消，主循环应退出；为 false 表示应继续扫描 Inbox。
+//
+// 返回值：
+//   - stop == true：ctx 已取消，主循环应退出。
+//   - stop == false：收到新事件或被动超时，主循环应继续扫描 Inbox。
 func (e *Engine) waitForWake(ctx context.Context) (stop bool) {
 	passiveTimer, passiveCh := e.passiveWaitTimer()
 	select {
@@ -263,7 +276,11 @@ func (e *Engine) waitForWake(ctx context.Context) (stop bool) {
 	}
 }
 
-// passiveWaitTimer 在存在被动积压时返回剩余等待定时器，否则返回空通道。
+// passiveWaitTimer 在存在被动积压时返回剩余等待定时器。
+//
+// 返回值：
+//   - 有被动积压：返回定时器及其通道。
+//   - 无被动积压：返回 nil, nil，调用方应忽略该等待分支。
 func (e *Engine) passiveWaitTimer() (*time.Timer, <-chan time.Time) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -278,7 +295,7 @@ func (e *Engine) passiveWaitTimer() (*time.Timer, <-chan time.Time) {
 	return timer, timer.C
 }
 
-// ListHooks 返回持久化的生命周期 Hook。
+// ListHooks 返回持久化的生命周期 Hook；slot 为空时返回全部。
 func (e *Engine) ListHooks(ctx context.Context, slot HookSlot) ([]HookSpec, error) {
 	return e.hooks.List(ctx, slot)
 }

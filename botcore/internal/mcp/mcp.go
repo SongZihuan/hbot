@@ -68,8 +68,9 @@ type endpointHandle struct {
 	session *mcp.ClientSession
 }
 
-// Hub 管理全部 MCP 端点会话、工具发现、ToolListChanged 热更新，
-// 以及 SEP-3415 事件轮询与拦截。
+// Hub 管理全部 MCP 端点会话、工具发现、ToolListChanged 热更新，以及 SEP-3415 事件轮询与拦截。
+//
+// 由 [NewHub] 构造，[Hub.Start] 后才建立连接。
 type Hub struct {
 	opts     HubOptions
 	configs  []EndpointConfig
@@ -83,7 +84,9 @@ type Hub struct {
 	wg     sync.WaitGroup
 }
 
-// NewHub 构造 Hub，此时尚未建立连接。
+// NewHub 构造 [Hub]，此时尚未建立连接。
+//
+// 未设置的 PollInterval、PollWaitSec 与 Logger 会写入默认值。
 func NewHub(configs []EndpointConfig, opts HubOptions) *Hub {
 	reg := opts.Registry
 	if reg == nil {
@@ -109,6 +112,8 @@ func NewHub(configs []EndpointConfig, opts HubOptions) *Hub {
 }
 
 // Start 连接全部已配置端点，刷新工具并启动事件监视。
+//
+// 任一端点连接失败时会关闭已连上的端点并返回错误。
 func (h *Hub) Start(ctx context.Context) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	h.cancel = cancel
@@ -158,6 +163,8 @@ func (h *Hub) Events() <-chan core.IncomingEvent {
 }
 
 // Close 断开全部端点，并等待后台协程退出。
+//
+// 多个端点关闭失败时返回第一个错误。
 func (h *Hub) Close() error {
 	if h.cancel != nil {
 		h.cancel()

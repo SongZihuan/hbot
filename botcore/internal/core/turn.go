@@ -8,6 +8,8 @@ import (
 )
 
 // wakeSession 保存单次唤醒周期内的可变状态，避免把超长主循环堆在一个函数里。
+//
+// 由 [Engine.beginWakeSession] 创建，结束时调用 [wakeSession.end]。
 type wakeSession struct {
 	e             *Engine
 	turnCtx       context.Context
@@ -25,6 +27,8 @@ type wakeSession struct {
 }
 
 // runWakeCycle 执行一次完整唤醒：组装上下文、多步推理、工具循环，直到休眠获批或失败。
+//
+// 失败时会给本轮仍未确认的事件记一次失败，避免毒丸事件无限重试。
 func (e *Engine) runWakeCycle(ctx context.Context, batch []InboxEvent) error {
 	turnCtx, cancel := context.WithTimeout(ctx, e.cfg.TurnTimeout)
 	defer cancel()
@@ -113,6 +117,8 @@ func (s *wakeSession) hookCaller(hCtx context.Context, name string, args []byte)
 }
 
 // assemble 拼接摘要、活跃时间线与本轮唤醒消息，但先不落盘唤醒消息。
+//
+// 唤醒消息要等首次模型成功后再写入时间线，避免失败重试时重复落盘。
 func (s *wakeSession) assemble() error {
 	nowStr := time.Now().Format(time.RFC3339)
 	sysVars := map[string]any{
@@ -202,7 +208,10 @@ func (s *wakeSession) loop() error {
 }
 
 // step 执行单步预算检查、模型生成，以及休眠或工具分支。
-// done 为 true 表示本轮唤醒周期可以结束；为 false 表示还应继续下一步。
+//
+// 返回值：
+//   - done == true：本轮唤醒周期可以结束。
+//   - done == false：还应继续下一步。
 func (s *wakeSession) step() (done bool, err error) {
 	if err := s.budget.CheckStep(s.turnCtx); err != nil {
 		s.failRemaining(err)

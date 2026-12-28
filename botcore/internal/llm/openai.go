@@ -21,8 +21,9 @@ const (
 	WireModeResponses = "responses"
 )
 
-// OpenAIAdapter 把 github.com/openai/openai-go/v4 封装为 core.Model。
-// 默认走兼容面最广的 Chat Completions，也可通过 WireMode 使用 Responses API。
+// OpenAIAdapter 把 github.com/openai/openai-go/v4 封装为 [core.Model]。
+//
+// 默认走兼容面最广的 Chat Completions，也可通过 [Config.WireMode] 使用 Responses API。
 type OpenAIAdapter struct {
 	client    openai.Client
 	model     string
@@ -31,6 +32,8 @@ type OpenAIAdapter struct {
 }
 
 // NewOpenAI 构造 OpenAI 兼容模型适配器。
+//
+// Model 必填；WireMode 为空时默认 [WireModeChatCompletions]。
 func NewOpenAI(cfg Config) (*OpenAIAdapter, error) {
 	if strings.TrimSpace(cfg.Model) == "" {
 		return nil, fmt.Errorf("%w: openai model is required", core.ErrInvalidConfig)
@@ -63,7 +66,7 @@ func NewOpenAI(cfg Config) (*OpenAIAdapter, error) {
 	}, nil
 }
 
-// Generate 按 WireMode 分发到 Chat Completions 或 Responses API。
+// Generate 按 [OpenAIAdapter] 的 WireMode 分发到 Chat Completions 或 Responses API。
 func (a *OpenAIAdapter) Generate(ctx context.Context, req core.ModelRequest) (*core.ModelResponse, error) {
 	if a.wireMode == WireModeResponses {
 		return a.generateResponses(ctx, req)

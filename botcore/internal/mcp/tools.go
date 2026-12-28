@@ -47,6 +47,8 @@ func (h *Hub) ListTools() []core.ToolSpec {
 }
 
 // CallTool 在所属 MCP 端点上调用限定名工具。
+//
+// 入参 JSON 非法时返回 IsError 结果，而不是 error，避免把协议错误直接抛给模型循环。
 func (h *Hub) CallTool(ctx context.Context, qualifiedName string, args []byte) (core.ToolResult, error) {
 	binding, err := h.registry.Resolve(qualifiedName)
 	if err != nil {

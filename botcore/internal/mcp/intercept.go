@@ -11,8 +11,9 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// eventInterceptTransport 包装 mcp.Transport，在 go-sdk 处理前截获
-// SEP-3415 notifications/events/* 帧，从而无需 fork 上游 SDK。
+// eventInterceptTransport 包装 mcp.Transport，在 go-sdk 处理前截获 SEP-3415 notifications/events/* 帧。
+//
+// 这样无需 fork 上游 SDK，也能把事件通知交给 [Hub]。
 type eventInterceptTransport struct {
 	inner   mcp.Transport
 	onEvent func(contract.EventEnvelope)
@@ -36,7 +37,9 @@ type eventInterceptConn struct {
 	onEvent func(contract.EventEnvelope)
 }
 
-// Read 读取下一帧；若是事件通知则截获并继续读，避免 SDK 因未知通知失败。
+// Read 读取下一帧。
+//
+// 若是事件通知则截获并继续读，避免 SDK 因未知通知失败；其余帧原样交给 SDK。
 func (c *eventInterceptConn) Read(ctx context.Context) (jsonrpc.Message, error) {
 	for {
 		msg, err := c.inner.Read(ctx)

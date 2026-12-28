@@ -11,7 +11,11 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// GetEventCursor 读取指定端点事件流已保存的 cursor；没有记录时返回空字符串。
+// GetEventCursor 读取指定端点事件流已保存的 cursor。
+//
+// 返回值：
+//   - 已有记录：返回保存的 cursor。
+//   - 没有记录：返回空字符串，而不是错误。
 func (s *SQLiteStore) GetEventCursor(ctx context.Context, endpointID, eventName string) (string, error) {
 	var cursor string
 	err := s.db.QueryRowContext(ctx,

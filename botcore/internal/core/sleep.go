@@ -7,7 +7,10 @@ import (
 )
 
 // handleSleepIntent 在模型不再调用工具时检查休眠门禁。
-// slept 为 true 表示休眠获批，本轮唤醒周期可以结束；为 false 表示应继续循环。
+//
+// 返回值：
+//   - slept == true：休眠获批，本轮唤醒周期可以结束。
+//   - slept == false：门禁未通过或仍有中途事件，应继续循环。
 func (s *wakeSession) handleSleepIntent(resp *ModelResponse) (slept bool, err error) {
 	// 模型生成期间若有新事件到达，立即继续循环。
 	if err := s.drainMidTurn(); err != nil {

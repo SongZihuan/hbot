@@ -8,7 +8,7 @@ import (
 	"github.com/SongZihuan/hbot/botcore/internal/core"
 )
 
-// Config 配置单个嵌入式单一主体 botcore.Instance。
+// Config 配置单个嵌入式单一主体 [Instance]。
 type Config struct {
 	// BotID 标识当前 Bot，并作为轻状态包归属；必填。
 	BotID string
@@ -22,7 +22,9 @@ type Config struct {
 	MaxTokens int
 	// TimelineLimit 是组装上下文时读取的活跃时间线条数；<=0 时默认为 40。
 	TimelineLimit int
-	// HistoryLimit 是 TimelineLimit 的废弃别名，仅在 TimelineLimit 未设置时生效。
+	// HistoryLimit 是 [Config.TimelineLimit] 的废弃别名，仅在 TimelineLimit 未设置时生效。
+	//
+	// Deprecated: 请改用 TimelineLimit。
 	HistoryLimit int
 	// CompactThreshold 是触发滚动压缩的活跃时间线条数；<=0 时默认为 50。
 	CompactThreshold int
@@ -57,6 +59,8 @@ type Config struct {
 }
 
 // Validate 检查必填字段并填充安全默认值。
+//
+// BotID 与 DataDir 为空时返回错误；其余数值字段在 <=0 时写入文档约定的默认值。
 func (c *Config) Validate() error {
 	if strings.TrimSpace(c.BotID) == "" {
 		return fmt.Errorf("%w: bot ID is required", core.ErrInvalidConfig)

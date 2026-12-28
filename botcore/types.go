@@ -52,6 +52,11 @@ const (
 )
 
 // EndpointConfig 描述一个外部或嵌入式 MCP 端点。
+//
+// Kind 决定其余字段哪些必填：
+//   - [EndpointHTTP]：必须提供 URL。
+//   - [EndpointStdio]：必须提供 Command。
+//   - [EndpointEmbedded]：必须提供 Embedded。
 type EndpointConfig struct {
 	// ID 是端点标识，也是工具限定名前缀。
 	ID string
@@ -72,6 +77,8 @@ type EndpointConfig struct {
 }
 
 // LLMConfig 配置内置模型通信适配器。
+//
+// Provider 选择 openai 或 anthropic；WireMode 仅对 openai 有效。
 type LLMConfig struct {
 	// Provider 选择 openai 或 anthropic。
 	Provider string
@@ -98,5 +105,5 @@ var (
 	ErrClosed         = core.ErrClosed
 )
 
-// defaultTurnTimeout 返回单次唤醒周期的默认超时，供 Config.Validate 在未配置时使用。
+// defaultTurnTimeout 返回单次唤醒周期的默认超时，供 [Config.Validate] 在未配置时使用。
 func defaultTurnTimeout() time.Duration { return 5 * time.Minute }

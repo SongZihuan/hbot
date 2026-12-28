@@ -92,7 +92,8 @@ type ModelResponse struct {
 }
 
 // Model 是 LLM 通信适配器实现的最小端口。
-// 实现只负责线协议序列化与传输；Agent 循环编排放在 botcore/internal/core。
+//
+// 实现只负责线协议序列化与传输；Agent 循环编排由 [Engine] 负责。
 type Model interface {
 	Generate(ctx context.Context, req ModelRequest) (*ModelResponse, error)
 }

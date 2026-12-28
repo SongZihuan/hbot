@@ -34,8 +34,9 @@ type Manifest struct {
 	UpdatedAt     time.Time `json:"updated_at"`
 }
 
-// SQLiteStore 基于 state.db（WAL 模式）实现 core.StateStore。
-// <dataDir>/memory/ 下的 Markdown 文件由 notes 起步 MCP Server 管理。
+// SQLiteStore 基于 state.db（WAL 模式）实现 [core.StateStore]。
+//
+// <dataDir>/memory/ 下的 Markdown 文件由 notes 起步 MCP Server 管理，本类型不读写其中内容。
 type SQLiteStore struct {
 	botID   string
 	dataDir string
@@ -43,6 +44,10 @@ type SQLiteStore struct {
 }
 
 // Open 打开（或初始化/迁移）dataDir 下单一主体 Bot 的轻状态包。
+//
+// 参数：
+//   - botID：Bot 标识，写入 manifest。
+//   - dataDir：轻状态包目录；会创建 memory/、manifest.json 与 state.db。
 func Open(botID, dataDir string) (*SQLiteStore, error) {
 	if strings.TrimSpace(botID) == "" {
 		return nil, fmt.Errorf("%w: botID is required", core.ErrInvalidConfig)
@@ -193,7 +198,7 @@ func (s *SQLiteStore) initSchema(ctx context.Context) error {
 	return nil
 }
 
-// Close 关闭底层连接或状态库，并尽量做 WAL checkpoint。
+// Close 关闭 [SQLiteStore] 持有的数据库连接，并尽量做 WAL checkpoint。
 func (s *SQLiteStore) Close() error {
 	if s.db == nil {
 		return nil

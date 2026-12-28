@@ -97,8 +97,9 @@ func sortedIDs(m map[int64]InboxEvent) []int64 {
 	return ids
 }
 
-// sanitizeTimelineMessages 修复因窗口截断、中途崩溃或消息交错导致的
-// assistant(tool_calls) 与 tool 邻接关系损坏。
+// sanitizeTimelineMessages 修复时间线中 assistant(tool_calls) 与 tool 的邻接关系。
+//
+// 窗口截断、中途崩溃或消息交错都可能破坏这种邻接；修复后模型才能继续工具循环。
 func sanitizeTimelineMessages(msgs []Message) []Message {
 	if len(msgs) == 0 {
 		return nil

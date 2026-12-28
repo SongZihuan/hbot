@@ -23,12 +23,15 @@ func QualifyRoutineName(name string) string {
 }
 
 // RoutineExecutor 把声明式 JSON 宏 Routine 存成标准工具并执行。
-// StateStore 为必填端口。
+//
+// [StateStore] 为必填端口。
 type RoutineExecutor struct {
 	state StateStore
 }
 
-// NewRoutineExecutor 构造 RoutineExecutor。store 为必填；传入 nil 会立即 panic。
+// NewRoutineExecutor 构造 [RoutineExecutor]。
+//
+// store 为必填；传入 nil 会立即 panic。
 func NewRoutineExecutor(store StateStore) *RoutineExecutor {
 	if store == nil {
 		panic("core: StateStore is required")
@@ -114,7 +117,13 @@ func (e *RoutineExecutor) ToolSpecs(ctx context.Context) []ToolSpec {
 	return out
 }
 
-// Execute 以确定性方式运行指定 Routine（限定名或裸名），并带递归保护。
+// Execute 以确定性方式运行指定 Routine，并带递归保护。
+//
+// 参数：
+//   - qualifiedName：限定名或裸名均可。
+//   - call：执行步骤绑定的底层工具。
+//
+// 深度超过 [maxRoutineDepth] 或入参 JSON 非法时，返回 IsError 结果而不是 error。
 func (e *RoutineExecutor) Execute(ctx context.Context, qualifiedName string, rawArgs []byte, call ToolCaller) (ToolResult, error) {
 	depth, _ := ctx.Value(routineDepthKey{}).(int)
 	if depth >= maxRoutineDepth {
