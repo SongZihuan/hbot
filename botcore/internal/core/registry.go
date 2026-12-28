@@ -30,6 +30,7 @@ func QualifyToolName(endpointID, toolName string) string {
 	return ep + "__" + tl
 }
 
+// sanitizeIdentifier 把端点或工具名中的非法字符替换为下划线，保证限定名稳定。
 func sanitizeIdentifier(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))

@@ -12,6 +12,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+// AppendTimeline 追加一条时间线消息并返回自增 ID。
 func (s *SQLiteStore) AppendTimeline(ctx context.Context, msg core.Message) (int64, error) {
 	var tcJSON, trJSON []byte
 	var err error
@@ -46,6 +47,7 @@ func (s *SQLiteStore) AppendTimeline(ctx context.Context, msg core.Message) (int
 	return id, nil
 }
 
+// ListActiveTimeline 返回尚未压缩的时间线消息。
 func (s *SQLiteStore) ListActiveTimeline(ctx context.Context, limit int) ([]core.Message, error) {
 	var rows *sql.Rows
 	var err error
@@ -103,6 +105,7 @@ func (s *SQLiteStore) ListActiveTimeline(ctx context.Context, limit int) ([]core
 	return out, nil
 }
 
+// CompactTimeline 标记已压缩消息并写入滚动摘要。
 func (s *SQLiteStore) CompactTimeline(ctx context.Context, upToID int64, summary core.TimelineSummary) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -139,6 +142,7 @@ func (s *SQLiteStore) CompactTimeline(ctx context.Context, upToID int64, summary
 	return nil
 }
 
+// LoadSummary 读取滚动摘要；尚无摘要时返回 nil。
 func (s *SQLiteStore) LoadSummary(ctx context.Context) (*core.TimelineSummary, error) {
 	var sum core.TimelineSummary
 	var updatedStr string

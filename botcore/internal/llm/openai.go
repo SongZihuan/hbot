@@ -15,8 +15,10 @@ import (
 )
 
 const (
+	// WireModeChatCompletions 表示走 OpenAI Chat Completions 协议。
 	WireModeChatCompletions = "chat_completions"
-	WireModeResponses       = "responses"
+	// WireModeResponses 表示走 OpenAI Responses 协议。
+	WireModeResponses = "responses"
 )
 
 // OpenAIAdapter 把 github.com/openai/openai-go/v4 封装为 core.Model。
@@ -69,6 +71,7 @@ func (a *OpenAIAdapter) Generate(ctx context.Context, req core.ModelRequest) (*c
 	return a.generateChatCompletions(ctx, req)
 }
 
+// generateChatCompletions 把内核请求转成 Chat Completions 调用并映射回统一响应。
 func (a *OpenAIAdapter) generateChatCompletions(ctx context.Context, req core.ModelRequest) (*core.ModelResponse, error) {
 	msgs := make([]openai.ChatCompletionMessageParamUnion, 0, len(req.Messages)+1)
 	if strings.TrimSpace(req.System) != "" {
@@ -120,6 +123,7 @@ func (a *OpenAIAdapter) generateChatCompletions(ctx context.Context, req core.Mo
 	return out, nil
 }
 
+// chatCompletionMessage 把一条时间线消息转成 Chat Completions 消息。
 func chatCompletionMessage(m core.Message) (openai.ChatCompletionMessageParamUnion, bool) {
 	switch m.Role {
 	case core.RoleSystem:
@@ -138,6 +142,7 @@ func chatCompletionMessage(m core.Message) (openai.ChatCompletionMessageParamUni
 	}
 }
 
+// chatAssistantMessage 构造带或不带 tool_calls 的助手消息。
 func chatAssistantMessage(m core.Message) openai.ChatCompletionMessageParamUnion {
 	if len(m.ToolCalls) == 0 {
 		return openai.AssistantMessage(m.Content)
@@ -160,6 +165,7 @@ func chatAssistantMessage(m core.Message) openai.ChatCompletionMessageParamUnion
 	return openai.ChatCompletionMessageParamUnion{OfAssistant: &aMsg}
 }
 
+// applyChatChoice 把 Chat Completions 的首个 choice 写回统一响应。
 func applyChatChoice(out *core.ModelResponse, ch openai.ChatCompletionChoice) {
 	out.Content = ch.Message.Content
 	for _, tc := range ch.Message.ToolCalls {
@@ -178,6 +184,7 @@ func applyChatChoice(out *core.ModelResponse, ch openai.ChatCompletionChoice) {
 	}
 }
 
+// generateResponses 把内核请求转成 Responses API 调用并映射回统一响应。
 func (a *OpenAIAdapter) generateResponses(ctx context.Context, req core.ModelRequest) (*core.ModelResponse, error) {
 	items := make(responses.ResponseInputParam, 0, len(req.Messages))
 	for _, m := range req.Messages {
@@ -227,6 +234,7 @@ func (a *OpenAIAdapter) generateResponses(ctx context.Context, req core.ModelReq
 	return out, nil
 }
 
+// responsesInputItems 把一条时间线消息转成 Responses 输入项。
 func responsesInputItems(m core.Message) []responses.ResponseInputItemUnionParam {
 	switch m.Role {
 	case core.RoleUser:
@@ -242,6 +250,7 @@ func responsesInputItems(m core.Message) []responses.ResponseInputItemUnionParam
 	}
 }
 
+// responsesAssistantItems 把助手文本与 tool_calls 展开为 Responses 输入项。
 func responsesAssistantItems(m core.Message) []responses.ResponseInputItemUnionParam {
 	var items []responses.ResponseInputItemUnionParam
 	if m.Content != "" {
@@ -253,6 +262,7 @@ func responsesAssistantItems(m core.Message) []responses.ResponseInputItemUnionP
 	return items
 }
 
+// responsesToolResultItems 把工具结果转成 Responses function_call_output。
 func responsesToolResultItems(m core.Message) []responses.ResponseInputItemUnionParam {
 	if m.ToolResult == nil {
 		return nil
@@ -264,6 +274,7 @@ func responsesToolResultItems(m core.Message) []responses.ResponseInputItemUnion
 	return []responses.ResponseInputItemUnionParam{item}
 }
 
+// responsesToolCalls 从 Responses 输出中提取函数调用。
 func responsesToolCalls(output []responses.ResponseOutputItemUnion) []core.ToolCall {
 	var calls []core.ToolCall
 	for _, item := range output {
@@ -279,6 +290,7 @@ func responsesToolCalls(output []responses.ResponseOutputItemUnion) []core.ToolC
 	return calls
 }
 
+// responsesCallArgs 读取 Responses 函数调用参数，兼容检索调用变体。
 func responsesCallArgs(item responses.ResponseOutputItemUnion) string {
 	args := item.Arguments.OfString
 	if args == "" && item.Arguments.OfResponseToolSearchCallArguments != nil {

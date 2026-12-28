@@ -7,41 +7,49 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+// eventListParams 包装 SEP-3415 events/list 请求参数。
 type eventListParams struct {
 	mcp.ParamsBase
 	contract.EventListParams
 }
 
+// eventListResult 包装 SEP-3415 events/list 响应。
 type eventListResult struct {
 	mcp.ResultBase
 	contract.EventListResult
 }
 
+// eventPollParams 包装 SEP-3415 events/poll 请求参数。
 type eventPollParams struct {
 	mcp.ParamsBase
 	contract.EventPollParams
 }
 
+// eventPollResult 包装 SEP-3415 events/poll 响应。
 type eventPollResult struct {
 	mcp.ResultBase
 	contract.EventPollResult
 }
 
+// eventSubscribeParams 包装 SEP-3415 events/subscribe 请求参数。
 type eventSubscribeParams struct {
 	mcp.ParamsBase
 	contract.EventSubscribeParams
 }
 
+// eventSubscribeResult 包装 SEP-3415 events/subscribe 响应。
 type eventSubscribeResult struct {
 	mcp.ResultBase
 	contract.EventSubscribeResult
 }
 
+// eventUnsubscribeParams 包装 SEP-3415 events/unsubscribe 请求参数。
 type eventUnsubscribeParams struct {
 	mcp.ParamsBase
 	contract.EventUnsubscribeParams
 }
 
+// eventUnsubscribeResult 包装 SEP-3415 events/unsubscribe 响应。
 type eventUnsubscribeResult struct {
 	mcp.ResultBase
 	contract.EventUnsubscribeResult

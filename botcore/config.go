@@ -10,28 +10,50 @@ import (
 
 // Config 配置单个嵌入式单一主体 botcore.Instance。
 type Config struct {
-	BotID              string
-	DataDir            string
-	SystemPrompt       string
-	MaxSteps           int
-	MaxTokens          int
-	TimelineLimit      int
-	HistoryLimit       int // TimelineLimit 的废弃别名。
-	CompactThreshold   int
-	TurnTimeout        time.Duration
-	PollInterval       time.Duration
-	PollWaitSec        int
+	// BotID 标识当前 Bot，并作为轻状态包归属；必填。
+	BotID string
+	// DataDir 是该 Bot 的轻状态包目录；必填。
+	DataDir string
+	// SystemPrompt 是用户侧系统提示，会拼在内核协议提示之后。
+	SystemPrompt string
+	// MaxSteps 限制单次唤醒周期的推理步数；<=0 时默认为 32。
+	MaxSteps int
+	// MaxTokens 限制单次唤醒周期累计 Token；<=0 表示不限制。
+	MaxTokens int
+	// TimelineLimit 是组装上下文时读取的活跃时间线条数；<=0 时默认为 40。
+	TimelineLimit int
+	// HistoryLimit 是 TimelineLimit 的废弃别名，仅在 TimelineLimit 未设置时生效。
+	HistoryLimit int
+	// CompactThreshold 是触发滚动压缩的活跃时间线条数；<=0 时默认为 50。
+	CompactThreshold int
+	// TurnTimeout 是单次唤醒周期的总超时；<=0 时默认为 5 分钟。
+	TurnTimeout time.Duration
+	// PollInterval 是 MCP 事件 poll 空结果后的等待间隔；<=0 时默认为 2 秒。
+	PollInterval time.Duration
+	// PollWaitSec 是单次 events/poll 的长轮询等待秒数；<=0 时默认为 10。
+	PollWaitSec int
+	// MaxToolOutputBytes 截断单次工具输出；<=0 时默认为 16384。
 	MaxToolOutputBytes int
-	MaxInboxAttempts   int
-	MaxSleepRejects    int
-	InterruptGrace     time.Duration
-	PassiveMaxBatch    int
-	PassiveMaxWait     time.Duration
-	DisableSelfMount   bool
-	DefaultHooks       []HookSpec
-	DefaultRoutines    []RoutineSpec
-	LLM                LLMConfig
-	TriageLLM          *LLMConfig
+	// MaxInboxAttempts 是未读事件失败重试上限；<=0 时默认为 3。
+	MaxInboxAttempts int
+	// MaxSleepRejects 是休眠门禁连续驳回上限；<=0 时默认为 2。
+	MaxSleepRejects int
+	// InterruptGrace 是 interrupt 后留给进行中工具的宽限期；<=0 时默认为 1500ms。
+	InterruptGrace time.Duration
+	// PassiveMaxBatch 是被动事件积压唤醒阈值；<=0 时默认为 20。
+	PassiveMaxBatch int
+	// PassiveMaxWait 是被动事件最长等待时间；<=0 时默认为 10 分钟。
+	PassiveMaxWait time.Duration
+	// DisableSelfMount 为 true 时禁止模型自行挂载 Hook 或定义 Routine。
+	DisableSelfMount bool
+	// DefaultHooks 是启动时写入的默认 Hook。
+	DefaultHooks []HookSpec
+	// DefaultRoutines 是启动时写入的默认 Routine。
+	DefaultRoutines []RoutineSpec
+	// LLM 配置主推理模型。
+	LLM LLMConfig
+	// TriageLLM 可选，配置分流小模型；为空则使用默认分流。
+	TriageLLM *LLMConfig
 }
 
 // Validate 检查必填字段并填充安全默认值。

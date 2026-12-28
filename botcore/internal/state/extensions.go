@@ -12,6 +12,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+// PutHook 写入或更新一条生命周期 Hook。
 func (s *SQLiteStore) PutHook(ctx context.Context, h core.HookSpec) error {
 	if strings.TrimSpace(h.ID) == "" {
 		return fmt.Errorf("%w: hook id is required", core.ErrInvalidConfig)
@@ -49,6 +50,7 @@ func (s *SQLiteStore) PutHook(ctx context.Context, h core.HookSpec) error {
 	return nil
 }
 
+// DeleteHook 按 ID 删除生命周期 Hook。
 func (s *SQLiteStore) DeleteHook(ctx context.Context, id string) error {
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM hooks WHERE id = ?`, id); err != nil {
 		return fmt.Errorf("state: delete hook: %w", err)
@@ -56,6 +58,7 @@ func (s *SQLiteStore) DeleteHook(ctx context.Context, id string) error {
 	return nil
 }
 
+// ListHooks 列出 Hook；slot 为空时返回全部，并按槽位、顺序、ID 排序。
 func (s *SQLiteStore) ListHooks(ctx context.Context, slot core.HookSlot) ([]core.HookSpec, error) {
 	var rows *sql.Rows
 	var err error
@@ -95,6 +98,7 @@ func (s *SQLiteStore) ListHooks(ctx context.Context, slot core.HookSlot) ([]core
 	return out, nil
 }
 
+// PutRoutine 写入或更新一条 Routine 定义。
 func (s *SQLiteStore) PutRoutine(ctx context.Context, r core.RoutineSpec) error {
 	if strings.TrimSpace(r.Name) == "" {
 		return fmt.Errorf("%w: routine name is required", core.ErrInvalidConfig)
@@ -128,6 +132,7 @@ func (s *SQLiteStore) PutRoutine(ctx context.Context, r core.RoutineSpec) error 
 	return nil
 }
 
+// DeleteRoutine 按名称删除 Routine。
 func (s *SQLiteStore) DeleteRoutine(ctx context.Context, name string) error {
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM routines WHERE name = ?`, name); err != nil {
 		return fmt.Errorf("state: delete routine: %w", err)
@@ -135,6 +140,7 @@ func (s *SQLiteStore) DeleteRoutine(ctx context.Context, name string) error {
 	return nil
 }
 
+// ListRoutines 按名称排序返回全部 Routine。
 func (s *SQLiteStore) ListRoutines(ctx context.Context) ([]core.RoutineSpec, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT name, description, input_schema, steps_json, output_template, updated_at

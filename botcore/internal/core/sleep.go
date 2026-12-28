@@ -6,6 +6,7 @@ import (
 	"time"
 )
 
+// handleSleepIntent 在模型不再调用工具时检查休眠门禁。
 func (s *wakeSession) handleSleepIntent(resp *ModelResponse) (bool, error) {
 	// 模型生成期间若有新事件到达，立即继续循环。
 	if err := s.drainMidTurn(); err != nil {
@@ -25,6 +26,7 @@ func (s *wakeSession) handleSleepIntent(resp *ModelResponse) (bool, error) {
 	return false, s.rejectSleep(gateReasons, remaining)
 }
 
+// sleepGateReasons 收集未读事件与 before_sleep Hook 给出的驳回理由。
 func (s *wakeSession) sleepGateReasons(resp *ModelResponse, remaining []int64) []string {
 	sleepVars := map[string]any{
 		"now":        time.Now().Format(time.RFC3339),
@@ -45,6 +47,7 @@ func (s *wakeSession) sleepGateReasons(resp *ModelResponse, remaining []int64) [
 	return gateReasons
 }
 
+// rejectSleep 记录一次休眠驳回，并把理由写回时间线让模型继续处理。
 func (s *wakeSession) rejectSleep(gateReasons []string, remaining []int64) error {
 	s.sleepRejects++
 	if s.sleepRejects > s.e.cfg.MaxSleepRejects {

@@ -19,32 +19,49 @@ import (
 type EndpointKind string
 
 const (
-	EndpointHTTP     EndpointKind = "http"
-	EndpointStdio    EndpointKind = "stdio"
+	// EndpointHTTP 表示通过 HTTP/SSE 连接的 MCP 端点。
+	EndpointHTTP EndpointKind = "http"
+	// EndpointStdio 表示通过标准输入输出拉起的 MCP 端点。
+	EndpointStdio EndpointKind = "stdio"
+	// EndpointEmbedded 表示通过进程内字节流挂载的 MCP 端点。
 	EndpointEmbedded EndpointKind = "embedded"
 )
 
 // EndpointConfig 描述一个外部或嵌入式 MCP 端点。
 type EndpointConfig struct {
-	ID           string
-	Kind         EndpointKind
-	URL          string
-	Command      string
-	Args         []string
-	HTTPClient   *http.Client
+	// ID 是端点标识，也是工具限定名前缀。
+	ID string
+	// Kind 指定连接方式。
+	Kind EndpointKind
+	// URL 是 HTTP 端点地址。
+	URL string
+	// Command 是 stdio 命令。
+	Command string
+	// Args 是 stdio 命令参数。
+	Args []string
+	// HTTPClient 可选，用于 HTTP 端点。
+	HTTPClient *http.Client
+	// AuthInjector 可选，在 HTTP 传输边界注入凭据。
 	AuthInjector core.HTTPAuthInjector
-	Embedded     core.EmbeddedMCPServer
+	// Embedded 是进程内 MCP Server。
+	Embedded core.EmbeddedMCPServer
 }
 
 // HubOptions 配置 Hub。
 type HubOptions struct {
-	Registry     *core.CapabilityRegistry
-	State        core.StateStore
+	// Registry 可选；为空时 Hub 自建工具注册表。
+	Registry *core.CapabilityRegistry
+	// State 可选，用于恢复与推进事件 cursor。
+	State core.StateStore
+	// PollInterval 是 poll 空结果后的等待间隔。
 	PollInterval time.Duration
-	PollWaitSec  int
-	Logger       *slog.Logger
+	// PollWaitSec 是单次 events/poll 的长轮询等待秒数。
+	PollWaitSec int
+	// Logger 可选；为空时使用 slog.Default。
+	Logger *slog.Logger
 }
 
+// endpointHandle 保存单个已连接端点的客户端与会话。
 type endpointHandle struct {
 	cfg     EndpointConfig
 	client  *mcp.Client
@@ -105,6 +122,7 @@ func (h *Hub) Start(ctx context.Context) error {
 	return nil
 }
 
+// enqueueEvent 把 SEP-3415 信封规范化后送入 Hub 事件通道。
 func (h *Hub) enqueueEvent(ctx context.Context, endpointID string, env contract.EventEnvelope) {
 	text := string(env.Data)
 	var payload struct {

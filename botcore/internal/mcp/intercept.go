@@ -18,6 +18,7 @@ type eventInterceptTransport struct {
 	onEvent func(contract.EventEnvelope)
 }
 
+// Connect 建立底层连接并套上事件拦截包装。
 func (t *eventInterceptTransport) Connect(ctx context.Context) (mcp.Connection, error) {
 	conn, err := t.inner.Connect(ctx)
 	if err != nil {
@@ -29,11 +30,13 @@ func (t *eventInterceptTransport) Connect(ctx context.Context) (mcp.Connection, 
 	}, nil
 }
 
+// eventInterceptConn 在读取时截获 SEP-3415 事件通知，其余帧原样交给 SDK。
 type eventInterceptConn struct {
 	inner   mcp.Connection
 	onEvent func(contract.EventEnvelope)
 }
 
+// Read 读取下一帧；若是事件通知则截获并继续读，避免 SDK 因未知通知失败。
 func (c *eventInterceptConn) Read(ctx context.Context) (jsonrpc.Message, error) {
 	for {
 		msg, err := c.inner.Read(ctx)
@@ -48,6 +51,7 @@ func (c *eventInterceptConn) Read(ctx context.Context) (jsonrpc.Message, error) 
 	}
 }
 
+// captureEventNotification 解析事件通知并回调给 Hub 入队。
 func (c *eventInterceptConn) captureEventNotification(req *jsonrpc.Request) {
 	if c.onEvent == nil {
 		return
@@ -65,14 +69,17 @@ func (c *eventInterceptConn) captureEventNotification(req *jsonrpc.Request) {
 	c.onEvent(env)
 }
 
+// Write 把出站帧原样写到底层连接。
 func (c *eventInterceptConn) Write(ctx context.Context, msg jsonrpc.Message) error {
 	return c.inner.Write(ctx, msg)
 }
 
+// Close 关闭底层连接或状态库，并尽量做 WAL checkpoint。
 func (c *eventInterceptConn) Close() error {
 	return c.inner.Close()
 }
 
+// SessionID 返回底层连接的会话 ID。
 func (c *eventInterceptConn) SessionID() string {
 	return c.inner.SessionID()
 }

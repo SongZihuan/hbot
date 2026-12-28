@@ -10,10 +10,14 @@ import (
 type Role string
 
 const (
-	RoleSystem    Role = "system"
-	RoleUser      Role = "user"
+	// RoleSystem 表示系统角色消息。
+	RoleSystem Role = "system"
+	// RoleUser 表示用户或事件观察消息。
+	RoleUser Role = "user"
+	// RoleAssistant 表示模型回复。
 	RoleAssistant Role = "assistant"
-	RoleTool      Role = "tool"
+	// RoleTool 表示工具执行结果。
+	RoleTool Role = "tool"
 )
 
 // ToolSpec 描述暴露给语言模型的可调用工具。
@@ -59,11 +63,16 @@ type Usage struct {
 type StopReason string
 
 const (
-	StopReasonEndTurn      StopReason = "end_turn"
-	StopReasonToolUse      StopReason = "tool_use"
-	StopReasonMaxTokens    StopReason = "max_tokens"
+	// StopReasonEndTurn 表示模型正常结束本步。
+	StopReasonEndTurn StopReason = "end_turn"
+	// StopReasonToolUse 表示模型请求调用工具。
+	StopReasonToolUse StopReason = "tool_use"
+	// StopReasonMaxTokens 表示生成因 Token 上限停止。
+	StopReasonMaxTokens StopReason = "max_tokens"
+	// StopReasonStopSequence 表示命中停止序列。
 	StopReasonStopSequence StopReason = "stop_sequence"
-	StopReasonError        StopReason = "error"
+	// StopReasonError 表示生成过程出错。
+	StopReasonError StopReason = "error"
 )
 
 // ModelRequest 是发给 Model 的、与提供方无关的输入。

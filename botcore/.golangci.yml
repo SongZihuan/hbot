@@ -12,7 +12,18 @@ linters:
     - errcheck
     - govet
     - unused
+    - godoclint
   settings:
+    godoclint:
+      default: none
+      enable:
+        - require-pkg-doc
+        - require-doc
+        - start-with-name
+      options:
+        require-doc:
+          ignore-exported: false
+          ignore-unexported: false
     revive:
       rules:
         - name: file-length-limit
@@ -102,3 +113,4 @@ linters:
           - funlen
           - gocognit
           - nestif
+          - godoclint

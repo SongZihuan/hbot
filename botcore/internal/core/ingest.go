@@ -130,6 +130,7 @@ func (e *Engine) HandleEvent(ctx context.Context, ev IncomingEvent) error {
 	return e.runWakeCycle(ctx, []InboxEvent{inEv})
 }
 
+// signalWake 非阻塞地通知主循环有新事件可消费。
 func (e *Engine) signalWake() {
 	select {
 	case e.wakeCh <- struct{}{}:
@@ -137,6 +138,7 @@ func (e *Engine) signalWake() {
 	}
 }
 
+// currentInterruptChan 返回当前唤醒周期的打断通道；若尚未创建则补建。
 func (e *Engine) currentInterruptChan() chan struct{} {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -146,6 +148,7 @@ func (e *Engine) currentInterruptChan() chan struct{} {
 	return e.interruptCh
 }
 
+// triggerInterruptLocked 关闭打断通道，通知正在进行的模型或工具调用尽快停下。
 func (e *Engine) triggerInterruptLocked() {
 	if e.interruptCh == nil {
 		return
@@ -158,6 +161,7 @@ func (e *Engine) triggerInterruptLocked() {
 	}
 }
 
+// resetInterruptChan 在仍处于忙碌时重建打断通道，便于后续步骤继续监听。
 func (e *Engine) resetInterruptChan() {
 	e.mu.Lock()
 	if e.busy {
@@ -166,6 +170,7 @@ func (e *Engine) resetInterruptChan() {
 	e.mu.Unlock()
 }
 
+// popMidTurnEvents 取出并清空本轮中途到达的事件，供步间折叠。
 func (e *Engine) popMidTurnEvents() []InboxEvent {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -177,12 +182,14 @@ func (e *Engine) popMidTurnEvents() []InboxEvent {
 	return out
 }
 
+// peekMidTurnEvents 查看是否还有未折叠的中途事件，但不取出。
 func (e *Engine) peekMidTurnEvents() []InboxEvent {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.queuedMidTurn
 }
 
+// drainWakeBatch 决定是否取出未读批次；纯被动事件未达阈值时继续等待。
 func (e *Engine) drainWakeBatch(ctx context.Context, includePassiveOnly bool) ([]InboxEvent, error) {
 	unread, err := e.listInbox(ctx, InboxUnread, 50)
 	if err != nil {
@@ -224,18 +231,22 @@ func (e *Engine) drainWakeBatch(ctx context.Context, includePassiveOnly bool) ([
 	return unread, nil
 }
 
+// enqueueInbox 把事件写入 StateStore，并返回是否为新事件。
 func (e *Engine) enqueueInbox(ctx context.Context, ev InboxEvent) (int64, bool, error) {
 	return e.state.EnqueueInbox(ctx, ev)
 }
 
+// listInbox 按状态列出 Inbox 事件，供唤醒批次与元工具查询。
 func (e *Engine) listInbox(ctx context.Context, status InboxStatus, limit int) ([]InboxEvent, error) {
 	return e.state.ListInbox(ctx, status, limit)
 }
 
+// markInboxRead 把指定 Inbox 事件标为已读，满足休眠门禁。
 func (e *Engine) markInboxRead(ctx context.Context, ids []int64) error {
 	return e.state.MarkInboxRead(ctx, ids)
 }
 
+// recordInboxFailure 记录本轮失败次数，达到上限后把事件转为 dead。
 func (e *Engine) recordInboxFailure(ctx context.Context, ids []int64, errMsg string, maxAttempts int) error {
 	return e.state.RecordInboxFailure(ctx, ids, errMsg, maxAttempts)
 }

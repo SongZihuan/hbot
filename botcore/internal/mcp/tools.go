@@ -10,6 +10,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+// refreshTools 分页拉取端点工具并替换注册表中该端点的条目。
 func (h *Hub) refreshTools(ctx context.Context, endpointID string, cs *mcp.ClientSession) error {
 	var specs []core.ToolSpec
 	cursor := ""
@@ -83,6 +84,7 @@ func (h *Hub) CallTool(ctx context.Context, qualifiedName string, args []byte) (
 	}, nil
 }
 
+// extractToolText 把 MCP 工具结果压成模型可读文本。
 func extractToolText(res *mcp.CallToolResult) string {
 	var parts []string
 	for _, c := range res.Content {

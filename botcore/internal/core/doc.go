@@ -8,6 +8,10 @@
 // 事件先经 Triage 决定 interrupt / inject / next_turn / passive / drop，
 // 再进入持久化 Inbox；模型休眠前必须显式确认未读事件。
 //
+// 端到端主链路：MCP 收件 -> 落盘 Inbox 并推进 cursor -> signalWake 唤醒主循环 ->
+// 消费未读批次 -> 组装上下文并多步推理/调工具 -> 休眠门禁通过后进入休眠。
+// 被动事件可积压到 PassiveMaxBatch 或 PassiveMaxWait 后再唤醒。
+//
 // 推荐阅读顺序：
 //  1. doc.go：包职责与阅读顺序
 //  2. core.go：Engine 定义、初始化与主循环入口

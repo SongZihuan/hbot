@@ -8,16 +8,25 @@ import (
 )
 
 const (
-	toolInboxMarkRead  = "inbox__mark_read"
-	toolInboxList      = "inbox__list"
-	toolHooksList      = "hooks__list"
-	toolHooksMount     = "hooks__mount"
-	toolHooksUnmount   = "hooks__unmount"
-	toolRoutinesList   = "routines__list"
+	// toolInboxMarkRead 是确认 Inbox 事件已处理的元工具名。
+	toolInboxMarkRead = "inbox__mark_read"
+	// toolInboxList 是列出 Inbox 事件的元工具名。
+	toolInboxList = "inbox__list"
+	// toolHooksList 是列出已挂载 Hook 的元工具名。
+	toolHooksList = "hooks__list"
+	// toolHooksMount 是挂载生命周期 Hook 的元工具名。
+	toolHooksMount = "hooks__mount"
+	// toolHooksUnmount 是卸载生命周期 Hook 的元工具名。
+	toolHooksUnmount = "hooks__unmount"
+	// toolRoutinesList 是列出 Routine 的元工具名。
+	toolRoutinesList = "routines__list"
+	// toolRoutinesDefine 是定义或更新 Routine 的元工具名。
 	toolRoutinesDefine = "routines__define"
+	// toolRoutinesDelete 是删除 Routine 的元工具名。
 	toolRoutinesDelete = "routines__delete"
 )
 
+// isMetaTool 判断名称是否为内核元工具，以便走本地路由而不是 MCP。
 func isMetaTool(name string) bool {
 	switch name {
 	case toolInboxMarkRead, toolInboxList,
@@ -29,6 +38,7 @@ func isMetaTool(name string) bool {
 	}
 }
 
+// metaToolSpecs 生成暴露给模型的内核元工具说明。
 func (e *Engine) metaToolSpecs() []ToolSpec {
 	specs := []ToolSpec{
 		{
@@ -79,10 +89,12 @@ func (e *Engine) metaToolSpecs() []ToolSpec {
 	return specs
 }
 
+// metaErr 构造元工具的错误结果，避免把内部错误直接抛给模型循环。
 func metaErr(name, msg string) ToolResult {
 	return ToolResult{Name: name, Content: msg, IsError: true}
 }
 
+// metaJSON 把元工具成功结果编码为 JSON 文本。
 func metaJSON(name string, v any) ToolResult {
 	raw, err := json.Marshal(v)
 	if err != nil {
@@ -91,6 +103,7 @@ func metaJSON(name string, v any) ToolResult {
 	return ToolResult{Name: name, Content: string(raw)}
 }
 
+// callMetaTool 按名称分发内核元工具调用。
 func (e *Engine) callMetaTool(ctx context.Context, name string, args []byte, markTurnRead func([]int64)) (ToolResult, error) {
 	switch name {
 	case toolInboxMarkRead:
@@ -114,6 +127,7 @@ func (e *Engine) callMetaTool(ctx context.Context, name string, args []byte, mar
 	}
 }
 
+// metaInboxMarkRead 处理 inbox__mark_read，并同步本轮未读集合。
 func (e *Engine) metaInboxMarkRead(ctx context.Context, args []byte, markTurnRead func([]int64)) (ToolResult, error) {
 	var p struct {
 		EventIDs []int64 `json:"event_ids"`
@@ -133,6 +147,7 @@ func (e *Engine) metaInboxMarkRead(ctx context.Context, args []byte, markTurnRea
 	return metaJSON(toolInboxMarkRead, map[string]any{"marked_read": p.EventIDs}), nil
 }
 
+// metaInboxList 处理 inbox__list，默认最多返回 20 条。
 func (e *Engine) metaInboxList(ctx context.Context, args []byte) (ToolResult, error) {
 	var p struct {
 		Status string `json:"status"`
@@ -153,6 +168,7 @@ func (e *Engine) metaInboxList(ctx context.Context, args []byte) (ToolResult, er
 	return metaJSON(toolInboxList, items), nil
 }
 
+// metaHooksList 处理 hooks__list。
 func (e *Engine) metaHooksList(ctx context.Context, args []byte) (ToolResult, error) {
 	var p struct {
 		Slot string `json:"slot"`
@@ -169,6 +185,7 @@ func (e *Engine) metaHooksList(ctx context.Context, args []byte) (ToolResult, er
 	return metaJSON(toolHooksList, hooks), nil
 }
 
+// metaHooksMount 处理 hooks__mount，并校验槽位与目标工具是否存在。
 func (e *Engine) metaHooksMount(ctx context.Context, args []byte) (ToolResult, error) {
 	if e.cfg.DisableSelfMount {
 		return ToolResult{}, fmt.Errorf("%w: self-mounting hooks is disabled", ErrUnsupported)
@@ -192,6 +209,7 @@ func (e *Engine) metaHooksMount(ctx context.Context, args []byte) (ToolResult, e
 	return metaJSON(toolHooksMount, map[string]any{"mounted": h.ID, "slot": h.Slot, "tool": h.Tool}), nil
 }
 
+// metaHooksUnmount 处理 hooks__unmount。
 func (e *Engine) metaHooksUnmount(ctx context.Context, args []byte) (ToolResult, error) {
 	if e.cfg.DisableSelfMount {
 		return ToolResult{}, fmt.Errorf("%w: self-unmounting hooks is disabled", ErrUnsupported)
@@ -211,6 +229,7 @@ func (e *Engine) metaHooksUnmount(ctx context.Context, args []byte) (ToolResult,
 	return metaJSON(toolHooksUnmount, map[string]any{"unmounted": p.ID}), nil
 }
 
+// metaRoutinesList 处理 routines__list。
 func (e *Engine) metaRoutinesList(ctx context.Context) (ToolResult, error) {
 	routines, err := e.routines.List(ctx)
 	if err != nil {
@@ -219,6 +238,7 @@ func (e *Engine) metaRoutinesList(ctx context.Context) (ToolResult, error) {
 	return metaJSON(toolRoutinesList, routines), nil
 }
 
+// metaRoutinesDefine 处理 routines__define。
 func (e *Engine) metaRoutinesDefine(ctx context.Context, args []byte) (ToolResult, error) {
 	if e.cfg.DisableSelfMount {
 		return ToolResult{}, fmt.Errorf("%w: self-defining routines is disabled", ErrUnsupported)
@@ -233,6 +253,7 @@ func (e *Engine) metaRoutinesDefine(ctx context.Context, args []byte) (ToolResul
 	return metaJSON(toolRoutinesDefine, map[string]any{"defined": r.Name, "tool": QualifyRoutineName(r.Name)}), nil
 }
 
+// metaRoutinesDelete 处理 routines__delete。
 func (e *Engine) metaRoutinesDelete(ctx context.Context, args []byte) (ToolResult, error) {
 	if e.cfg.DisableSelfMount {
 		return ToolResult{}, fmt.Errorf("%w: self-deleting routines is disabled", ErrUnsupported)

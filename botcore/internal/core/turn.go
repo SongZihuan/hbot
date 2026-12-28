@@ -24,6 +24,7 @@ type wakeSession struct {
 	sum           *TimelineSummary
 }
 
+// runWakeCycle 执行一次完整唤醒：组装上下文、多步推理、工具循环，直到休眠获批或失败。
 func (e *Engine) runWakeCycle(ctx context.Context, batch []InboxEvent) error {
 	turnCtx, cancel := context.WithTimeout(ctx, e.cfg.TurnTimeout)
 	defer cancel()
@@ -47,6 +48,7 @@ func (e *Engine) runWakeCycle(ctx context.Context, batch []InboxEvent) error {
 	return nil
 }
 
+// beginWakeSession 标记引擎忙碌并初始化本轮未读集合。
 func (e *Engine) beginWakeSession(turnCtx context.Context, batch []InboxEvent) *wakeSession {
 	intCh := make(chan struct{})
 	e.mu.Lock()
@@ -74,6 +76,7 @@ func (e *Engine) beginWakeSession(turnCtx context.Context, batch []InboxEvent) *
 	}
 }
 
+// end 在唤醒周期结束时清除忙碌标记与打断通道。
 func (s *wakeSession) end() {
 	s.e.mu.Lock()
 	s.e.busy = false
@@ -82,12 +85,14 @@ func (s *wakeSession) end() {
 	s.e.mu.Unlock()
 }
 
+// markTurnRead 把本轮已确认的 Inbox ID 从未读集合中移除。
 func (s *wakeSession) markTurnRead(ids []int64) {
 	for _, id := range ids {
 		delete(s.pendingUnread, id)
 	}
 }
 
+// failRemaining 在本轮失败时给仍未确认的事件记一次失败，避免毒丸事件无限重试。
 func (s *wakeSession) failRemaining(err error) {
 	if len(s.pendingUnread) == 0 {
 		return
@@ -102,10 +107,12 @@ func (s *wakeSession) failRemaining(err error) {
 	}
 }
 
+// hookCaller 让 Hook 复用与模型相同的工具路由，并同步本轮已读集合。
 func (s *wakeSession) hookCaller(hCtx context.Context, name string, args []byte) (ToolResult, error) {
 	return s.e.callAnyTool(hCtx, name, args, s.markTurnRead)
 }
 
+// assemble 拼接摘要、活跃时间线与本轮唤醒消息，但先不落盘唤醒消息。
 func (s *wakeSession) assemble() error {
 	nowStr := time.Now().Format(time.RFC3339)
 	sysVars := map[string]any{
@@ -147,6 +154,7 @@ func (s *wakeSession) assemble() error {
 	return nil
 }
 
+// drainMidTurn 把中途到达的事件折叠进时间线与本轮消息列表。
 func (s *wakeSession) drainMidTurn() error {
 	mid := s.e.popMidTurnEvents()
 	if len(mid) == 0 {
@@ -170,6 +178,7 @@ func (s *wakeSession) drainMidTurn() error {
 	return nil
 }
 
+// loop 反复执行推理步骤，直到休眠获批或出错。
 func (s *wakeSession) loop() error {
 	for {
 		done, err := s.step()
@@ -182,6 +191,7 @@ func (s *wakeSession) loop() error {
 	}
 }
 
+// step 执行单步预算检查、模型生成，以及休眠或工具分支。
 func (s *wakeSession) step() (bool, error) {
 	if err := s.budget.CheckStep(s.turnCtx); err != nil {
 		s.failRemaining(err)

@@ -9,8 +9,11 @@ import (
 )
 
 const (
-	defaultHookTimeoutMs     = 5000
-	defaultHookMaxBytes      = 4096
+	// defaultHookTimeoutMs 是单个 Hook 未配置超时时的默认毫秒数。
+	defaultHookTimeoutMs = 5000
+	// defaultHookMaxBytes 是单个 Hook 输出未配置上限时的默认字节数。
+	defaultHookMaxBytes = 4096
+	// defaultHookTotalMaxBytes 是同一槽位全部 Hook 合并输出的默认总上限。
 	defaultHookTotalMaxBytes = 16384
 )
 
@@ -110,6 +113,7 @@ func (r *HookRunner) RunSlot(ctx context.Context, slot HookSlot, vars map[string
 	return strings.Join(sections, "\n\n")
 }
 
+// runOneHook 执行单个 Hook，并把错误收敛为可注入文本，避免 Hook 失败中断唤醒。
 func (r *HookRunner) runOneHook(ctx context.Context, slot HookSlot, h HookSpec, vars map[string]any, call ToolCaller, remainBytes int) (string, int, bool) {
 	timeout := time.Duration(h.TimeoutMs) * time.Millisecond
 	if timeout <= 0 {

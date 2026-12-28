@@ -11,6 +11,7 @@ import (
 	"github.com/anthropics/anthropic-sdk-go/v2/option"
 )
 
+// defaultAnthropicMaxTokens 是 Anthropic 未配置 MaxTokens 时的默认上限。
 const defaultAnthropicMaxTokens = 4096
 
 // AnthropicAdapter 把 github.com/anthropics/anthropic-sdk-go/v2 封装为 core.Model。
@@ -82,6 +83,7 @@ func (a *AnthropicAdapter) Generate(ctx context.Context, req core.ModelRequest) 
 	return out, nil
 }
 
+// anthropicMessages 把时间线消息转成 Anthropic Messages 请求。
 func anthropicMessages(messages []core.Message) []anthropic.MessageParam {
 	msgs := make([]anthropic.MessageParam, 0, len(messages))
 	for _, m := range messages {
@@ -92,6 +94,7 @@ func anthropicMessages(messages []core.Message) []anthropic.MessageParam {
 	return msgs
 }
 
+// anthropicMessage 转换单条时间线消息；无法映射时返回 false。
 func anthropicMessage(m core.Message) (anthropic.MessageParam, bool) {
 	switch m.Role {
 	case core.RoleUser:
@@ -114,6 +117,7 @@ func anthropicMessage(m core.Message) (anthropic.MessageParam, bool) {
 	}
 }
 
+// anthropicAssistantBlocks 把助手文本与 tool_calls 转成 Anthropic content blocks。
 func anthropicAssistantBlocks(m core.Message) []anthropic.ContentBlockParamUnion {
 	blocks := make([]anthropic.ContentBlockParamUnion, 0, len(m.ToolCalls)+1)
 	if m.Content != "" {
@@ -129,6 +133,7 @@ func anthropicAssistantBlocks(m core.Message) []anthropic.ContentBlockParamUnion
 	return blocks
 }
 
+// anthropicTools 把内核工具说明转成 Anthropic tools 列表。
 func anthropicTools(tools []core.ToolSpec) []anthropic.ToolUnionParam {
 	if len(tools) == 0 {
 		return nil
@@ -140,6 +145,7 @@ func anthropicTools(tools []core.ToolSpec) []anthropic.ToolUnionParam {
 	return out
 }
 
+// anthropicTool 转换单个工具，并补齐 required 字段。
 func anthropicTool(t core.ToolSpec) anthropic.ToolUnionParam {
 	schemaMap := decodeSchemaMap(t.InputSchema)
 	schema := anthropic.ToolInputSchemaParam{
@@ -159,6 +165,7 @@ func anthropicTool(t core.ToolSpec) anthropic.ToolUnionParam {
 	return tu
 }
 
+// parseAnthropicContent 从 Anthropic 响应中拆出文本与工具调用。
 func parseAnthropicContent(blocks []anthropic.ContentBlockUnion) (string, []core.ToolCall) {
 	var texts []string
 	var calls []core.ToolCall
@@ -179,6 +186,7 @@ func parseAnthropicContent(blocks []anthropic.ContentBlockUnion) (string, []core
 	return strings.Join(texts, "\n"), calls
 }
 
+// anthropicStopReason 把 Anthropic stop_reason 映射为内核 StopReason。
 func anthropicStopReason(reason string) core.StopReason {
 	switch reason {
 	case "tool_use":

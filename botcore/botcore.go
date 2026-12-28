@@ -82,6 +82,7 @@ func New(cfg Config, opts ...Option) (*Instance, error) {
 	}, nil
 }
 
+// newLLMModel 把公开 LLMConfig 转成内部模型配置，供主模型与分流模型共用同一构造路径。
 func newLLMModel(cfg LLMConfig) (core.Model, error) {
 	return llm.NewModel(llm.Config{
 		Provider:     cfg.Provider,
@@ -94,6 +95,7 @@ func newLLMModel(cfg LLMConfig) (core.Model, error) {
 	})
 }
 
+// resolveTriage 优先使用调用方注入的分流器；否则在配置了 TriageLLM 时构造模型分流器。
 func resolveTriage(override EventTriage, triageLLM *LLMConfig) (EventTriage, error) {
 	if override != nil || triageLLM == nil {
 		return override, nil
@@ -105,6 +107,7 @@ func resolveTriage(override EventTriage, triageLLM *LLMConfig) (EventTriage, err
 	return core.NewModelTriage(triageModel), nil
 }
 
+// toMCPEndpoints 把公开端点配置转换成 MCP Hub 可连接的内部配置。
 func toMCPEndpoints(endpoints []EndpointConfig) []mcpclient.EndpointConfig {
 	epConfigs := make([]mcpclient.EndpointConfig, 0, len(endpoints))
 	for _, ep := range endpoints {
@@ -122,6 +125,7 @@ func toMCPEndpoints(endpoints []EndpointConfig) []mcpclient.EndpointConfig {
 	return epConfigs
 }
 
+// engineConfigFrom 把根包 Config 映射为 core.EngineConfig，避免宿主直接依赖内部引擎配置。
 func engineConfigFrom(cfg Config) core.EngineConfig {
 	return core.EngineConfig{
 		BotID:              cfg.BotID,

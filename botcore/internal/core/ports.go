@@ -59,6 +59,7 @@ func NewModelTriage(m Model) *ModelTriage {
 	return &ModelTriage{model: m}
 }
 
+// triageSystemPrompt 是分流小模型的系统提示，要求只返回 JSON 行动。
 const triageSystemPrompt = `You are a fast event triage dispatcher for a single-mind digital employee.
 Given an incoming event and whether the main brain is currently busy, respond ONLY with a JSON object:
 {"action":"<action>"}
@@ -91,6 +92,7 @@ func (t *ModelTriage) Triage(ctx context.Context, in TriageInput) (TriageAction,
 	return action, nil
 }
 
+// parseTriageAction 从模型输出中解析分流行动，兼容代码块包裹。
 func parseTriageAction(raw string) TriageAction {
 	s := strings.TrimSpace(raw)
 	if strings.HasPrefix(s, "```") {
