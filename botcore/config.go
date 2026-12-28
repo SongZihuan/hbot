@@ -8,7 +8,7 @@ import (
 	"github.com/SongZihuan/hbot/botcore/internal/core"
 )
 
-// Config configures a single embedded single-mind botcore.Instance.
+// Config 配置单个嵌入式单一主体 botcore.Instance。
 type Config struct {
 	BotID              string
 	DataDir            string
@@ -34,7 +34,7 @@ type Config struct {
 	TriageLLM          *LLMConfig
 }
 
-// Validate checks required fields and applies safe defaults.
+// Validate 检查必填字段并填充安全默认值。
 func (c *Config) Validate() error {
 	if strings.TrimSpace(c.BotID) == "" {
 		return fmt.Errorf("%w: bot ID is required", core.ErrInvalidConfig)

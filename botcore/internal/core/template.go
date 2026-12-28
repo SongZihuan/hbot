@@ -11,8 +11,8 @@ import (
 
 var placeholderRe = regexp.MustCompile(`\{\{\s*([a-zA-Z0-9_.\-]+)\s*\}\}`)
 
-// RenderJSONTemplate walks a JSON template and substitutes {{path}} placeholders
-// safely with JSON-encoded values so arbitrary characters never corrupt JSON.
+// RenderJSONTemplate 遍历 JSON 模板，把 {{path}} 占位符安全替换为 JSON 编码值，
+// 避免任意字符破坏 JSON。
 func RenderJSONTemplate(raw json.RawMessage, vars map[string]any) (json.RawMessage, error) {
 	trimmed := strings.TrimSpace(string(raw))
 	if trimmed == "" || trimmed == "null" {
@@ -62,7 +62,7 @@ func renderAny(v any, vars map[string]any) any {
 	}
 }
 
-// RenderTextTemplate replaces {{path}} placeholders in a plain text string.
+// RenderTextTemplate 替换纯文本中的 {{path}} 占位符。
 func RenderTextTemplate(tmpl string, vars map[string]any) string {
 	return placeholderRe.ReplaceAllStringFunc(tmpl, func(match string) string {
 		sub := placeholderRe.FindStringSubmatch(match)
@@ -122,7 +122,7 @@ func lookupPath(vars map[string]any, path string) (any, bool) {
 	return cur, true
 }
 
-// TruncateUTF8 truncates s to at most maxBytes without splitting multi-byte UTF-8 runes.
+// TruncateUTF8 把 s 截断到最多 maxBytes，且不切断多字节 UTF-8 字符。
 func TruncateUTF8(s string, maxBytes int) string {
 	if maxBytes <= 0 || len(s) <= maxBytes {
 		return s

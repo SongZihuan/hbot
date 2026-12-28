@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// InboxStatus represents the minimal lifecycle state of a persisted inbox event.
+// InboxStatus 表示持久化 Inbox 事件的最小生命周期状态。
 type InboxStatus string
 
 const (
@@ -15,7 +15,7 @@ const (
 	InboxDead   InboxStatus = "dead"
 )
 
-// InboxEvent is a persisted inbound event awaiting explicit acknowledgement by the bot.
+// InboxEvent 是已落盘、等待 Bot 显式确认的入站事件。
 type InboxEvent struct {
 	ID         int64           `json:"id"`
 	EndpointID string          `json:"endpoint_id"`
@@ -32,7 +32,7 @@ type InboxEvent struct {
 	ReceivedAt time.Time       `json:"received_at"`
 }
 
-// TimelineSummary stores the compacted summary of older unified timeline entries.
+// TimelineSummary 保存较早统一时间线条目压缩后的摘要。
 type TimelineSummary struct {
 	Summary       string    `json:"summary"`
 	CompactedUpTo int64     `json:"compacted_up_to"`
@@ -40,7 +40,7 @@ type TimelineSummary struct {
 	UpdatedAt     time.Time `json:"updated_at"`
 }
 
-// HookSlot identifies a lifecycle hook slot inside botcore's engine.
+// HookSlot 标识 botcore 引擎内的生命周期 Hook 槽位。
 type HookSlot string
 
 const (
@@ -49,7 +49,7 @@ const (
 	HookBeforeSleep  HookSlot = "before_sleep"
 )
 
-// Valid reports whether s is a supported hook slot.
+// Valid 报告 s 是否为受支持的 Hook 槽位。
 func (s HookSlot) Valid() bool {
 	switch s {
 	case HookBeforeSystem, HookBeforeWake, HookBeforeSleep:
@@ -59,7 +59,7 @@ func (s HookSlot) Valid() bool {
 	}
 }
 
-// HookSpec describes a tool mounted onto a lifecycle hook slot.
+// HookSpec 描述挂载到生命周期 Hook 槽位上的工具。
 type HookSpec struct {
 	ID           string          `json:"id"`
 	Slot         HookSlot        `json:"slot"`
@@ -71,7 +71,7 @@ type HookSpec struct {
 	UpdatedAt    time.Time       `json:"updated_at,omitempty"`
 }
 
-// RoutineStep defines one deterministic tool invocation inside a RoutineSpec.
+// RoutineStep 定义 RoutineSpec 中的一次确定性工具调用。
 type RoutineStep struct {
 	ID      string          `json:"id"`
 	Tool    string          `json:"tool"`
@@ -79,7 +79,7 @@ type RoutineStep struct {
 	OnError string          `json:"on_error,omitempty"` // "stop" (default) or "continue"
 }
 
-// RoutineSpec describes a declarative multi-step tool macro compiled into a standard tool.
+// RoutineSpec 描述会被编译为标准工具的声明式多步宏。
 type RoutineSpec struct {
 	Name           string          `json:"name"`
 	Description    string          `json:"description,omitempty"`
@@ -89,7 +89,7 @@ type RoutineSpec struct {
 	UpdatedAt      time.Time       `json:"updated_at,omitempty"`
 }
 
-// EventCursor records the latest consumed SEP-3415 cursor for an endpoint event stream.
+// EventCursor 记录某端点事件流最近一次已消费的 SEP-3415 cursor。
 type EventCursor struct {
 	EndpointID string    `json:"endpoint_id"`
 	EventName  string    `json:"event_name"`
@@ -97,7 +97,7 @@ type EventCursor struct {
 	UpdatedAt  time.Time `json:"updated_at"`
 }
 
-// MemoryStore is the persistence contract for a single-mind bot's light state bundle.
+// MemoryStore 是单一主体 Bot 轻状态包的持久化契约。
 type MemoryStore interface {
 	// Unified continuous timeline & rolling compaction summary.
 	AppendTimeline(ctx context.Context, msg Message) (int64, error)

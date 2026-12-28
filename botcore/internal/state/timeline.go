@@ -1,0 +1,158 @@
+package state
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/SongZihuan/hbot/botcore/internal/core"
+	_ "modernc.org/sqlite"
+)
+
+func (s *SQLiteStore) AppendTimeline(ctx context.Context, msg core.Message) (int64, error) {
+	var tcJSON, trJSON []byte
+	var err error
+	if len(msg.ToolCalls) > 0 {
+		tcJSON, err = json.Marshal(msg.ToolCalls)
+		if err != nil {
+			return 0, fmt.Errorf("memory: marshal tool_calls: %w", err)
+		}
+	}
+	if msg.ToolResult != nil {
+		trJSON, err = json.Marshal(msg.ToolResult)
+		if err != nil {
+			return 0, fmt.Errorf("memory: marshal tool_result: %w", err)
+		}
+	}
+	ts := msg.CreatedAt
+	if ts.IsZero() {
+		ts = time.Now().UTC()
+	}
+	res, err := s.db.ExecContext(ctx,
+		`INSERT INTO timeline (role, content, tool_calls_json, tool_result_json, compacted, created_at)
+		 VALUES (?, ?, ?, ?, 0, ?)`,
+		string(msg.Role), msg.Content, string(tcJSON), string(trJSON), ts.UTC().Format(time.RFC3339Nano),
+	)
+	if err != nil {
+		return 0, fmt.Errorf("memory: append timeline: %w", err)
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return 0, fmt.Errorf("memory: timeline last insert id: %w", err)
+	}
+	return id, nil
+}
+
+func (s *SQLiteStore) ListActiveTimeline(ctx context.Context, limit int) ([]core.Message, error) {
+	var rows *sql.Rows
+	var err error
+	if limit > 0 {
+		rows, err = s.db.QueryContext(ctx,
+			`SELECT id, role, content, tool_calls_json, tool_result_json, created_at FROM (
+				SELECT id, role, content, tool_calls_json, tool_result_json, created_at
+				FROM timeline WHERE compacted = 0 ORDER BY id DESC LIMIT ?
+			) ORDER BY id ASC`,
+			limit,
+		)
+	} else {
+		rows, err = s.db.QueryContext(ctx,
+			`SELECT id, role, content, tool_calls_json, tool_result_json, created_at
+			 FROM timeline WHERE compacted = 0 ORDER BY id ASC`,
+		)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("memory: list active timeline: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []core.Message
+	for rows.Next() {
+		var id int64
+		var role, content, tcJSON, trJSON, createdStr string
+		if err := rows.Scan(&id, &role, &content, &tcJSON, &trJSON, &createdStr); err != nil {
+			return nil, fmt.Errorf("memory: scan timeline: %w", err)
+		}
+		m := core.Message{
+			ID:      id,
+			Role:    core.Role(role),
+			Content: content,
+		}
+		if tcJSON != "" {
+			if err := json.Unmarshal([]byte(tcJSON), &m.ToolCalls); err != nil {
+				return nil, fmt.Errorf("memory: unmarshal tool_calls: %w", err)
+			}
+		}
+		if trJSON != "" {
+			var tr core.ToolResult
+			if err := json.Unmarshal([]byte(trJSON), &tr); err != nil {
+				return nil, fmt.Errorf("memory: unmarshal tool_result: %w", err)
+			}
+			m.ToolResult = &tr
+		}
+		if t, err := time.Parse(time.RFC3339Nano, createdStr); err == nil {
+			m.CreatedAt = t
+		}
+		out = append(out, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("memory: iterate timeline: %w", err)
+	}
+	return out, nil
+}
+
+func (s *SQLiteStore) CompactTimeline(ctx context.Context, upToID int64, summary core.TimelineSummary) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("memory: begin compact tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if upToID > 0 {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE timeline SET compacted = 1 WHERE id <= ? AND compacted = 0`, upToID,
+		); err != nil {
+			return fmt.Errorf("memory: mark timeline compacted: %w", err)
+		}
+	}
+	ts := summary.UpdatedAt
+	if ts.IsZero() {
+		ts = time.Now().UTC()
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO timeline_summary (id, summary, compacted_up_to, step_count, updated_at)
+		 VALUES (1, ?, ?, ?, ?)
+		 ON CONFLICT(id) DO UPDATE SET
+			summary=excluded.summary,
+			compacted_up_to=excluded.compacted_up_to,
+			step_count=excluded.step_count,
+			updated_at=excluded.updated_at`,
+		summary.Summary, summary.CompactedUpTo, summary.StepCount, ts.UTC().Format(time.RFC3339Nano),
+	); err != nil {
+		return fmt.Errorf("memory: upsert summary: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("memory: commit compact tx: %w", err)
+	}
+	return nil
+}
+
+func (s *SQLiteStore) LoadSummary(ctx context.Context) (*core.TimelineSummary, error) {
+	var sum core.TimelineSummary
+	var updatedStr string
+	err := s.db.QueryRowContext(ctx,
+		`SELECT summary, compacted_up_to, step_count, updated_at FROM timeline_summary WHERE id = 1`,
+	).Scan(&sum.Summary, &sum.CompactedUpTo, &sum.StepCount, &updatedStr)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("memory: load summary: %w", err)
+	}
+	if t, err := time.Parse(time.RFC3339Nano, updatedStr); err == nil {
+		sum.UpdatedAt = t
+	}
+	return &sum, nil
+}

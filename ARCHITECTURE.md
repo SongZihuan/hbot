@@ -19,7 +19,7 @@ hbot/ （唯一宿主二进制与控制面底座：cmd/hbot + internal/{localipc
   ├── 嵌入 botcore/（纯 Go 嵌入式单一主体微内核库，仅暴露根包）
   │     ├── internal/core/         核心引擎 Engine（Actor 双循环 / Inbox / Triage / Hooks / Routines / 预算护栏；持有 Model / MemoryStore / 错误与消费端端口，零同级 internal 依赖）
   │     ├── internal/llm/          内置标准模型客户端（OpenAI / Anthropic 兼容）
-  │     ├── internal/memory/       轻状态包存储（modernc.org/sqlite WAL：timeline / inbox / event_cursors / hooks / routines）
+  │     ├── internal/state/        轻状态包存储（modernc.org/sqlite WAL：timeline / inbox / event_cursors / hooks / routines）
   │     └── internal/mcp/          纯双管 MCP 客户端引擎（stdio / HTTP / embedded；Tools + SEP-3415 Events）
   └── 按配置直连任意外部标准 MCP 端点（如 hbots /mcp、独立 IM MCP Server、SaaS MCP）
         │
@@ -30,7 +30,7 @@ contract/ （仅依赖 Go 标准库的 SEP-3415 MCP 事件线协议模块，仅�
 各层职责与边界如下：
 
 - **协议模块（`contract/`）**：仅定义标准库零依赖的 SEP-3415 MCP Events 线协议常量与 JSON-RPC 载荷结构体（`events/list`、`events/poll`、`events/subscribe`、`events/unsubscribe`、`notifications/events/*`），零业务接口、零内核状态、零 `hbots` 概念。
-- **单 Bot 微内核（`botcore/`）**：对外**只暴露根包** `*botcore.Instance` 与极简装配/运维类型（不暴露 `WithModel`/`WithMemory`）。彻底废除按聊天窗口割裂的 `SessionID`；`internal/core` 承担微内核引擎 `Engine`，并就地定义 `Model`、`MemoryStore`、哨兵错误及消费端接口（`EmbeddedMCPServer`、`HTTPAuthInjector`），由 `secret.AuthInjector` 与各起步模块隐式满足，严格禁止 `internal/core` 导入 `internal/{llm,memory,mcp}`。
+- **单 Bot 微内核（`botcore/`）**：对外**只暴露根包** `*botcore.Instance` 与极简装配/运维类型（不暴露 `WithModel`/`WithMemory`）。彻底废除按聊天窗口割裂的 `SessionID`；`internal/core` 承担微内核引擎 `Engine`，并就地定义 `Model`、`MemoryStore`、哨兵错误及消费端接口（`EmbeddedMCPServer`、`HTTPAuthInjector`），由 `secret.AuthInjector` 与各起步模块隐式满足，严格禁止 `internal/core` 导入 `internal/{llm,state,mcp}`。
 - **官方起步 MCP 组件（4 个顶层平级独立模块，互不依赖，可逐项删除或替换）**。每个模块根包只暴露 `NewService` 与 `NewServer`；领域实现在 `internal/service`，MCP 工具与 SEP-3415 在 `internal/mcp`，两边只在根包的 `providerAdapter` 汇合：
   - `telegram/`：标准 MCP + SEP-3415 Events，事件游标使用全局递增 `update.ID` 保证跨重启不丢消息；
   - `notes/`：`read(names)` 按名稳定读全文（如 `AGENTS.md`）+ `write`/`edit`/`append` 修改 + `search` 关键词召回 + `list`/`delete`（零仓库内模块依赖）；

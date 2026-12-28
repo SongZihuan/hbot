@@ -16,12 +16,12 @@ const (
 
 type routineDepthKey struct{}
 
-// QualifyRoutineName builds the deterministic model-visible tool name for a routine.
+// QualifyRoutineName 生成 Routine 对模型可见的确定性工具名。
 func QualifyRoutineName(name string) string {
 	return routinePrefix + sanitizeIdentifier(name)
 }
 
-// RoutineExecutor stores and runs declarative JSON macro routines as standard tools.
+// RoutineExecutor 把声明式 JSON 宏 Routine 存成标准工具并执行。
 type RoutineExecutor struct {
 	memory MemoryStore
 
@@ -29,7 +29,7 @@ type RoutineExecutor struct {
 	memRoutines map[string]RoutineSpec
 }
 
-// NewRoutineExecutor constructs a RoutineExecutor.
+// NewRoutineExecutor 构造 RoutineExecutor。
 func NewRoutineExecutor(mem MemoryStore) *RoutineExecutor {
 	return &RoutineExecutor{
 		memory:      mem,
@@ -37,7 +37,7 @@ func NewRoutineExecutor(mem MemoryStore) *RoutineExecutor {
 	}
 }
 
-// Seed inserts default routines only if not already present.
+// Seed 仅在尚不存在时写入默认 Routine。
 func (e *RoutineExecutor) Seed(ctx context.Context, defaults []RoutineSpec) error {
 	if len(defaults) == 0 {
 		return nil
@@ -61,7 +61,7 @@ func (e *RoutineExecutor) Seed(ctx context.Context, defaults []RoutineSpec) erro
 	return nil
 }
 
-// Put validates and stores a routine definition.
+// Put 校验并保存 Routine 定义。
 func (e *RoutineExecutor) Put(ctx context.Context, r RoutineSpec) error {
 	if strings.TrimSpace(r.Name) == "" {
 		return fmt.Errorf("%w: routine name is required", ErrInvalidConfig)
@@ -87,7 +87,7 @@ func (e *RoutineExecutor) Put(ctx context.Context, r RoutineSpec) error {
 	return nil
 }
 
-// Delete removes a routine definition by name.
+// Delete 按名称删除 Routine 定义。
 func (e *RoutineExecutor) Delete(ctx context.Context, name string) error {
 	if e.memory != nil {
 		return e.memory.DeleteRoutine(ctx, name)
@@ -98,7 +98,7 @@ func (e *RoutineExecutor) Delete(ctx context.Context, name string) error {
 	return nil
 }
 
-// List returns all stored routine definitions.
+// List 返回全部已存 Routine 定义。
 func (e *RoutineExecutor) List(ctx context.Context) ([]RoutineSpec, error) {
 	if e.memory != nil {
 		return e.memory.ListRoutines(ctx)
@@ -112,7 +112,7 @@ func (e *RoutineExecutor) List(ctx context.Context) ([]RoutineSpec, error) {
 	return out, nil
 }
 
-// ToolSpecs converts stored routines into qualified ToolSpec entries.
+// ToolSpecs 把已存 Routine 转为限定名 ToolSpec。
 func (e *RoutineExecutor) ToolSpecs(ctx context.Context) []ToolSpec {
 	routines, err := e.List(ctx)
 	if err != nil {
@@ -137,7 +137,7 @@ func (e *RoutineExecutor) ToolSpecs(ctx context.Context) []ToolSpec {
 	return out
 }
 
-// Execute runs the named routine (qualified or bare name) deterministically with recursion protection.
+// Execute 以确定性方式运行指定 Routine（限定名或裸名），并带递归保护。
 func (e *RoutineExecutor) Execute(ctx context.Context, qualifiedName string, rawArgs []byte, call ToolCaller) (ToolResult, error) {
 	depth, _ := ctx.Value(routineDepthKey{}).(int)
 	if depth >= maxRoutineDepth {
@@ -176,66 +176,17 @@ func (e *RoutineExecutor) Execute(ctx context.Context, qualifiedName string, raw
 
 	stepCtx := context.WithValue(ctx, routineDepthKey{}, depth+1)
 	stepValues := make(map[string]any, len(spec.Steps))
-	var stepOrder []string
 	var stepTexts []string
 
 	for _, s := range spec.Steps {
-		if err := stepCtx.Err(); err != nil {
-			return ToolResult{
-				Name:    qualifiedName,
-				Content: fmt.Sprintf("routine cancelled before step %s: %v", s.ID, err),
-				IsError: true,
-			}, nil
+		text, value, stop := runRoutineStep(stepCtx, qualifiedName, s, input, stepValues, call)
+		if stop != nil {
+			return *stop, nil
 		}
-		vars := map[string]any{
-			"input": input,
-			"steps": stepValues,
-		}
-		args, err := RenderJSONTemplate(s.Args, vars)
-		if err != nil {
-			if s.OnError == "continue" {
-				stepValues[s.ID] = "error: " + err.Error()
-				stepOrder = append(stepOrder, s.ID)
-				stepTexts = append(stepTexts, fmt.Sprintf("[%s]\nerror: %v", s.ID, err))
-				continue
-			}
-			return ToolResult{
-				Name:    qualifiedName,
-				Content: fmt.Sprintf("routine step %s args error: %v", s.ID, err),
-				IsError: true,
-			}, nil
-		}
-		res, err := call(stepCtx, s.Tool, args)
-		if err != nil || res.IsError {
-			msg := res.Content
-			if err != nil {
-				msg = err.Error()
-			}
-			if s.OnError == "continue" {
-				stepValues[s.ID] = "error: " + msg
-				stepOrder = append(stepOrder, s.ID)
-				stepTexts = append(stepTexts, fmt.Sprintf("[%s]\nerror: %s", s.ID, msg))
-				continue
-			}
-			return ToolResult{
-				Name:    qualifiedName,
-				Content: fmt.Sprintf("routine step %s (%s) failed: %s", s.ID, s.Tool, msg),
-				IsError: true,
-			}, nil
-		}
-		// Parse JSON output when valid so templates can reference nested fields like {{steps.tasks.0.id}}.
-		var parsed any
-		trimmed := strings.TrimSpace(res.Content)
-		if (strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[")) && json.Unmarshal([]byte(trimmed), &parsed) == nil {
-			stepValues[s.ID] = parsed
-		} else {
-			stepValues[s.ID] = res.Content
-		}
-		stepOrder = append(stepOrder, s.ID)
-		stepTexts = append(stepTexts, fmt.Sprintf("[%s]\n%s", s.ID, res.Content))
+		stepValues[s.ID] = value
+		stepTexts = append(stepTexts, text)
 	}
 
-	_ = stepOrder
 	finalVars := map[string]any{
 		"input": input,
 		"steps": stepValues,
@@ -250,4 +201,55 @@ func (e *RoutineExecutor) Execute(ctx context.Context, qualifiedName string, raw
 		Name:    qualifiedName,
 		Content: content,
 	}, nil
+}
+
+func runRoutineStep(stepCtx context.Context, qualifiedName string, s RoutineStep, input map[string]any, stepValues map[string]any, call ToolCaller) (string, any, *ToolResult) {
+	if err := stepCtx.Err(); err != nil {
+		return "", nil, &ToolResult{
+			Name:    qualifiedName,
+			Content: fmt.Sprintf("routine cancelled before step %s: %v", s.ID, err),
+			IsError: true,
+		}
+	}
+	vars := map[string]any{
+		"input": input,
+		"steps": stepValues,
+	}
+	args, err := RenderJSONTemplate(s.Args, vars)
+	if err != nil {
+		if s.OnError == "continue" {
+			return fmt.Sprintf("[%s]\nerror: %v", s.ID, err), "error: " + err.Error(), nil
+		}
+		return "", nil, &ToolResult{
+			Name:    qualifiedName,
+			Content: fmt.Sprintf("routine step %s args error: %v", s.ID, err),
+			IsError: true,
+		}
+	}
+	res, err := call(stepCtx, s.Tool, args)
+	if err != nil || res.IsError {
+		msg := res.Content
+		if err != nil {
+			msg = err.Error()
+		}
+		if s.OnError == "continue" {
+			return fmt.Sprintf("[%s]\nerror: %s", s.ID, msg), "error: " + msg, nil
+		}
+		return "", nil, &ToolResult{
+			Name:    qualifiedName,
+			Content: fmt.Sprintf("routine step %s (%s) failed: %s", s.ID, s.Tool, msg),
+			IsError: true,
+		}
+	}
+	return fmt.Sprintf("[%s]\n%s", s.ID, res.Content), parseRoutineStepValue(res.Content), nil
+}
+
+func parseRoutineStepValue(content string) any {
+	// 输出若是合法 JSON，模板可引用 {{steps.tasks.0.id}} 这类嵌套字段。
+	var parsed any
+	trimmed := strings.TrimSpace(content)
+	if (strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[")) && json.Unmarshal([]byte(trimmed), &parsed) == nil {
+		return parsed
+	}
+	return content
 }

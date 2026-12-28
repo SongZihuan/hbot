@@ -8,7 +8,7 @@ import (
 	mcpclient "github.com/SongZihuan/hbot/botcore/internal/mcp"
 )
 
-// Re-exported public types matching botgate's single-root-package convention.
+// 按单根包约定重新导出的公开类型。
 type (
 	EmbeddedMCPServer = core.EmbeddedMCPServer
 	HTTPAuthInjector  = core.HTTPAuthInjector
@@ -40,7 +40,7 @@ const (
 	TriageDrop      = core.TriageDrop
 )
 
-// EndpointConfig describes one external or embedded MCP endpoint.
+// EndpointConfig 描述一个外部或嵌入式 MCP 端点。
 type EndpointConfig struct {
 	ID           string
 	Kind         EndpointKind
@@ -52,7 +52,7 @@ type EndpointConfig struct {
 	Embedded     EmbeddedMCPServer
 }
 
-// LLMConfig configures the built-in LLM communication adapter.
+// LLMConfig 配置内置模型通信适配器。
 type LLMConfig struct {
 	Provider     string
 	Model        string
@@ -63,7 +63,7 @@ type LLMConfig struct {
 	HTTPClient   *http.Client
 }
 
-// Re-export sentinel errors.
+// 重新导出的哨兵错误。
 var (
 	ErrNotFound       = core.ErrNotFound
 	ErrInvalidConfig  = core.ErrInvalidConfig

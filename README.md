@@ -19,7 +19,7 @@ flowchart TB
     subgraph Kernel["botcore（单一主体嵌入式微内核，仅暴露根包）"]
         Core["core（Engine Actor 双循环 / Inbox / Triage / Hooks / Routines）"]
         LLM["llm（OpenAI / Anthropic 兼容）"]
-        Mem["memory（SQLite WAL：timeline / inbox / cursors / hooks / routines）"]
+        State["state（SQLite WAL：timeline / inbox / cursors / hooks / routines）"]
         MCP["mcp（纯双管 MCP：Tools + SEP-3415 Events）"]
     end
 
@@ -59,7 +59,7 @@ flowchart TB
 ```text
 hbot/ (go.work)
 ├── contract/     # 仅依赖 Go 标准库的 SEP-3415 MCP 事件线协议模块
-├── botcore/      # 纯 Go 单一主体微内核库（仅暴露根包，含 core / llm / memory / mcp）
+├── botcore/      # 纯 Go 单一主体微内核库（仅暴露根包，含 core / llm / state / mcp）
 ├── secret/       # 顶层独立加密凭据模块（零仓库内依赖，SQLite WAL 逐条 AAD + X25519 信封 + AuthInjector）
 ├── telegram/     # 顶层平级官方起步模块（标准 MCP + Events，游标用真实 update.ID）
 ├── notes/        # 顶层平级官方起步模块（零仓库内依赖，Markdown 笔记精确读改 + 关键词搜索）

@@ -1,0 +1,192 @@
+package state
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/SongZihuan/hbot/botcore/internal/core"
+	_ "modernc.org/sqlite"
+)
+
+func (s *SQLiteStore) EnqueueInbox(ctx context.Context, ev core.InboxEvent) (int64, bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, false, fmt.Errorf("memory: begin inbox tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	status := ev.Status
+	if status == "" {
+		status = core.InboxUnread
+	}
+	eventTime := ev.Timestamp
+	if eventTime.IsZero() {
+		eventTime = time.Now().UTC()
+	}
+	receivedAt := ev.ReceivedAt
+	if receivedAt.IsZero() {
+		receivedAt = time.Now().UTC()
+	}
+	var rawData string
+	if len(ev.RawData) > 0 {
+		rawData = string(ev.RawData)
+	}
+
+	res, err := tx.ExecContext(ctx,
+		`INSERT OR IGNORE INTO inbox
+		 (endpoint_id, event_id, event_name, cursor, text, raw_data, status, policy, attempts, last_error, event_time, received_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		ev.EndpointID, ev.EventID, ev.EventName, ev.Cursor, ev.Text, rawData,
+		string(status), ev.Policy, ev.Attempts, ev.LastError,
+		eventTime.UTC().Format(time.RFC3339Nano), receivedAt.UTC().Format(time.RFC3339Nano),
+	)
+	if err != nil {
+		return 0, false, fmt.Errorf("memory: insert inbox: %w", err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return 0, false, fmt.Errorf("memory: inbox rows affected: %w", err)
+	}
+
+	if ev.Cursor != "" && ev.EventName != "" {
+		if err := upsertCursorTx(ctx, tx, core.EventCursor{
+			EndpointID: ev.EndpointID,
+			EventName:  ev.EventName,
+			Cursor:     ev.Cursor,
+			UpdatedAt:  receivedAt,
+		}); err != nil {
+			return 0, false, err
+		}
+	}
+
+	if affected == 0 {
+		if err := tx.Commit(); err != nil {
+			return 0, false, fmt.Errorf("memory: commit dedup inbox tx: %w", err)
+		}
+		return 0, false, nil
+	}
+
+	id, err := res.LastInsertId()
+	if err != nil {
+		return 0, false, fmt.Errorf("memory: inbox last insert id: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, false, fmt.Errorf("memory: commit inbox tx: %w", err)
+	}
+	return id, true, nil
+}
+
+func (s *SQLiteStore) ListInbox(ctx context.Context, status core.InboxStatus, limit int) ([]core.InboxEvent, error) {
+	query, args := inboxListQuery(status, limit)
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("memory: list inbox: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []core.InboxEvent
+	for rows.Next() {
+		var ev core.InboxEvent
+		var rawData, statusStr, eventTimeStr, receivedStr string
+		if err := rows.Scan(
+			&ev.ID, &ev.EndpointID, &ev.EventID, &ev.EventName, &ev.Cursor,
+			&ev.Text, &rawData, &statusStr, &ev.Policy, &ev.Attempts,
+			&ev.LastError, &eventTimeStr, &receivedStr,
+		); err != nil {
+			return nil, fmt.Errorf("memory: scan inbox: %w", err)
+		}
+		ev.Status = core.InboxStatus(statusStr)
+		if rawData != "" {
+			ev.RawData = json.RawMessage(rawData)
+		}
+		if t, err := time.Parse(time.RFC3339Nano, eventTimeStr); err == nil {
+			ev.Timestamp = t
+		}
+		if t, err := time.Parse(time.RFC3339Nano, receivedStr); err == nil {
+			ev.ReceivedAt = t
+		}
+		out = append(out, ev)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("memory: iterate inbox: %w", err)
+	}
+	return out, nil
+}
+
+func inboxListQuery(status core.InboxStatus, limit int) (string, []any) {
+	const cols = `SELECT id, endpoint_id, event_id, event_name, cursor, text, raw_data, status, policy, attempts, last_error, event_time, received_at FROM inbox`
+	switch {
+	case status == "" && limit > 0:
+		return cols + ` ORDER BY id ASC LIMIT ?`, []any{limit}
+	case status == "":
+		return cols + ` ORDER BY id ASC`, nil
+	case limit > 0:
+		return cols + ` WHERE status = ? ORDER BY id ASC LIMIT ?`, []any{string(status), limit}
+	default:
+		return cols + ` WHERE status = ? ORDER BY id ASC`, []any{string(status)}
+	}
+}
+
+func (s *SQLiteStore) MarkInboxRead(ctx context.Context, ids []int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("memory: begin mark read tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	for _, id := range ids {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE inbox SET status = ? WHERE id = ?`, string(core.InboxRead), id,
+		); err != nil {
+			return fmt.Errorf("memory: mark inbox read %d: %w", id, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("memory: commit mark read tx: %w", err)
+	}
+	return nil
+}
+
+func (s *SQLiteStore) RecordInboxFailure(ctx context.Context, ids []int64, errMsg string, maxAttempts int) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("memory: begin failure tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	for _, id := range ids {
+		var attempts int
+		err := tx.QueryRowContext(ctx, `SELECT attempts FROM inbox WHERE id = ?`, id).Scan(&attempts)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("memory: read inbox attempts %d: %w", id, err)
+		}
+		attempts++
+		nextStatus := core.InboxUnread
+		if maxAttempts > 0 && attempts >= maxAttempts {
+			nextStatus = core.InboxDead
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE inbox SET attempts = ?, last_error = ?, status = ? WHERE id = ? AND status != ?`,
+			attempts, errMsg, string(nextStatus), id, string(core.InboxRead),
+		); err != nil {
+			return fmt.Errorf("memory: update inbox failure %d: %w", id, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("memory: commit failure tx: %w", err)
+	}
+	return nil
+}

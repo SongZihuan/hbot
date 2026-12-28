@@ -4,7 +4,30 @@ linters:
   enable:
     - depguard
     - forbidigo
+    - revive
+    - funlen
+    - gocognit
+    - nestif
+    - staticcheck
+    - errcheck
+    - govet
+    - unused
   settings:
+    revive:
+      rules:
+        - name: file-length-limit
+          arguments:
+            - max: 400
+              skip-comments: false
+              skip-blank-lines: false
+    funlen:
+      lines: 100
+      statements: 60
+      ignore-comments: true
+    gocognit:
+      min-complexity: 25
+    nestif:
+      min-complexity: 4
     depguard:
       rules:
         # 规则 1：internal/core 禁止反向依赖同级 internal/*
@@ -14,8 +37,8 @@ linters:
           deny:
             - pkg: "github.com/SongZihuan/hbot/botcore/internal/llm"
               desc: "internal/core 必须处于底层，禁止依赖 internal/llm"
-            - pkg: "github.com/SongZihuan/hbot/botcore/internal/memory"
-              desc: "internal/core 必须处于底层，禁止依赖 internal/memory"
+            - pkg: "github.com/SongZihuan/hbot/botcore/internal/state"
+              desc: "internal/core 必须处于底层，禁止依赖 internal/state"
             - pkg: "github.com/SongZihuan/hbot/botcore/internal/mcp"
               desc: "internal/core 必须处于底层，禁止依赖 internal/mcp"
 
@@ -24,7 +47,7 @@ linters:
           files:
             - "**/internal/core/**/*.go"
             - "**/internal/llm/**/*.go"
-            - "**/internal/memory/**/*.go"
+            - "**/internal/state/**/*.go"
           deny:
             - pkg: "github.com/SongZihuan/hbot/contract"
               desc: "仅 internal/mcp（与测试）允许导入 SEP-3415 线协议包 contract"
@@ -75,3 +98,7 @@ linters:
       - path: _test\.go
         linters:
           - forbidigo
+          - revive
+          - funlen
+          - gocognit
+          - nestif

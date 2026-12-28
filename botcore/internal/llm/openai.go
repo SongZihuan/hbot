@@ -3,10 +3,7 @@ package llm
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"net"
-	"net/url"
 	"strings"
 
 	"github.com/SongZihuan/hbot/botcore/internal/core"
@@ -22,9 +19,8 @@ const (
 	WireModeResponses       = "responses"
 )
 
-// OpenAIAdapter wraps github.com/openai/openai-go/v4 as a core.Model.
-// It supports both Chat Completions (default, broadest gateway compatibility)
-// and Responses API via WireMode.
+// OpenAIAdapter 把 github.com/openai/openai-go/v4 封装为 core.Model。
+// 默认走兼容面最广的 Chat Completions，也可通过 WireMode 使用 Responses API。
 type OpenAIAdapter struct {
 	client    openai.Client
 	model     string
@@ -32,7 +28,7 @@ type OpenAIAdapter struct {
 	maxTokens int
 }
 
-// NewOpenAI constructs an OpenAI-compatible model adapter.
+// NewOpenAI 构造 OpenAI 兼容模型适配器。
 func NewOpenAI(cfg Config) (*OpenAIAdapter, error) {
 	if strings.TrimSpace(cfg.Model) == "" {
 		return nil, fmt.Errorf("%w: openai model is required", core.ErrInvalidConfig)
@@ -66,7 +62,7 @@ func NewOpenAI(cfg Config) (*OpenAIAdapter, error) {
 	}, nil
 }
 
-// Generate dispatches to Chat Completions or Responses API based on WireMode.
+// Generate 按 WireMode 分发到 Chat Completions 或 Responses API。
 func (a *OpenAIAdapter) Generate(ctx context.Context, req core.ModelRequest) (*core.ModelResponse, error) {
 	if a.wireMode == WireModeResponses {
 		return a.generateResponses(ctx, req)
@@ -80,36 +76,8 @@ func (a *OpenAIAdapter) generateChatCompletions(ctx context.Context, req core.Mo
 		msgs = append(msgs, openai.SystemMessage(req.System))
 	}
 	for _, m := range req.Messages {
-		switch m.Role {
-		case core.RoleSystem:
-			msgs = append(msgs, openai.SystemMessage(m.Content))
-		case core.RoleUser:
-			msgs = append(msgs, openai.UserMessage(m.Content))
-		case core.RoleAssistant:
-			if len(m.ToolCalls) > 0 {
-				var aMsg openai.ChatCompletionAssistantMessageParam
-				if m.Content != "" {
-					aMsg.Content.OfString = param.NewOpt(m.Content)
-				}
-				for _, tc := range m.ToolCalls {
-					aMsg.ToolCalls = append(aMsg.ToolCalls, openai.ChatCompletionMessageToolCallUnionParam{
-						OfFunction: &openai.ChatCompletionMessageFunctionToolCallParam{
-							ID: tc.ID,
-							Function: openai.ChatCompletionMessageFunctionToolCallFunctionParam{
-								Name:      tc.Name,
-								Arguments: rawJSONString(tc.Arguments),
-							},
-						},
-					})
-				}
-				msgs = append(msgs, openai.ChatCompletionMessageParamUnion{OfAssistant: &aMsg})
-			} else {
-				msgs = append(msgs, openai.AssistantMessage(m.Content))
-			}
-		case core.RoleTool:
-			if m.ToolResult != nil {
-				msgs = append(msgs, openai.ToolMessage(m.ToolResult.Content, m.ToolResult.ToolCallID))
-			}
+		if converted, ok := chatCompletionMessage(m); ok {
+			msgs = append(msgs, converted)
 		}
 	}
 
@@ -148,48 +116,73 @@ func (a *OpenAIAdapter) generateChatCompletions(ctx context.Context, req core.Mo
 		StopReason: core.StopReasonEndTurn,
 	}
 	if len(resp.Choices) > 0 {
-		ch := resp.Choices[0]
-		out.Content = ch.Message.Content
-		for _, tc := range ch.Message.ToolCalls {
-			fn := tc.Function
-			out.ToolCalls = append(out.ToolCalls, core.ToolCall{
-				ID:        tc.ID,
-				Name:      fn.Name,
-				Arguments: normalizeJSONRaw(fn.Arguments),
-			})
-		}
-		switch ch.FinishReason {
-		case "tool_calls":
-			out.StopReason = core.StopReasonToolUse
-		case "length":
-			out.StopReason = core.StopReasonMaxTokens
-		}
+		applyChatChoice(out, resp.Choices[0])
 	}
 	return out, nil
+}
+
+func chatCompletionMessage(m core.Message) (openai.ChatCompletionMessageParamUnion, bool) {
+	switch m.Role {
+	case core.RoleSystem:
+		return openai.SystemMessage(m.Content), true
+	case core.RoleUser:
+		return openai.UserMessage(m.Content), true
+	case core.RoleAssistant:
+		return chatAssistantMessage(m), true
+	case core.RoleTool:
+		if m.ToolResult == nil {
+			return openai.ChatCompletionMessageParamUnion{}, false
+		}
+		return openai.ToolMessage(m.ToolResult.Content, m.ToolResult.ToolCallID), true
+	default:
+		return openai.ChatCompletionMessageParamUnion{}, false
+	}
+}
+
+func chatAssistantMessage(m core.Message) openai.ChatCompletionMessageParamUnion {
+	if len(m.ToolCalls) == 0 {
+		return openai.AssistantMessage(m.Content)
+	}
+	var aMsg openai.ChatCompletionAssistantMessageParam
+	if m.Content != "" {
+		aMsg.Content.OfString = param.NewOpt(m.Content)
+	}
+	for _, tc := range m.ToolCalls {
+		aMsg.ToolCalls = append(aMsg.ToolCalls, openai.ChatCompletionMessageToolCallUnionParam{
+			OfFunction: &openai.ChatCompletionMessageFunctionToolCallParam{
+				ID: tc.ID,
+				Function: openai.ChatCompletionMessageFunctionToolCallFunctionParam{
+					Name:      tc.Name,
+					Arguments: rawJSONString(tc.Arguments),
+				},
+			},
+		})
+	}
+	return openai.ChatCompletionMessageParamUnion{OfAssistant: &aMsg}
+}
+
+func applyChatChoice(out *core.ModelResponse, ch openai.ChatCompletionChoice) {
+	out.Content = ch.Message.Content
+	for _, tc := range ch.Message.ToolCalls {
+		fn := tc.Function
+		out.ToolCalls = append(out.ToolCalls, core.ToolCall{
+			ID:        tc.ID,
+			Name:      fn.Name,
+			Arguments: normalizeJSONRaw(fn.Arguments),
+		})
+	}
+	switch ch.FinishReason {
+	case "tool_calls":
+		out.StopReason = core.StopReasonToolUse
+	case "length":
+		out.StopReason = core.StopReasonMaxTokens
+	}
 }
 
 func (a *OpenAIAdapter) generateResponses(ctx context.Context, req core.ModelRequest) (*core.ModelResponse, error) {
 	items := make(responses.ResponseInputParam, 0, len(req.Messages))
 	for _, m := range req.Messages {
-		switch m.Role {
-		case core.RoleUser:
-			items = append(items, responses.ResponseInputItemParamOfMessage(m.Content, responses.EasyInputMessageRoleUser))
-		case core.RoleAssistant:
-			if m.Content != "" {
-				items = append(items, responses.ResponseInputItemParamOfMessage(m.Content, responses.EasyInputMessageRoleAssistant))
-			}
-			for _, tc := range m.ToolCalls {
-				items = append(items, responses.ResponseInputItemParamOfFunctionCall(rawJSONString(tc.Arguments), tc.ID, tc.Name))
-			}
-		case core.RoleTool:
-			if m.ToolResult != nil {
-				item := responses.ResponseInputItemParamOfFunctionCallOutput(m.ToolResult.Content)
-				if item.OfFunctionCallOutput != nil {
-					item.OfFunctionCallOutput.CallID = param.NewOpt(m.ToolResult.ToolCallID)
-				}
-				items = append(items, item)
-			}
-		}
+		items = append(items, responsesInputItems(m)...)
 	}
 
 	params := responses.ResponseNewParams{
@@ -228,124 +221,71 @@ func (a *OpenAIAdapter) generateResponses(ctx context.Context, req core.ModelReq
 		},
 		StopReason: core.StopReasonEndTurn,
 	}
-	for _, item := range resp.Output {
-		if item.Type == "function_call" {
-			args := item.Arguments.OfString
-			if args == "" && item.Arguments.OfResponseToolSearchCallArguments != nil {
-				if raw, err := json.Marshal(item.Arguments.OfResponseToolSearchCallArguments); err == nil {
-					args = string(raw)
-				}
-			}
-			out.ToolCalls = append(out.ToolCalls, core.ToolCall{
-				ID:        item.CallID,
-				Name:      item.Name,
-				Arguments: normalizeJSONRaw(args),
-			})
-		}
-	}
+	out.ToolCalls = responsesToolCalls(resp.Output)
 	if len(out.ToolCalls) > 0 {
 		out.StopReason = core.StopReasonToolUse
 	}
 	return out, nil
 }
 
-func formatOpenAIError(op string, err error) error {
-	var apiErr *openai.Error
-	if errors.As(err, &apiErr) {
-		detail := strings.TrimSpace(apiErr.RawJSON())
-		if detail == "" {
-			detail = strings.TrimSpace(apiErr.Message)
+func responsesInputItems(m core.Message) []responses.ResponseInputItemUnionParam {
+	switch m.Role {
+	case core.RoleUser:
+		return []responses.ResponseInputItemUnionParam{
+			responses.ResponseInputItemParamOfMessage(m.Content, responses.EasyInputMessageRoleUser),
 		}
-		if detail == "" {
-			detail = strings.TrimSpace(string(apiErr.DumpResponse(true)))
-		}
-		if len(detail) > 1024 {
-			detail = detail[:1024] + "..."
-		}
-		if detail != "" {
-			return fmt.Errorf("%s: %w (body=%s)", op, err, detail)
-		}
+	case core.RoleAssistant:
+		return responsesAssistantItems(m)
+	case core.RoleTool:
+		return responsesToolResultItems(m)
+	default:
+		return nil
 	}
-	return fmt.Errorf("%s: %w", op, err)
 }
 
-func decodeSchemaMap(raw json.RawMessage) map[string]any {
-	if len(raw) == 0 {
-		return map[string]any{"type": "object", "properties": map[string]any{}}
+func responsesAssistantItems(m core.Message) []responses.ResponseInputItemUnionParam {
+	var items []responses.ResponseInputItemUnionParam
+	if m.Content != "" {
+		items = append(items, responses.ResponseInputItemParamOfMessage(m.Content, responses.EasyInputMessageRoleAssistant))
 	}
-	var m map[string]any
-	if err := json.Unmarshal(raw, &m); err != nil || m == nil {
-		return map[string]any{"type": "object", "properties": map[string]any{}}
+	for _, tc := range m.ToolCalls {
+		items = append(items, responses.ResponseInputItemParamOfFunctionCall(rawJSONString(tc.Arguments), tc.ID, tc.Name))
 	}
-	return sanitizeSchema(m)
+	return items
 }
 
-// sanitizeSchema normalizes JSON Schema 2020-12 output (e.g. from google/jsonschema-go)
-// into strict OpenAI / OpenAI-compatible function-calling schemas.
-func sanitizeSchema(m map[string]any) map[string]any {
-	if m == nil {
-		return map[string]any{"type": "object", "properties": map[string]any{}}
+func responsesToolResultItems(m core.Message) []responses.ResponseInputItemUnionParam {
+	if m.ToolResult == nil {
+		return nil
 	}
-	delete(m, "$schema")
-	delete(m, "additionalProperties")
+	item := responses.ResponseInputItemParamOfFunctionCallOutput(m.ToolResult.Content)
+	if item.OfFunctionCallOutput != nil {
+		item.OfFunctionCallOutput.CallID = param.NewOpt(m.ToolResult.ToolCallID)
+	}
+	return []responses.ResponseInputItemUnionParam{item}
+}
 
-	if rawType, ok := m["type"].([]any); ok {
-		chosen := ""
-		for _, elem := range rawType {
-			if s, ok := elem.(string); ok && s != "null" && s != "" {
-				chosen = s
-				break
-			}
+func responsesToolCalls(output []responses.ResponseOutputItemUnion) []core.ToolCall {
+	var calls []core.ToolCall
+	for _, item := range output {
+		if item.Type != "function_call" {
+			continue
 		}
-		if chosen == "" {
-			chosen = "string"
+		calls = append(calls, core.ToolCall{
+			ID:        item.CallID,
+			Name:      item.Name,
+			Arguments: normalizeJSONRaw(responsesCallArgs(item)),
+		})
+	}
+	return calls
+}
+
+func responsesCallArgs(item responses.ResponseOutputItemUnion) string {
+	args := item.Arguments.OfString
+	if args == "" && item.Arguments.OfResponseToolSearchCallArguments != nil {
+		if raw, err := json.Marshal(item.Arguments.OfResponseToolSearchCallArguments); err == nil {
+			return string(raw)
 		}
-		m["type"] = chosen
 	}
-
-	if props, ok := m["properties"].(map[string]any); ok {
-		for k, v := range props {
-			if pm, ok := v.(map[string]any); ok {
-				props[k] = sanitizeSchema(pm)
-			}
-		}
-		m["properties"] = props
-	} else if t, _ := m["type"].(string); t == "object" {
-		m["properties"] = map[string]any{}
-	}
-
-	if items, ok := m["items"].(map[string]any); ok {
-		m["items"] = sanitizeSchema(items)
-	}
-	return m
-}
-
-func rawJSONString(raw json.RawMessage) string {
-	if len(raw) == 0 {
-		return "{}"
-	}
-	return string(raw)
-}
-
-func normalizeJSONRaw(s string) json.RawMessage {
-	trimmed := strings.TrimSpace(s)
-	if trimmed == "" {
-		return json.RawMessage(`{}`)
-	}
-	return json.RawMessage(trimmed)
-}
-
-func isLoopbackHTTP(rawURL string) bool {
-	u, err := url.Parse(rawURL)
-	if err != nil || !strings.EqualFold(u.Scheme, "http") {
-		return false
-	}
-	host := u.Hostname()
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
-		return true
-	}
-	return false
+	return args
 }
