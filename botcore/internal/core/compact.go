@@ -71,59 +71,17 @@ func (e *Engine) maybeCompactTimeline(ctx context.Context, prevSum *TimelineSumm
 }
 
 func (e *Engine) appendTimeline(ctx context.Context, msg Message) (int64, error) {
-	if e.state != nil {
-		return e.state.AppendTimeline(ctx, msg)
-	}
-	e.mu.Lock()
-	e.memNextID++
-	msg.ID = e.memNextID
-	e.memTimeline = append(e.memTimeline, msg)
-	e.mu.Unlock()
-	return msg.ID, nil
+	return e.state.AppendTimeline(ctx, msg)
 }
 
 func (e *Engine) listActiveTimeline(ctx context.Context, limit int) ([]Message, error) {
-	if e.state != nil {
-		return e.state.ListActiveTimeline(ctx, limit)
-	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	msgs := e.memTimeline
-	if limit > 0 && len(msgs) > limit {
-		msgs = msgs[len(msgs)-limit:]
-	}
-	out := make([]Message, len(msgs))
-	copy(out, msgs)
-	return out, nil
+	return e.state.ListActiveTimeline(ctx, limit)
 }
 
 func (e *Engine) compactTimeline(ctx context.Context, upToID int64, sum TimelineSummary) error {
-	if e.state != nil {
-		return e.state.CompactTimeline(ctx, upToID, sum)
-	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	kept := make([]Message, 0, len(e.memTimeline))
-	for _, m := range e.memTimeline {
-		if m.ID > upToID {
-			kept = append(kept, m)
-		}
-	}
-	e.memTimeline = kept
-	copySum := sum
-	e.memSummary = &copySum
-	return nil
+	return e.state.CompactTimeline(ctx, upToID, sum)
 }
 
 func (e *Engine) loadSummary(ctx context.Context) (*TimelineSummary, error) {
-	if e.state != nil {
-		return e.state.LoadSummary(ctx)
-	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.memSummary == nil {
-		return nil, nil
-	}
-	copySum := *e.memSummary
-	return &copySum, nil
+	return e.state.LoadSummary(ctx)
 }

@@ -28,6 +28,7 @@ type EngineConfig struct {
 }
 
 // EngineDeps 汇总注入 Engine 的被驱动端口与配置。
+// State 为必填端口，其余端口可按运行模式省略。
 type EngineDeps struct {
 	Config EngineConfig
 	Model  Model
@@ -60,17 +61,14 @@ type Engine struct {
 	queuedMidTurn   []InboxEvent
 	passiveUnread   int
 	passiveSince    time.Time
-
-	// StateStore 为空时的内存回退存储（单测 / 无状态模式）。
-	memNextID   int64
-	memInbox    []InboxEvent
-	memSeen     map[string]bool
-	memTimeline []Message
-	memSummary  *TimelineSummary
 }
 
 // NewEngine 根据注入端口构造单一主体核心引擎。
+// StateStore 为必填端口；传入 nil 会立即 panic。
 func NewEngine(deps EngineDeps) *Engine {
+	if deps.State == nil {
+		panic("core: StateStore is required")
+	}
 	cfg := deps.Config
 	if cfg.MaxSteps <= 0 {
 		cfg.MaxSteps = 32
@@ -120,7 +118,6 @@ func NewEngine(deps EngineDeps) *Engine {
 		routines: NewRoutineExecutor(deps.State),
 		logger:   logger,
 		wakeCh:   make(chan struct{}, 1),
-		memSeen:  make(map[string]bool),
 	}
 	if err := e.hooks.Seed(context.Background(), cfg.DefaultHooks); err != nil {
 		logger.Warn("core: seed default hooks failed", "err", err)
@@ -230,7 +227,7 @@ func stopTimer(timer *time.Timer) {
 	}
 }
 
-// ListHooks 返回持久化或内存中的生命周期 Hook。
+// ListHooks 返回持久化的生命周期 Hook。
 func (e *Engine) ListHooks(ctx context.Context, slot HookSlot) ([]HookSpec, error) {
 	return e.hooks.List(ctx, slot)
 }

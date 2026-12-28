@@ -29,7 +29,7 @@ func (e *Engine) IngestEvent(ctx context.Context, ev IncomingEvent) error {
 	}
 
 	if action == TriageDrop {
-		if e.state != nil && ev.Cursor != "" && ev.EventName != "" {
+		if ev.Cursor != "" && ev.EventName != "" {
 			_ = e.state.SaveEventCursor(ctx, EventCursor{
 				EndpointID: ev.EndpointID,
 				EventName:  ev.EventName,
@@ -224,86 +224,18 @@ func (e *Engine) drainWakeBatch(ctx context.Context, includePassiveOnly bool) ([
 	return unread, nil
 }
 
-// --- 同时支持 StateStore 与内存回退的存储辅助函数 ---
-
 func (e *Engine) enqueueInbox(ctx context.Context, ev InboxEvent) (int64, bool, error) {
-	if e.state != nil {
-		return e.state.EnqueueInbox(ctx, ev)
-	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if ev.EventID != "" {
-		key := ev.EndpointID + "\x00" + ev.EventID
-		if e.memSeen[key] {
-			return 0, false, nil
-		}
-		e.memSeen[key] = true
-	}
-	e.memNextID++
-	ev.ID = e.memNextID
-	ev.Status = InboxUnread
-	e.memInbox = append(e.memInbox, ev)
-	return ev.ID, true, nil
+	return e.state.EnqueueInbox(ctx, ev)
 }
 
 func (e *Engine) listInbox(ctx context.Context, status InboxStatus, limit int) ([]InboxEvent, error) {
-	if e.state != nil {
-		return e.state.ListInbox(ctx, status, limit)
-	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	var out []InboxEvent
-	for _, ev := range e.memInbox {
-		if status == "" || ev.Status == status {
-			out = append(out, ev)
-			if limit > 0 && len(out) >= limit {
-				break
-			}
-		}
-	}
-	return out, nil
+	return e.state.ListInbox(ctx, status, limit)
 }
 
 func (e *Engine) markInboxRead(ctx context.Context, ids []int64) error {
-	if e.state != nil {
-		return e.state.MarkInboxRead(ctx, ids)
-	}
-	set := make(map[int64]struct{}, len(ids))
-	for _, id := range ids {
-		set[id] = struct{}{}
-	}
-	e.mu.Lock()
-	for i := range e.memInbox {
-		if _, ok := set[e.memInbox[i].ID]; ok {
-			e.memInbox[i].Status = InboxRead
-		}
-	}
-	e.mu.Unlock()
-	return nil
+	return e.state.MarkInboxRead(ctx, ids)
 }
 
 func (e *Engine) recordInboxFailure(ctx context.Context, ids []int64, errMsg string, maxAttempts int) error {
-	if e.state != nil {
-		return e.state.RecordInboxFailure(ctx, ids, errMsg, maxAttempts)
-	}
-	set := make(map[int64]struct{}, len(ids))
-	for _, id := range ids {
-		set[id] = struct{}{}
-	}
-	e.mu.Lock()
-	for i := range e.memInbox {
-		if _, ok := set[e.memInbox[i].ID]; !ok {
-			continue
-		}
-		if e.memInbox[i].Status == InboxRead {
-			continue
-		}
-		e.memInbox[i].Attempts++
-		e.memInbox[i].LastError = errMsg
-		if maxAttempts > 0 && e.memInbox[i].Attempts >= maxAttempts {
-			e.memInbox[i].Status = InboxDead
-		}
-	}
-	e.mu.Unlock()
-	return nil
+	return e.state.RecordInboxFailure(ctx, ids, errMsg, maxAttempts)
 }
