@@ -7,15 +7,16 @@ import (
 	"sync"
 )
 
-// CapabilityRegistry 维护限定工具名（"<endpointID>__<toolName>"）
-// 到端点绑定的线程安全映射。
+// CapabilityRegistry 维护限定工具名到端点绑定的线程安全映射。
+//
+// 限定名格式为 "<endpointID>__<toolName>"，由 [QualifyToolName] 生成。
 type CapabilityRegistry struct {
 	mu       sync.RWMutex
 	byName   map[string]ToolBinding
 	byServer map[string][]string
 }
 
-// NewCapabilityRegistry 创建空的 CapabilityRegistry。
+// NewCapabilityRegistry 创建空的 [CapabilityRegistry]。
 func NewCapabilityRegistry() *CapabilityRegistry {
 	return &CapabilityRegistry{
 		byName:   make(map[string]ToolBinding),

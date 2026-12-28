@@ -12,8 +12,9 @@ import (
 // placeholderRe 匹配 {{path}} 模板占位符。
 var placeholderRe = regexp.MustCompile(`\{\{\s*([a-zA-Z0-9_.\-]+)\s*\}\}`)
 
-// RenderJSONTemplate 遍历 JSON 模板，把 {{path}} 占位符安全替换为 JSON 编码值，
-// 避免任意字符破坏 JSON。
+// RenderJSONTemplate 遍历 JSON 模板，把 {{path}} 占位符安全替换为 JSON 编码值。
+//
+// 这样可避免任意字符破坏 JSON。空模板或 null 会回退为 {}。
 func RenderJSONTemplate(raw json.RawMessage, vars map[string]any) (json.RawMessage, error) {
 	trimmed := strings.TrimSpace(string(raw))
 	if trimmed == "" || trimmed == "null" {

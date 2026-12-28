@@ -142,7 +142,11 @@ func (s *SQLiteStore) CompactTimeline(ctx context.Context, upToID int64, summary
 	return nil
 }
 
-// LoadSummary 读取滚动摘要；尚无摘要时返回 nil。
+// LoadSummary 读取滚动摘要。
+//
+// 返回值：
+//   - 已有摘要：返回摘要对象。
+//   - 尚无摘要：返回 nil, nil。
 func (s *SQLiteStore) LoadSummary(ctx context.Context) (*core.TimelineSummary, error) {
 	var sum core.TimelineSummary
 	var updatedStr string

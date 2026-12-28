@@ -15,7 +15,7 @@ type Budget struct {
 	Timeout   time.Duration
 }
 
-// BudgetTracker 跟踪单次唤醒周期相对 Budget 的消耗。
+// BudgetTracker 跟踪单次唤醒周期相对 [Budget] 的消耗。
 type BudgetTracker struct {
 	budget Budget
 	steps  int
@@ -32,6 +32,8 @@ func NewBudgetTracker(b Budget) *BudgetTracker {
 }
 
 // CheckStep 增加步数并检查预算上限。
+//
+// 超时、步数超限或 ctx 取消时返回错误，调用方应结束本轮唤醒。
 func (t *BudgetTracker) CheckStep(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err

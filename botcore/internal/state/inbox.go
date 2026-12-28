@@ -13,6 +13,10 @@ import (
 )
 
 // EnqueueInbox 原子写入 Inbox；重复 event_id 会被忽略，但仍推进 cursor。
+//
+// 返回值：
+//   - 第二个返回值 == true：这是新事件。
+//   - 第二个返回值 == false：重复 event_id 被忽略。
 func (s *SQLiteStore) EnqueueInbox(ctx context.Context, ev core.InboxEvent) (int64, bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {

@@ -8,7 +8,10 @@ import (
 )
 
 // generate 调用模型，并在 interrupt 到达时取消本步生成。
-// interrupted 为 true 表示本步因紧急事件被取消，调用方应继续循环而不是当作模型失败。
+//
+// 返回值：
+//   - interrupted == true：本步因紧急事件被取消，调用方应继续循环而不是当作模型失败。
+//   - interrupted == false：本步正常结束或按普通错误返回。
 func (s *wakeSession) generate() (resp *ModelResponse, interrupted bool, err error) {
 	tools := s.e.listAllTools(s.turnCtx)
 
@@ -139,7 +142,10 @@ const (
 )
 
 // runOneTool 执行单个工具，并在 interrupt 时跳过或宽限取消。
-// next 为 toolSkipRemaining 时，本步剩余工具都应跳过。
+//
+// 返回值：
+//   - next == [toolSkipRemaining]：本步剩余工具都应跳过。
+//   - next == [toolContinue]：后续工具仍可正常执行。
 func (s *wakeSession) runOneTool(tc ToolCall, state toolInterruptState) (result ToolResult, next toolInterruptState) {
 	tr := ToolResult{
 		ToolCallID: tc.ID,

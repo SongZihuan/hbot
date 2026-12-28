@@ -51,8 +51,9 @@ func decodeSchemaMap(raw json.RawMessage) map[string]any {
 	return sanitizeSchema(m)
 }
 
-// sanitizeSchema 把 JSON Schema 2020-12 输出（例如 google/jsonschema-go）
-// 规范化为严格的 OpenAI / OpenAI 兼容函数调用 Schema。
+// sanitizeSchema 把 JSON Schema 2020-12 输出规范化为严格的 OpenAI 兼容函数调用 Schema。
+//
+// 例如 google/jsonschema-go 生成的 Schema 会去掉 $schema 等网关不接受的字段。
 func sanitizeSchema(m map[string]any) map[string]any {
 	if m == nil {
 		return map[string]any{"type": "object", "properties": map[string]any{}}

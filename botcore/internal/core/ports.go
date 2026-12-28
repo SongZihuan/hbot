@@ -9,20 +9,22 @@ import (
 	"strings"
 )
 
-// EmbeddedMCPServer 是可选进程内模块（如 telegram/、notes/、workboard/、clock/）
-// 的消费端接口，这些模块通过双向字节流（如 net.Pipe）暴露标准 MCP Server。
+// EmbeddedMCPServer 是可选进程内模块（如 telegram/、notes/、workboard/、clock/）的消费端接口。
+//
+// 这些模块通过双向字节流（如 net.Pipe）暴露标准 MCP Server。
 type EmbeddedMCPServer interface {
 	Name() string
 	ServeStream(ctx context.Context, rw io.ReadWriteCloser) error
 }
 
-// HTTPAuthInjector 是消费端接口，用于包装 http.RoundTripper，
-// 使宿主凭据只在传输边界注入，不会进入推理上下文。
+// HTTPAuthInjector 是消费端接口，用于包装 http.RoundTripper。
+//
+// 宿主凭据只在传输边界注入，不会进入推理上下文。
 type HTTPAuthInjector interface {
 	RoundTripper(base http.RoundTripper) http.RoundTripper
 }
 
-// MCPHub 定义 core.Engine 消费的能力与事件端口。
+// MCPHub 定义 [Engine] 消费的能力与事件端口。
 type MCPHub interface {
 	Start(ctx context.Context) error
 	ListTools() []ToolSpec
@@ -48,13 +50,14 @@ func (DefaultTriage) Triage(_ context.Context, in TriageInput) (TriageAction, er
 }
 
 // ModelTriage 用快速轻量模型分类入站事件。
-// 出错或响应非法时安全回退到 DefaultTriage。
+//
+// 出错或响应非法时安全回退到 [DefaultTriage]。
 type ModelTriage struct {
 	model    Model
 	fallback DefaultTriage
 }
 
-// NewModelTriage 构造基于模型的 EventTriage 分类器。
+// NewModelTriage 构造基于模型的 [EventTriage] 分类器。
 func NewModelTriage(m Model) *ModelTriage {
 	return &ModelTriage{model: m}
 }

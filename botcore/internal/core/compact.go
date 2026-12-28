@@ -12,7 +12,10 @@ Preserve all unresolved task references, IDs (chat_id, run_id, task_id, event_id
 Respond concisely with plain text only.`
 
 // maybeCompactTimeline 在休眠获批后按阈值压缩较早时间线，失败只记日志不阻断休眠。
-// prevSum 是压缩前已有的滚动摘要；steps 是本轮唤醒周期实际执行的推理步数。
+//
+// 参数：
+//   - prevSum：压缩前已有的滚动摘要；没有摘要时为 nil。
+//   - steps：本轮唤醒周期实际执行的推理步数。
 func (e *Engine) maybeCompactTimeline(ctx context.Context, prevSum *TimelineSummary, steps int) {
 	if e.cfg.CompactThreshold <= 0 {
 		return
@@ -88,7 +91,11 @@ func (e *Engine) compactTimeline(ctx context.Context, upToID int64, sum Timeline
 	return e.state.CompactTimeline(ctx, upToID, sum)
 }
 
-// loadSummary 读取滚动摘要；没有摘要时返回 nil，而不是空对象。
+// loadSummary 读取滚动摘要。
+//
+// 返回值：
+//   - 已有摘要：返回摘要对象。
+//   - 尚无摘要：返回 nil，而不是空对象。
 func (e *Engine) loadSummary(ctx context.Context) (*TimelineSummary, error) {
 	return e.state.LoadSummary(ctx)
 }

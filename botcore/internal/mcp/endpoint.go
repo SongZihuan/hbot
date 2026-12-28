@@ -97,7 +97,9 @@ func (h *Hub) connectEndpoint(ctx context.Context, cfg EndpointConfig) error {
 	return nil
 }
 
-// buildTransport 按端点类型构造 embedded、stdio 或 HTTP 传输。
+// buildTransport 按 [EndpointConfig.Kind] 构造 embedded、stdio 或 HTTP 传输。
+//
+// HTTP 端点若配置了 AuthInjector，会在 RoundTripper 边界注入凭据。
 func (h *Hub) buildTransport(ctx context.Context, cfg EndpointConfig) (mcp.Transport, error) {
 	switch cfg.Kind {
 	case EndpointEmbedded:
@@ -151,6 +153,8 @@ func cloneHTTPClient(src *http.Client) *http.Client {
 }
 
 // watchEvents 探测 SEP-3415 能力，并为支持 poll 的事件启动轮询。
+//
+// 端点不支持 events/list 时降级跳过，不影响工具调用。
 func (h *Hub) watchEvents(ctx context.Context, endpointID string, cs *mcp.ClientSession) {
 	listRes, err := CallEventsList(ctx, cs, contract.EventListParams{})
 	if err != nil {
@@ -176,7 +180,11 @@ func (h *Hub) watchEvents(ctx context.Context, endpointID string, cs *mcp.Client
 	}
 }
 
-// supportsPoll 判断事件定义是否支持 poll 投递；未声明模式时默认支持。
+// supportsPoll 判断事件定义是否支持 poll 投递。
+//
+// 返回值：
+//   - true：声明了 poll，或未声明任何投递模式。
+//   - false：声明了投递模式但不包含 poll。
 func supportsPoll(modes []contract.EventDeliveryMode) bool {
 	if len(modes) == 0 {
 		return true
@@ -243,7 +251,10 @@ type pollConsumeInput struct {
 }
 
 // consumePollResult 把一轮 poll 结果写入事件通道并推进本地 cursor。
-// 返回下一轮 poll 应使用的 cursor；优先采用 Result.NextCursor，否则沿用事件信封中的最新 cursor。
+//
+// 返回值：
+//   - 优先采用 [pollConsumeInput.Result] 的 NextCursor。
+//   - 否则沿用事件信封中的最新 cursor。
 func (h *Hub) consumePollResult(ctx context.Context, in pollConsumeInput) (nextCursor string) {
 	cursor := in.Cursor
 	for _, env := range in.Result.Events {
@@ -261,7 +272,11 @@ func (h *Hub) consumePollResult(ctx context.Context, in pollConsumeInput) (nextC
 	return cursor
 }
 
-// sleepCtx 等待一段时间，若 ctx 取消则返回 false。
+// sleepCtx 等待一段时间。
+//
+// 返回值：
+//   - true：等待结束，可以继续轮询。
+//   - false：ctx 已取消。
 func sleepCtx(ctx context.Context, d time.Duration) bool {
 	timer := time.NewTimer(d)
 	defer timer.Stop()

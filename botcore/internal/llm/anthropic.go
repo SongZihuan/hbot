@@ -14,7 +14,7 @@ import (
 // defaultAnthropicMaxTokens 是 Anthropic 未配置 MaxTokens 时的默认上限。
 const defaultAnthropicMaxTokens = 4096
 
-// AnthropicAdapter 把 github.com/anthropics/anthropic-sdk-go/v2 封装为 core.Model。
+// AnthropicAdapter 把 github.com/anthropics/anthropic-sdk-go/v2 封装为 [core.Model]。
 type AnthropicAdapter struct {
 	client    anthropic.Client
 	model     string
@@ -22,6 +22,8 @@ type AnthropicAdapter struct {
 }
 
 // NewAnthropic 构造原生 Anthropic Messages API 适配器。
+//
+// Model 必填；MaxTokens <=0 时使用 [defaultAnthropicMaxTokens]。
 func NewAnthropic(cfg Config) (*AnthropicAdapter, error) {
 	if strings.TrimSpace(cfg.Model) == "" {
 		return nil, fmt.Errorf("%w: anthropic model is required", core.ErrInvalidConfig)

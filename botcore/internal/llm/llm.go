@@ -26,7 +26,9 @@ type Config struct {
 	HTTPClient *http.Client
 }
 
-// NewModel 按提供方创建对应的 core.Model 实现。
+// NewModel 按 [Config.Provider] 创建对应的 [core.Model] 实现。
+//
+// 支持 openai 与 anthropic；其他提供方返回 [core.ErrUnsupported]。
 func NewModel(cfg Config) (core.Model, error) {
 	switch strings.ToLower(strings.TrimSpace(cfg.Provider)) {
 	case "openai":

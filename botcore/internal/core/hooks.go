@@ -21,13 +21,16 @@ const (
 type ToolCaller func(ctx context.Context, qualifiedName string, args []byte) (ToolResult, error)
 
 // HookRunner 保存并执行挂在 before_system、before_wake、before_sleep 上的生命周期 Hook。
-// StateStore 为必填端口。
+//
+// [StateStore] 为必填端口。
 type HookRunner struct {
 	state  StateStore
 	logger *slog.Logger
 }
 
-// NewHookRunner 构造 HookRunner。store 为必填；传入 nil 会立即 panic。
+// NewHookRunner 构造 [HookRunner]。
+//
+// store 为必填；传入 nil 会立即 panic。logger 为空时使用 slog.Default。
 func NewHookRunner(store StateStore, logger *slog.Logger) *HookRunner {
 	if store == nil {
 		panic("core: StateStore is required")
@@ -117,7 +120,12 @@ type hookRunResult struct {
 }
 
 // RunSlot 执行挂在 in.Slot 上的全部 Hook，并返回受 in.MaxTotalBytes 限制的合并输出。
-// 错误与超时不会中止唤醒，也不会误驳回休眠。空字符串表示该槽位没有可注入文本。
+//
+// 错误与超时不会中止唤醒，也不会误驳回休眠。
+//
+// 返回值：
+//   - 非空字符串：该槽位可注入本轮上下文的合并文本。
+//   - 空字符串：没有可注入文本，或列表/调用失败。
 func (r *HookRunner) RunSlot(ctx context.Context, in hookSlotInput) string {
 	hooks, err := r.List(ctx, in.Slot)
 	if err != nil {

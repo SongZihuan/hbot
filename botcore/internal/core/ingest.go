@@ -5,8 +5,15 @@ import (
 	"time"
 )
 
-// IngestEvent 对 ev 做分流并持久化写入 Inbox（同时原子推进 cursor）。
-// 可与 Run 或 HandleEvent 并发调用。
+// IngestEvent 对 ev 做分流并持久化写入 Inbox，同时原子推进 cursor。
+//
+// 可与 [Engine.Run] 或 [Engine.HandleEvent] 并发调用。
+// 分流结果决定后续调度：
+//   - [TriageDrop]：丢弃事件，但仍推进上游 cursor。
+//   - [TriageInterrupt]：忙碌时打断当前步骤，并唤醒主循环。
+//   - [TriageInject]：忙碌时折叠进当前轮次。
+//   - [TriagePassive]：先积压，达到 [EngineConfig.PassiveMaxBatch] 再唤醒。
+//   - 其他：按下一轮唤醒处理。
 func (e *Engine) IngestEvent(ctx context.Context, ev IncomingEvent) error {
 	e.mu.Lock()
 	busy := e.busy
@@ -101,6 +108,8 @@ func (e *Engine) IngestEvent(ctx context.Context, ev IncomingEvent) error {
 }
 
 // HandleEvent 写入 ev；若为新事件则执行一次同步唤醒周期。
+//
+// 重复 event_id 会被忽略，不会再次唤醒。
 func (e *Engine) HandleEvent(ctx context.Context, ev IncomingEvent) error {
 	ts := ev.Timestamp
 	if ts.IsZero() {
@@ -189,8 +198,11 @@ func (e *Engine) peekMidTurnEvents() []InboxEvent {
 	return e.queuedMidTurn
 }
 
-// drainWakeBatch 按 mode 决定是否取出未读批次。
-// 返回空切片表示当前没有可立即处理的批次：要么 Inbox 为空，要么纯被动事件尚未达到唤醒条件。
+// drainWakeBatch 按 [wakeMode] 决定是否取出未读批次。
+//
+// 返回值：
+//   - 非空切片：本轮应消费的未读事件。
+//   - 空切片：Inbox 为空，或纯被动事件尚未达到唤醒条件。
 func (e *Engine) drainWakeBatch(ctx context.Context, mode wakeMode) ([]InboxEvent, error) {
 	unread, err := e.listInbox(ctx, InboxUnread, 50)
 	if err != nil {
@@ -232,8 +244,12 @@ func (e *Engine) drainWakeBatch(ctx context.Context, mode wakeMode) ([]InboxEven
 	return unread, nil
 }
 
-// enqueueInbox 把事件写入 StateStore。
-// id 是落盘后的 Inbox 主键；inserted 为 true 表示这是新事件，为 false 表示重复 event_id 被忽略。
+// enqueueInbox 把事件写入 [StateStore]。
+//
+// 返回值：
+//   - id：落盘后的 Inbox 主键。
+//   - inserted == true：这是新事件。
+//   - inserted == false：重复 event_id 被忽略。
 func (e *Engine) enqueueInbox(ctx context.Context, ev InboxEvent) (id int64, inserted bool, err error) {
 	return e.state.EnqueueInbox(ctx, ev)
 }

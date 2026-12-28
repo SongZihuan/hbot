@@ -104,6 +104,8 @@ type EventCursor struct {
 }
 
 // StateStore 是单一主体 Bot 轻状态包的持久化契约。
+//
+// [Engine] 依赖它保存时间线、Inbox、事件位点、Hook 与 Routine。
 type StateStore interface {
 	// 统一连续时间线与滚动压缩摘要。
 	AppendTimeline(ctx context.Context, msg Message) (int64, error)
@@ -112,8 +114,13 @@ type StateStore interface {
 	LoadSummary(ctx context.Context) (*TimelineSummary, error)
 
 	// 持久化 Inbox 与上游 SEP-3415 事件位点。
-	// EnqueueInbox 原子插入（或按 endpoint_id+event_id 去重）ev；
+	//
+	// EnqueueInbox 原子插入（或按 endpoint_id+event_id 去重）ev。
 	// 当 ev.Cursor 与 ev.EventName 非空时同步推进 event_cursors。
+	//
+	// 返回值：
+	//   - newly == true：这是新事件。
+	//   - newly == false：重复 event_id 被忽略，但仍可能推进 cursor。
 	EnqueueInbox(ctx context.Context, ev InboxEvent) (id int64, newly bool, err error)
 	ListInbox(ctx context.Context, status InboxStatus, limit int) ([]InboxEvent, error)
 	MarkInboxRead(ctx context.Context, ids []int64) error
