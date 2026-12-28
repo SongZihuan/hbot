@@ -1,15 +1,9 @@
 package botcore
 
-import (
-	"log/slog"
-
-	"github.com/SongZihuan/hbot/contract"
-)
+import "log/slog"
 
 type options struct {
 	endpoints []EndpointConfig
-	model     contract.Model
-	memory    contract.MemoryStore
 	triage    EventTriage
 	logger    *slog.Logger
 }
@@ -25,27 +19,13 @@ func WithEndpoint(cfg EndpointConfig) Option {
 }
 
 // WithEmbeddedMCP mounts an in-process MCP server (such as telegram/) over net.Pipe.
-func WithEmbeddedMCP(id string, srv contract.EmbeddedMCPServer) Option {
+func WithEmbeddedMCP(id string, srv EmbeddedMCPServer) Option {
 	return func(o *options) {
 		o.endpoints = append(o.endpoints, EndpointConfig{
 			ID:       id,
 			Kind:     EndpointEmbedded,
 			Embedded: srv,
 		})
-	}
-}
-
-// WithModel overrides the built-in LLM communication adapter.
-func WithModel(m contract.Model) Option {
-	return func(o *options) {
-		o.model = m
-	}
-}
-
-// WithMemory overrides the built-in SQLite MemoryStore.
-func WithMemory(s contract.MemoryStore) Option {
-	return func(o *options) {
-		o.memory = s
 	}
 }
 

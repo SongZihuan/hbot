@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"time"
-
-	"github.com/SongZihuan/hbot/contract"
 )
 
 // Budget bounds a single wake cycle execution.
@@ -39,11 +37,11 @@ func (t *BudgetTracker) CheckStep(ctx context.Context) error {
 		return err
 	}
 	if t.budget.Timeout > 0 && time.Since(t.start) > t.budget.Timeout {
-		return fmt.Errorf("%w: timeout after %v", contract.ErrBudgetExceeded, t.budget.Timeout)
+		return fmt.Errorf("%w: timeout after %v", ErrBudgetExceeded, t.budget.Timeout)
 	}
 	t.steps++
 	if t.budget.MaxSteps > 0 && t.steps > t.budget.MaxSteps {
-		return fmt.Errorf("%w: max steps %d reached", contract.ErrBudgetExceeded, t.budget.MaxSteps)
+		return fmt.Errorf("%w: max steps %d reached", ErrBudgetExceeded, t.budget.MaxSteps)
 	}
 	return nil
 }
@@ -54,7 +52,7 @@ func (t *BudgetTracker) AddTokens(n int) error {
 		t.tokens += n
 	}
 	if t.budget.MaxTokens > 0 && t.tokens > t.budget.MaxTokens {
-		return fmt.Errorf("%w: max tokens %d reached (used %d)", contract.ErrBudgetExceeded, t.budget.MaxTokens, t.tokens)
+		return fmt.Errorf("%w: max tokens %d reached (used %d)", ErrBudgetExceeded, t.budget.MaxTokens, t.tokens)
 	}
 	return nil
 }
@@ -109,8 +107,8 @@ type ToolBinding struct {
 	QualifiedName string
 	EndpointID    string
 	OriginalName  string
-	Spec          contract.ToolSpec
+	Spec          ToolSpec
 }
 
 // ErrToolNotFound is returned when a requested qualified tool is not in the registry.
-var ErrToolNotFound = errors.Join(contract.ErrNotFound, errors.New("core: tool not found"))
+var ErrToolNotFound = errors.Join(ErrNotFound, errors.New("core: tool not found"))

@@ -7,8 +7,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/SongZihuan/hbot/contract"
 )
 
 const (
@@ -25,22 +23,22 @@ func QualifyRoutineName(name string) string {
 
 // RoutineExecutor stores and runs declarative JSON macro routines as standard tools.
 type RoutineExecutor struct {
-	memory contract.MemoryStore
+	memory MemoryStore
 
 	mu          sync.RWMutex
-	memRoutines map[string]contract.RoutineSpec
+	memRoutines map[string]RoutineSpec
 }
 
 // NewRoutineExecutor constructs a RoutineExecutor.
-func NewRoutineExecutor(mem contract.MemoryStore) *RoutineExecutor {
+func NewRoutineExecutor(mem MemoryStore) *RoutineExecutor {
 	return &RoutineExecutor{
 		memory:      mem,
-		memRoutines: make(map[string]contract.RoutineSpec),
+		memRoutines: make(map[string]RoutineSpec),
 	}
 }
 
 // Seed inserts default routines only if not already present.
-func (e *RoutineExecutor) Seed(ctx context.Context, defaults []contract.RoutineSpec) error {
+func (e *RoutineExecutor) Seed(ctx context.Context, defaults []RoutineSpec) error {
 	if len(defaults) == 0 {
 		return nil
 	}
@@ -64,16 +62,16 @@ func (e *RoutineExecutor) Seed(ctx context.Context, defaults []contract.RoutineS
 }
 
 // Put validates and stores a routine definition.
-func (e *RoutineExecutor) Put(ctx context.Context, r contract.RoutineSpec) error {
+func (e *RoutineExecutor) Put(ctx context.Context, r RoutineSpec) error {
 	if strings.TrimSpace(r.Name) == "" {
-		return fmt.Errorf("%w: routine name is required", contract.ErrInvalidConfig)
+		return fmt.Errorf("%w: routine name is required", ErrInvalidConfig)
 	}
 	if len(r.Steps) == 0 {
-		return fmt.Errorf("%w: routine %q requires at least one step", contract.ErrInvalidConfig, r.Name)
+		return fmt.Errorf("%w: routine %q requires at least one step", ErrInvalidConfig, r.Name)
 	}
 	for i, s := range r.Steps {
 		if strings.TrimSpace(s.Tool) == "" {
-			return fmt.Errorf("%w: routine %q step %d tool is required", contract.ErrInvalidConfig, r.Name, i)
+			return fmt.Errorf("%w: routine %q step %d tool is required", ErrInvalidConfig, r.Name, i)
 		}
 		if strings.TrimSpace(s.ID) == "" {
 			r.Steps[i].ID = fmt.Sprintf("step%d", i+1)
@@ -101,12 +99,12 @@ func (e *RoutineExecutor) Delete(ctx context.Context, name string) error {
 }
 
 // List returns all stored routine definitions.
-func (e *RoutineExecutor) List(ctx context.Context) ([]contract.RoutineSpec, error) {
+func (e *RoutineExecutor) List(ctx context.Context) ([]RoutineSpec, error) {
 	if e.memory != nil {
 		return e.memory.ListRoutines(ctx)
 	}
 	e.mu.RLock()
-	out := make([]contract.RoutineSpec, 0, len(e.memRoutines))
+	out := make([]RoutineSpec, 0, len(e.memRoutines))
 	for _, r := range e.memRoutines {
 		out = append(out, r)
 	}
@@ -114,13 +112,13 @@ func (e *RoutineExecutor) List(ctx context.Context) ([]contract.RoutineSpec, err
 	return out, nil
 }
 
-// ToolSpecs converts stored routines into qualified contract.ToolSpec entries.
-func (e *RoutineExecutor) ToolSpecs(ctx context.Context) []contract.ToolSpec {
+// ToolSpecs converts stored routines into qualified ToolSpec entries.
+func (e *RoutineExecutor) ToolSpecs(ctx context.Context) []ToolSpec {
 	routines, err := e.List(ctx)
 	if err != nil {
 		return nil
 	}
-	out := make([]contract.ToolSpec, 0, len(routines))
+	out := make([]ToolSpec, 0, len(routines))
 	for _, r := range routines {
 		schema := r.InputSchema
 		if len(schema) == 0 {
@@ -130,7 +128,7 @@ func (e *RoutineExecutor) ToolSpecs(ctx context.Context) []contract.ToolSpec {
 		if desc == "" {
 			desc = fmt.Sprintf("Declarative routine executing %d step(s)", len(r.Steps))
 		}
-		out = append(out, contract.ToolSpec{
+		out = append(out, ToolSpec{
 			Name:        QualifyRoutineName(r.Name),
 			Description: desc,
 			InputSchema: schema,
@@ -140,10 +138,10 @@ func (e *RoutineExecutor) ToolSpecs(ctx context.Context) []contract.ToolSpec {
 }
 
 // Execute runs the named routine (qualified or bare name) deterministically with recursion protection.
-func (e *RoutineExecutor) Execute(ctx context.Context, qualifiedName string, rawArgs []byte, call ToolCaller) (contract.ToolResult, error) {
+func (e *RoutineExecutor) Execute(ctx context.Context, qualifiedName string, rawArgs []byte, call ToolCaller) (ToolResult, error) {
 	depth, _ := ctx.Value(routineDepthKey{}).(int)
 	if depth >= maxRoutineDepth {
-		return contract.ToolResult{
+		return ToolResult{
 			Name:    qualifiedName,
 			Content: fmt.Sprintf("routine recursion depth limit (%d) exceeded", maxRoutineDepth),
 			IsError: true,
@@ -152,9 +150,9 @@ func (e *RoutineExecutor) Execute(ctx context.Context, qualifiedName string, raw
 
 	routines, err := e.List(ctx)
 	if err != nil {
-		return contract.ToolResult{}, err
+		return ToolResult{}, err
 	}
-	var spec *contract.RoutineSpec
+	var spec *RoutineSpec
 	for i := range routines {
 		if QualifyRoutineName(routines[i].Name) == qualifiedName || routines[i].Name == qualifiedName {
 			spec = &routines[i]
@@ -162,13 +160,13 @@ func (e *RoutineExecutor) Execute(ctx context.Context, qualifiedName string, raw
 		}
 	}
 	if spec == nil {
-		return contract.ToolResult{}, fmt.Errorf("%w: routine %s", ErrToolNotFound, qualifiedName)
+		return ToolResult{}, fmt.Errorf("%w: routine %s", ErrToolNotFound, qualifiedName)
 	}
 
 	input := map[string]any{}
 	if len(rawArgs) > 0 {
 		if err := json.Unmarshal(rawArgs, &input); err != nil {
-			return contract.ToolResult{
+			return ToolResult{
 				Name:    qualifiedName,
 				Content: fmt.Sprintf("invalid routine input JSON: %v", err),
 				IsError: true,
@@ -183,7 +181,7 @@ func (e *RoutineExecutor) Execute(ctx context.Context, qualifiedName string, raw
 
 	for _, s := range spec.Steps {
 		if err := stepCtx.Err(); err != nil {
-			return contract.ToolResult{
+			return ToolResult{
 				Name:    qualifiedName,
 				Content: fmt.Sprintf("routine cancelled before step %s: %v", s.ID, err),
 				IsError: true,
@@ -201,7 +199,7 @@ func (e *RoutineExecutor) Execute(ctx context.Context, qualifiedName string, raw
 				stepTexts = append(stepTexts, fmt.Sprintf("[%s]\nerror: %v", s.ID, err))
 				continue
 			}
-			return contract.ToolResult{
+			return ToolResult{
 				Name:    qualifiedName,
 				Content: fmt.Sprintf("routine step %s args error: %v", s.ID, err),
 				IsError: true,
@@ -219,7 +217,7 @@ func (e *RoutineExecutor) Execute(ctx context.Context, qualifiedName string, raw
 				stepTexts = append(stepTexts, fmt.Sprintf("[%s]\nerror: %s", s.ID, msg))
 				continue
 			}
-			return contract.ToolResult{
+			return ToolResult{
 				Name:    qualifiedName,
 				Content: fmt.Sprintf("routine step %s (%s) failed: %s", s.ID, s.Tool, msg),
 				IsError: true,
@@ -248,7 +246,7 @@ func (e *RoutineExecutor) Execute(ctx context.Context, qualifiedName string, raw
 	} else {
 		content = strings.Join(stepTexts, "\n\n")
 	}
-	return contract.ToolResult{
+	return ToolResult{
 		Name:    qualifiedName,
 		Content: content,
 	}, nil

@@ -9,8 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-
-	"github.com/SongZihuan/hbot/contract"
 )
 
 func randomKey(t *testing.T) []byte {
@@ -35,13 +33,13 @@ func (c *captureRT) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 func TestConfigValidate(t *testing.T) {
-	if err := (Config{}).Validate(); !errors.Is(err, contract.ErrInvalidConfig) {
+	if err := (Config{}).Validate(); !errors.Is(err, ErrInvalidConfig) {
 		t.Fatalf("expected ErrInvalidConfig for empty config, got %v", err)
 	}
-	if err := (Config{DBPath: "x.db", MasterKey: []byte("short"), PrivateKey: randomKey(t)}).Validate(); !errors.Is(err, contract.ErrInvalidConfig) {
+	if err := (Config{DBPath: "x.db", MasterKey: []byte("short"), PrivateKey: randomKey(t)}).Validate(); !errors.Is(err, ErrInvalidConfig) {
 		t.Fatalf("expected ErrInvalidConfig for short master key, got %v", err)
 	}
-	if err := (Config{DBPath: "x.db", MasterKey: randomKey(t), PrivateKey: []byte("short")}).Validate(); !errors.Is(err, contract.ErrInvalidConfig) {
+	if err := (Config{DBPath: "x.db", MasterKey: randomKey(t), PrivateKey: []byte("short")}).Validate(); !errors.Is(err, ErrInvalidConfig) {
 		t.Fatalf("expected ErrInvalidConfig for short private key, got %v", err)
 	}
 }

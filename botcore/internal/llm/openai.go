@@ -9,7 +9,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/SongZihuan/hbot/contract"
+	"github.com/SongZihuan/hbot/botcore/internal/core"
 	"github.com/openai/openai-go/v4"
 	"github.com/openai/openai-go/v4/option"
 	"github.com/openai/openai-go/v4/packages/param"
@@ -22,7 +22,7 @@ const (
 	WireModeResponses       = "responses"
 )
 
-// OpenAIAdapter wraps github.com/openai/openai-go/v4 as a contract.Model.
+// OpenAIAdapter wraps github.com/openai/openai-go/v4 as a core.Model.
 // It supports both Chat Completions (default, broadest gateway compatibility)
 // and Responses API via WireMode.
 type OpenAIAdapter struct {
@@ -35,14 +35,14 @@ type OpenAIAdapter struct {
 // NewOpenAI constructs an OpenAI-compatible model adapter.
 func NewOpenAI(cfg Config) (*OpenAIAdapter, error) {
 	if strings.TrimSpace(cfg.Model) == "" {
-		return nil, fmt.Errorf("%w: openai model is required", contract.ErrInvalidConfig)
+		return nil, fmt.Errorf("%w: openai model is required", core.ErrInvalidConfig)
 	}
 	wireMode := strings.ToLower(strings.TrimSpace(cfg.WireMode))
 	if wireMode == "" {
 		wireMode = WireModeChatCompletions
 	}
 	if wireMode != WireModeChatCompletions && wireMode != WireModeResponses {
-		return nil, fmt.Errorf("%w: unsupported openai wire_mode %q", contract.ErrInvalidConfig, cfg.WireMode)
+		return nil, fmt.Errorf("%w: unsupported openai wire_mode %q", core.ErrInvalidConfig, cfg.WireMode)
 	}
 
 	hc := cloneHTTPClient(cfg.HTTPClient, cfg.AuthInjector)
@@ -67,25 +67,25 @@ func NewOpenAI(cfg Config) (*OpenAIAdapter, error) {
 }
 
 // Generate dispatches to Chat Completions or Responses API based on WireMode.
-func (a *OpenAIAdapter) Generate(ctx context.Context, req contract.ModelRequest) (*contract.ModelResponse, error) {
+func (a *OpenAIAdapter) Generate(ctx context.Context, req core.ModelRequest) (*core.ModelResponse, error) {
 	if a.wireMode == WireModeResponses {
 		return a.generateResponses(ctx, req)
 	}
 	return a.generateChatCompletions(ctx, req)
 }
 
-func (a *OpenAIAdapter) generateChatCompletions(ctx context.Context, req contract.ModelRequest) (*contract.ModelResponse, error) {
+func (a *OpenAIAdapter) generateChatCompletions(ctx context.Context, req core.ModelRequest) (*core.ModelResponse, error) {
 	msgs := make([]openai.ChatCompletionMessageParamUnion, 0, len(req.Messages)+1)
 	if strings.TrimSpace(req.System) != "" {
 		msgs = append(msgs, openai.SystemMessage(req.System))
 	}
 	for _, m := range req.Messages {
 		switch m.Role {
-		case contract.RoleSystem:
+		case core.RoleSystem:
 			msgs = append(msgs, openai.SystemMessage(m.Content))
-		case contract.RoleUser:
+		case core.RoleUser:
 			msgs = append(msgs, openai.UserMessage(m.Content))
-		case contract.RoleAssistant:
+		case core.RoleAssistant:
 			if len(m.ToolCalls) > 0 {
 				var aMsg openai.ChatCompletionAssistantMessageParam
 				if m.Content != "" {
@@ -106,7 +106,7 @@ func (a *OpenAIAdapter) generateChatCompletions(ctx context.Context, req contrac
 			} else {
 				msgs = append(msgs, openai.AssistantMessage(m.Content))
 			}
-		case contract.RoleTool:
+		case core.RoleTool:
 			if m.ToolResult != nil {
 				msgs = append(msgs, openai.ToolMessage(m.ToolResult.Content, m.ToolResult.ToolCallID))
 			}
@@ -139,20 +139,20 @@ func (a *OpenAIAdapter) generateChatCompletions(ctx context.Context, req contrac
 	if err != nil {
 		return nil, formatOpenAIError("llm/openai chat completions", err)
 	}
-	out := &contract.ModelResponse{
-		Usage: contract.Usage{
+	out := &core.ModelResponse{
+		Usage: core.Usage{
 			InputTokens:  int(resp.Usage.PromptTokens),
 			OutputTokens: int(resp.Usage.CompletionTokens),
 			TotalTokens:  int(resp.Usage.TotalTokens),
 		},
-		StopReason: contract.StopReasonEndTurn,
+		StopReason: core.StopReasonEndTurn,
 	}
 	if len(resp.Choices) > 0 {
 		ch := resp.Choices[0]
 		out.Content = ch.Message.Content
 		for _, tc := range ch.Message.ToolCalls {
 			fn := tc.Function
-			out.ToolCalls = append(out.ToolCalls, contract.ToolCall{
+			out.ToolCalls = append(out.ToolCalls, core.ToolCall{
 				ID:        tc.ID,
 				Name:      fn.Name,
 				Arguments: normalizeJSONRaw(fn.Arguments),
@@ -160,28 +160,28 @@ func (a *OpenAIAdapter) generateChatCompletions(ctx context.Context, req contrac
 		}
 		switch ch.FinishReason {
 		case "tool_calls":
-			out.StopReason = contract.StopReasonToolUse
+			out.StopReason = core.StopReasonToolUse
 		case "length":
-			out.StopReason = contract.StopReasonMaxTokens
+			out.StopReason = core.StopReasonMaxTokens
 		}
 	}
 	return out, nil
 }
 
-func (a *OpenAIAdapter) generateResponses(ctx context.Context, req contract.ModelRequest) (*contract.ModelResponse, error) {
+func (a *OpenAIAdapter) generateResponses(ctx context.Context, req core.ModelRequest) (*core.ModelResponse, error) {
 	items := make(responses.ResponseInputParam, 0, len(req.Messages))
 	for _, m := range req.Messages {
 		switch m.Role {
-		case contract.RoleUser:
+		case core.RoleUser:
 			items = append(items, responses.ResponseInputItemParamOfMessage(m.Content, responses.EasyInputMessageRoleUser))
-		case contract.RoleAssistant:
+		case core.RoleAssistant:
 			if m.Content != "" {
 				items = append(items, responses.ResponseInputItemParamOfMessage(m.Content, responses.EasyInputMessageRoleAssistant))
 			}
 			for _, tc := range m.ToolCalls {
 				items = append(items, responses.ResponseInputItemParamOfFunctionCall(rawJSONString(tc.Arguments), tc.ID, tc.Name))
 			}
-		case contract.RoleTool:
+		case core.RoleTool:
 			if m.ToolResult != nil {
 				item := responses.ResponseInputItemParamOfFunctionCallOutput(m.ToolResult.Content)
 				if item.OfFunctionCallOutput != nil {
@@ -219,14 +219,14 @@ func (a *OpenAIAdapter) generateResponses(ctx context.Context, req contract.Mode
 	if err != nil {
 		return nil, formatOpenAIError("llm/openai responses", err)
 	}
-	out := &contract.ModelResponse{
+	out := &core.ModelResponse{
 		Content: resp.OutputText(),
-		Usage: contract.Usage{
+		Usage: core.Usage{
 			InputTokens:  int(resp.Usage.InputTokens),
 			OutputTokens: int(resp.Usage.OutputTokens),
 			TotalTokens:  int(resp.Usage.TotalTokens),
 		},
-		StopReason: contract.StopReasonEndTurn,
+		StopReason: core.StopReasonEndTurn,
 	}
 	for _, item := range resp.Output {
 		if item.Type == "function_call" {
@@ -236,7 +236,7 @@ func (a *OpenAIAdapter) generateResponses(ctx context.Context, req contract.Mode
 					args = string(raw)
 				}
 			}
-			out.ToolCalls = append(out.ToolCalls, contract.ToolCall{
+			out.ToolCalls = append(out.ToolCalls, core.ToolCall{
 				ID:        item.CallID,
 				Name:      item.Name,
 				Arguments: normalizeJSONRaw(args),
@@ -244,7 +244,7 @@ func (a *OpenAIAdapter) generateResponses(ctx context.Context, req contract.Mode
 		}
 	}
 	if len(out.ToolCalls) > 0 {
-		out.StopReason = contract.StopReasonToolUse
+		out.StopReason = core.StopReasonToolUse
 	}
 	return out, nil
 }

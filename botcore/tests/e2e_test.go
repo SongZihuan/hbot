@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"strconv"
 	"strings"
@@ -157,7 +159,8 @@ func extractInboxIDs(text string) []int64 {
 	return out
 }
 
-type e2eModel struct {
+type e2eLLMServer struct {
+	srv          *httptest.Server
 	mu           sync.Mutex
 	seenHistory  []string
 	sawWakeHook  bool
@@ -166,52 +169,122 @@ type e2eModel struct {
 	stepInSecond bool
 }
 
-func (m *e2eModel) Generate(_ context.Context, req contract.ModelRequest) (*contract.ModelResponse, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func newE2ELLMServer(t *testing.T) *e2eLLMServer {
+	t.Helper()
+	m := &e2eLLMServer{}
+	m.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/chat/completions" {
+			http.Error(w, "unexpected path: "+r.URL.Path, http.StatusNotFound)
+			return
+		}
+		var req struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 
-	last := req.Messages[len(req.Messages)-1]
-	if last.Role == contract.RoleUser {
-		m.seenHistory = append(m.seenHistory, last.Content)
-		if strings.Contains(last.Content, "WAKE_HOOK_CONTEXT_OK") {
-			m.sawWakeHook = true
-		}
-		ids := extractInboxIDs(last.Content)
-		rawIDs, _ := json.Marshal(map[string]any{"event_ids": ids})
-		if !m.calledFirst {
-			m.calledFirst = true
-			return &contract.ModelResponse{
-				ToolCalls: []contract.ToolCall{
-					{ID: "t1", Name: "im__send_message", Arguments: json.RawMessage(`{"text":"hello back"}`)},
-					{ID: "m1", Name: "inbox__mark_read", Arguments: rawIDs},
-				},
-				Usage:      contract.Usage{TotalTokens: 12},
-				StopReason: contract.StopReasonToolUse,
-			}, nil
-		}
-		// Second wakeup arrives from a DIFFERENT endpoint ("work") after restart,
-		// and MUST still see the earlier "im" endpoint event in the single-mind timeline!
-		if !m.stepInSecond {
-			m.stepInSecond = true
-			for _, msg := range req.Messages {
-				if strings.Contains(msg.Content, "first ping") {
-					m.sawCrossEp = true
+		m.mu.Lock()
+		defer m.mu.Unlock()
+
+		var resp any
+		if len(req.Messages) > 0 {
+			last := req.Messages[len(req.Messages)-1]
+			if last.Role == "user" {
+				m.seenHistory = append(m.seenHistory, last.Content)
+				if strings.Contains(last.Content, "WAKE_HOOK_CONTEXT_OK") {
+					m.sawWakeHook = true
+				}
+				ids := extractInboxIDs(last.Content)
+				rawIDs, _ := json.Marshal(map[string]any{"event_ids": ids})
+				if !m.calledFirst {
+					m.calledFirst = true
+					resp = map[string]any{
+						"id":      "chatcmpl-1",
+						"object":  "chat.completion",
+						"created": 1,
+						"model":   "test-model",
+						"choices": []map[string]any{{
+							"index":         0,
+							"finish_reason": "tool_calls",
+							"message": map[string]any{
+								"role":    "assistant",
+								"content": "",
+								"tool_calls": []map[string]any{
+									{
+										"id":       "t1",
+										"type":     "function",
+										"function": map[string]any{"name": "im__send_message", "arguments": `{"text":"hello back"}`},
+									},
+									{
+										"id":       "m1",
+										"type":     "function",
+										"function": map[string]any{"name": "inbox__mark_read", "arguments": string(rawIDs)},
+									},
+								},
+							},
+						}},
+						"usage": map[string]any{"prompt_tokens": 6, "completion_tokens": 6, "total_tokens": 12},
+					}
+				} else if !m.stepInSecond {
+					// Second wakeup arrives from a DIFFERENT endpoint ("work") after restart,
+					// and MUST still see the earlier "im" endpoint event in the single-mind timeline!
+					m.stepInSecond = true
+					for _, msg := range req.Messages {
+						if strings.Contains(msg.Content, "first ping") {
+							m.sawCrossEp = true
+						}
+					}
+					resp = map[string]any{
+						"id":      "chatcmpl-2",
+						"object":  "chat.completion",
+						"created": 2,
+						"model":   "test-model",
+						"choices": []map[string]any{{
+							"index":         0,
+							"finish_reason": "tool_calls",
+							"message": map[string]any{
+								"role":    "assistant",
+								"content": "",
+								"tool_calls": []map[string]any{
+									{
+										"id":       "m2",
+										"type":     "function",
+										"function": map[string]any{"name": "inbox__mark_read", "arguments": string(rawIDs)},
+									},
+								},
+							},
+						}},
+						"usage": map[string]any{"prompt_tokens": 5, "completion_tokens": 5, "total_tokens": 10},
+					}
 				}
 			}
-			return &contract.ModelResponse{
-				ToolCalls: []contract.ToolCall{
-					{ID: "m2", Name: "inbox__mark_read", Arguments: rawIDs},
-				},
-				Usage:      contract.Usage{TotalTokens: 10},
-				StopReason: contract.StopReasonToolUse,
-			}, nil
 		}
-	}
-	return &contract.ModelResponse{
-		Content:    "done",
-		Usage:      contract.Usage{TotalTokens: 5},
-		StopReason: contract.StopReasonEndTurn,
-	}, nil
+		if resp == nil {
+			resp = map[string]any{
+				"id":      "chatcmpl-done",
+				"object":  "chat.completion",
+				"created": 3,
+				"model":   "test-model",
+				"choices": []map[string]any{{
+					"index":         0,
+					"finish_reason": "stop",
+					"message": map[string]any{
+						"role":    "assistant",
+						"content": "done",
+					},
+				}},
+				"usage": map[string]any{"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5},
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	return m
 }
 
 func TestBotCoreE2ESingleMindRestartHooksAndDynamicTools(t *testing.T) {
@@ -220,7 +293,15 @@ func TestBotCoreE2ESingleMindRestartHooksAndDynamicTools(t *testing.T) {
 	workMock := newMockMCPServer(t, "work", "task.updated")
 	imMock.push("evt-1", "msg.received", "1", "first ping")
 
-	model := &e2eModel{}
+	model := newE2ELLMServer(t)
+	defer model.srv.Close()
+	llmCfg := botcore.LLMConfig{
+		Provider:   "openai",
+		Model:      "test-model",
+		BaseURL:    model.srv.URL,
+		WireMode:   "chat_completions",
+		HTTPClient: model.srv.Client(),
+	}
 	defaultHooks := []botcore.HookSpec{
 		{
 			ID:           "wake_im_note",
@@ -239,10 +320,10 @@ func TestBotCoreE2ESingleMindRestartHooksAndDynamicTools(t *testing.T) {
 		PollInterval: 30 * time.Millisecond,
 		PollWaitSec:  1,
 		DefaultHooks: defaultHooks,
+		LLM:          llmCfg,
 	},
 		botcore.WithEmbeddedMCP("im", imMock),
 		botcore.WithEmbeddedMCP("work", workMock),
-		botcore.WithModel(model),
 	)
 	if err != nil {
 		t.Fatalf("botcore.New 1: %v", err)
@@ -293,10 +374,10 @@ func TestBotCoreE2ESingleMindRestartHooksAndDynamicTools(t *testing.T) {
 		PollInterval: 30 * time.Millisecond,
 		PollWaitSec:  1,
 		DefaultHooks: defaultHooks,
+		LLM:          llmCfg,
 	},
 		botcore.WithEmbeddedMCP("im", imMock),
 		botcore.WithEmbeddedMCP("work", workMock),
-		botcore.WithModel(model),
 	)
 	if err != nil {
 		t.Fatalf("botcore.New 2: %v", err)

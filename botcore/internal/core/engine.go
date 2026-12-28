@@ -10,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/SongZihuan/hbot/contract"
 )
 
 const kernelProtocolPrompt = `You are a single continuously running digital employee.
@@ -39,27 +38,27 @@ type EngineConfig struct {
 	PassiveMaxBatch    int
 	PassiveMaxWait     time.Duration
 	DisableSelfMount   bool
-	DefaultHooks       []contract.HookSpec
-	DefaultRoutines    []contract.RoutineSpec
+	DefaultHooks       []HookSpec
+	DefaultRoutines    []RoutineSpec
 }
 
 // EngineDeps groups the driven ports and configuration injected into Engine.
 type EngineDeps struct {
 	Config EngineConfig
-	Model  contract.Model
-	Memory contract.MemoryStore
+	Model  Model
+	Memory MemoryStore
 	Hub    MCPHub
 	Triage EventTriage
 	Logger *slog.Logger
 }
 
 // Engine is the single-mind bot runtime kernel.
-// It depends strictly on abstract ports (contract.Model, contract.MemoryStore, MCPHub, EventTriage)
+// It depends strictly on abstract ports (Model, MemoryStore, MCPHub, EventTriage)
 // and never imports peer internal implementation packages.
 type Engine struct {
 	cfg      EngineConfig
-	model    contract.Model
-	memory   contract.MemoryStore
+	model    Model
+	memory   MemoryStore
 	hub      MCPHub
 	triage   EventTriage
 	hooks    *HookRunner
@@ -73,16 +72,16 @@ type Engine struct {
 	busy            bool
 	currentActivity string
 	interruptCh     chan struct{} // replaced per wake cycle when busy
-	queuedMidTurn   []contract.InboxEvent
+	queuedMidTurn   []InboxEvent
 	passiveUnread   int
 	passiveSince    time.Time
 
 	// In-memory fallback storage when MemoryStore is nil (unit tests / stateless mode).
 	memNextID   int64
-	memInbox    []contract.InboxEvent
+	memInbox    []InboxEvent
 	memSeen     map[string]bool
-	memTimeline []contract.Message
-	memSummary  *contract.TimelineSummary
+	memTimeline []Message
+	memSummary  *TimelineSummary
 }
 
 // NewEngine constructs a single-mind core Engine from its injected ports.
@@ -259,7 +258,7 @@ func (e *Engine) IngestEvent(ctx context.Context, ev IncomingEvent) error {
 
 	if action == TriageDrop {
 		if e.memory != nil && ev.Cursor != "" && ev.EventName != "" {
-			_ = e.memory.SaveEventCursor(ctx, contract.EventCursor{
+			_ = e.memory.SaveEventCursor(ctx, EventCursor{
 				EndpointID: ev.EndpointID,
 				EventName:  ev.EventName,
 				Cursor:     ev.Cursor,
@@ -274,14 +273,14 @@ func (e *Engine) IngestEvent(ctx context.Context, ev IncomingEvent) error {
 	if ts.IsZero() {
 		ts = time.Now().UTC()
 	}
-	inEv := contract.InboxEvent{
+	inEv := InboxEvent{
 		EndpointID: ev.EndpointID,
 		EventID:    ev.EventID,
 		EventName:  ev.EventName,
 		Cursor:     ev.Cursor,
 		Text:       ev.Text,
 		RawData:    ev.RawData,
-		Status:     contract.InboxUnread,
+		Status:     InboxUnread,
 		Policy:     string(action),
 		Timestamp:  ts,
 		ReceivedAt: time.Now().UTC(),
@@ -335,14 +334,14 @@ func (e *Engine) HandleEvent(ctx context.Context, ev IncomingEvent) error {
 	if ts.IsZero() {
 		ts = time.Now().UTC()
 	}
-	inEv := contract.InboxEvent{
+	inEv := InboxEvent{
 		EndpointID: ev.EndpointID,
 		EventID:    ev.EventID,
 		EventName:  ev.EventName,
 		Cursor:     ev.Cursor,
 		Text:       ev.Text,
 		RawData:    ev.RawData,
-		Status:     contract.InboxUnread,
+		Status:     InboxUnread,
 		Policy:     string(TriageNextTurn),
 		Timestamp:  ts,
 		ReceivedAt: time.Now().UTC(),
@@ -356,16 +355,16 @@ func (e *Engine) HandleEvent(ctx context.Context, ev IncomingEvent) error {
 		return nil
 	}
 	inEv.ID = id
-	return e.runWakeCycle(ctx, []contract.InboxEvent{inEv})
+	return e.runWakeCycle(ctx, []InboxEvent{inEv})
 }
 
 // ListTools returns all exposed tools: external MCP tools, kernel meta-tools, and routines.
-func (e *Engine) ListTools() []contract.ToolSpec {
+func (e *Engine) ListTools() []ToolSpec {
 	return e.listAllTools(context.Background())
 }
 
 // ListHooks returns persisted or in-memory lifecycle hooks.
-func (e *Engine) ListHooks(ctx context.Context, slot contract.HookSlot) ([]contract.HookSpec, error) {
+func (e *Engine) ListHooks(ctx context.Context, slot HookSlot) ([]HookSpec, error) {
 	return e.hooks.List(ctx, slot)
 }
 
@@ -374,8 +373,8 @@ func (e *Engine) DeleteHook(ctx context.Context, id string) error {
 	return e.hooks.Delete(ctx, id)
 }
 
-func (e *Engine) listAllTools(ctx context.Context) []contract.ToolSpec {
-	var out []contract.ToolSpec
+func (e *Engine) listAllTools(ctx context.Context) []ToolSpec {
+	var out []ToolSpec
 	if e.hub != nil {
 		out = append(out, e.hub.ListTools()...)
 	}
@@ -396,22 +395,22 @@ func (e *Engine) toolExists(ctx context.Context, name string) bool {
 	return false
 }
 
-func (e *Engine) callAnyTool(ctx context.Context, name string, args []byte, markTurnRead func([]int64)) (contract.ToolResult, error) {
+func (e *Engine) callAnyTool(ctx context.Context, name string, args []byte, markTurnRead func([]int64)) (ToolResult, error) {
 	if isMetaTool(name) {
 		return e.callMetaTool(ctx, name, args, markTurnRead)
 	}
 	if strings.HasPrefix(name, routinePrefix) {
-		return e.routines.Execute(ctx, name, args, func(subCtx context.Context, subName string, subArgs []byte) (contract.ToolResult, error) {
+		return e.routines.Execute(ctx, name, args, func(subCtx context.Context, subName string, subArgs []byte) (ToolResult, error) {
 			return e.callAnyTool(subCtx, subName, subArgs, markTurnRead)
 		})
 	}
 	if e.hub == nil {
-		return contract.ToolResult{Name: name, Content: "no MCP hub configured", IsError: true}, nil
+		return ToolResult{Name: name, Content: "no MCP hub configured", IsError: true}, nil
 	}
 	return e.hub.CallTool(ctx, name, args)
 }
 
-func (e *Engine) runWakeCycle(ctx context.Context, batch []contract.InboxEvent) error {
+func (e *Engine) runWakeCycle(ctx context.Context, batch []InboxEvent) error {
 	turnCtx, cancel := context.WithTimeout(ctx, e.cfg.TurnTimeout)
 	defer cancel()
 
@@ -430,7 +429,7 @@ func (e *Engine) runWakeCycle(ctx context.Context, batch []contract.InboxEvent) 
 		e.mu.Unlock()
 	}()
 
-	pendingUnread := make(map[int64]contract.InboxEvent, len(batch))
+	pendingUnread := make(map[int64]InboxEvent, len(batch))
 	for _, ev := range batch {
 		if ev.ID > 0 {
 			pendingUnread[ev.ID] = ev
@@ -461,20 +460,20 @@ func (e *Engine) runWakeCycle(ctx context.Context, batch []contract.InboxEvent) 
 		"now": nowStr,
 		"bot": map[string]any{"id": e.cfg.BotID},
 	}
-	hookCaller := func(hCtx context.Context, name string, args []byte) (contract.ToolResult, error) {
+	hookCaller := func(hCtx context.Context, name string, args []byte) (ToolResult, error) {
 		return e.callAnyTool(hCtx, name, args, markTurnRead)
 	}
-	systemPrompt := buildSystemPrompt(e.cfg.SystemPrompt, e.hooks.RunSlot(turnCtx, contract.HookBeforeSystem, sysVars, hookCaller, defaultHookTotalMaxBytes))
+	systemPrompt := buildSystemPrompt(e.cfg.SystemPrompt, e.hooks.RunSlot(turnCtx, HookBeforeSystem, sysVars, hookCaller, defaultHookTotalMaxBytes))
 
-	var messages []contract.Message
+	var messages []Message
 	sum, err := e.loadSummary(turnCtx)
 	if err != nil {
 		failRemaining(err)
 		return fmt.Errorf("core: load summary: %w", err)
 	}
 	if sum != nil && strings.TrimSpace(sum.Summary) != "" {
-		messages = append(messages, contract.Message{
-			Role:    contract.RoleAssistant,
+		messages = append(messages, Message{
+			Role:    RoleAssistant,
 			Content: "[Recent timeline summary]\n" + sum.Summary,
 		})
 	}
@@ -486,10 +485,10 @@ func (e *Engine) runWakeCycle(ctx context.Context, batch []contract.InboxEvent) 
 	messages = append(messages, sanitizeTimelineMessages(active)...)
 
 	wakeVars := buildWakeVars(nowStr, e.cfg.BotID, batch)
-	beforeWakeText := e.hooks.RunSlot(turnCtx, contract.HookBeforeWake, wakeVars, hookCaller, defaultHookTotalMaxBytes)
+	beforeWakeText := e.hooks.RunSlot(turnCtx, HookBeforeWake, wakeVars, hookCaller, defaultHookTotalMaxBytes)
 
-	userMsg := contract.Message{
-		Role:      contract.RoleUser,
+	userMsg := Message{
+		Role:      RoleUser,
 		Content:   formatWakeMessage(nowStr, beforeWakeText, batch),
 		CreatedAt: time.Now().UTC(),
 	}
@@ -520,8 +519,8 @@ func (e *Engine) runWakeCycle(ctx context.Context, batch []contract.InboxEvent) 
 				pendingUnread[ev.ID] = ev
 			}
 		}
-		msg := contract.Message{
-			Role:      contract.RoleUser,
+		msg := Message{
+			Role:      RoleUser,
 			Content:   formatWakeMessage(time.Now().Format(time.RFC3339), "", mid),
 			CreatedAt: time.Now().UTC(),
 		}
@@ -564,7 +563,7 @@ func (e *Engine) runWakeCycle(ctx context.Context, batch []contract.InboxEvent) 
 		}()
 
 		stepStart := time.Now()
-		resp, err := e.model.Generate(stepCtx, contract.ModelRequest{
+		resp, err := e.model.Generate(stepCtx, ModelRequest{
 			System:   systemPrompt,
 			Messages: messages,
 			Tools:    tools,
@@ -615,8 +614,8 @@ func (e *Engine) runWakeCycle(ctx context.Context, batch []contract.InboxEvent) 
 			userPersisted = true
 		}
 
-		assistantMsg := contract.Message{
-			Role:      contract.RoleAssistant,
+		assistantMsg := Message{
+			Role:      RoleAssistant,
 			Content:   resp.Content,
 			ToolCalls: resp.ToolCalls,
 			CreatedAt: time.Now().UTC(),
@@ -652,7 +651,7 @@ func (e *Engine) runWakeCycle(ctx context.Context, batch []contract.InboxEvent) 
 					remaining,
 				))
 			}
-			if hookNote := e.hooks.RunSlot(turnCtx, contract.HookBeforeSleep, sleepVars, hookCaller, defaultHookTotalMaxBytes); hookNote != "" {
+			if hookNote := e.hooks.RunSlot(turnCtx, HookBeforeSleep, sleepVars, hookCaller, defaultHookTotalMaxBytes); hookNote != "" {
 				gateReasons = append(gateReasons, hookNote)
 			}
 			if len(gateReasons) == 0 {
@@ -661,12 +660,12 @@ func (e *Engine) runWakeCycle(ctx context.Context, batch []contract.InboxEvent) 
 			}
 			sleepRejects++
 			if sleepRejects > e.cfg.MaxSleepRejects {
-				err := fmt.Errorf("%w: sleep gate rejected %d times (unread=%v)", contract.ErrBudgetExceeded, sleepRejects, remaining)
+				err := fmt.Errorf("%w: sleep gate rejected %d times (unread=%v)", ErrBudgetExceeded, sleepRejects, remaining)
 				failRemaining(err)
 				return err
 			}
-			remindMsg := contract.Message{
-				Role:      contract.RoleUser,
+			remindMsg := Message{
+				Role:      RoleUser,
 				Content:   "[sleep gate]\n" + strings.Join(gateReasons, "\n\n"),
 				CreatedAt: time.Now().UTC(),
 			}
@@ -684,7 +683,7 @@ func (e *Engine) runWakeCycle(ctx context.Context, batch []contract.InboxEvent) 
 		// fold mid-turn events strictly after all tool_call_ids have a RoleTool reply.
 		skipRemaining := false
 		for _, tc := range resp.ToolCalls {
-			tr := contract.ToolResult{
+			tr := ToolResult{
 				ToolCallID: tc.ID,
 				Name:       tc.Name,
 			}
@@ -755,8 +754,8 @@ func (e *Engine) runWakeCycle(ctx context.Context, batch []contract.InboxEvent) 
 					"duration", time.Since(toolStart).Round(time.Millisecond),
 				)
 			}
-			toolMsg := contract.Message{
-				Role:       contract.RoleTool,
+			toolMsg := Message{
+				Role:       RoleTool,
 				ToolResult: &tr,
 				CreatedAt:  time.Now().UTC(),
 			}
@@ -783,8 +782,8 @@ func (e *Engine) runWakeCycle(ctx context.Context, batch []contract.InboxEvent) 
 			remaining := e.cfg.MaxSteps - budget.Steps()
 			if remaining > 0 && remaining <= 2 {
 				budgetWarned = true
-				messages = append(messages, contract.Message{
-					Role: contract.RoleUser,
+				messages = append(messages, Message{
+					Role: RoleUser,
 					Content: fmt.Sprintf(
 						"[budget warning] You have only %d step(s) remaining in this wake cycle (%d/%d used). Wrap up now: record any unfinished work on your workboard, send a status update if needed, call inbox__mark_read for delivered events, and stop calling tools to sleep.",
 						remaining, budget.Steps(), e.cfg.MaxSteps,
@@ -807,7 +806,7 @@ func (e *Engine) runWakeCycle(ctx context.Context, batch []contract.InboxEvent) 
 	return nil
 }
 
-func (e *Engine) maybeCompactTimeline(ctx context.Context, prevSum *contract.TimelineSummary, steps int, _ string) {
+func (e *Engine) maybeCompactTimeline(ctx context.Context, prevSum *TimelineSummary, steps int, _ string) {
 	if e.cfg.CompactThreshold <= 0 {
 		return
 	}
@@ -844,9 +843,9 @@ func (e *Engine) maybeCompactTimeline(ctx context.Context, prevSum *contract.Tim
 
 	compactCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	resp, err := e.model.Generate(compactCtx, contract.ModelRequest{
+	resp, err := e.model.Generate(compactCtx, ModelRequest{
 		System:    compactSystemPrompt,
-		Messages:  []contract.Message{{Role: contract.RoleUser, Content: b.String()}},
+		Messages:  []Message{{Role: RoleUser, Content: b.String()}},
 		MaxTokens: 512,
 	})
 	if err != nil || strings.TrimSpace(resp.Content) == "" {
@@ -857,7 +856,7 @@ func (e *Engine) maybeCompactTimeline(ctx context.Context, prevSum *contract.Tim
 	if prevSum != nil {
 		totalSteps += prevSum.StepCount
 	}
-	if err := e.compactTimeline(ctx, cutID, contract.TimelineSummary{
+	if err := e.compactTimeline(ctx, cutID, TimelineSummary{
 		Summary:       TruncateUTF8(strings.TrimSpace(resp.Content), 2048),
 		CompactedUpTo: cutID,
 		StepCount:     totalSteps,
@@ -903,7 +902,7 @@ func (e *Engine) resetInterruptChan() {
 	e.mu.Unlock()
 }
 
-func (e *Engine) popMidTurnEvents() []contract.InboxEvent {
+func (e *Engine) popMidTurnEvents() []InboxEvent {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if len(e.queuedMidTurn) == 0 {
@@ -914,14 +913,14 @@ func (e *Engine) popMidTurnEvents() []contract.InboxEvent {
 	return out
 }
 
-func (e *Engine) peekMidTurnEvents() []contract.InboxEvent {
+func (e *Engine) peekMidTurnEvents() []InboxEvent {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.queuedMidTurn
 }
 
-func (e *Engine) drainWakeBatch(ctx context.Context, includePassiveOnly bool) ([]contract.InboxEvent, error) {
-	unread, err := e.listInbox(ctx, contract.InboxUnread, 50)
+func (e *Engine) drainWakeBatch(ctx context.Context, includePassiveOnly bool) ([]InboxEvent, error) {
+	unread, err := e.listInbox(ctx, InboxUnread, 50)
 	if err != nil {
 		return nil, err
 	}
@@ -963,7 +962,7 @@ func (e *Engine) drainWakeBatch(ctx context.Context, includePassiveOnly bool) ([
 
 // --- Storage helpers supporting both MemoryStore and in-memory fallback ---
 
-func (e *Engine) enqueueInbox(ctx context.Context, ev contract.InboxEvent) (int64, bool, error) {
+func (e *Engine) enqueueInbox(ctx context.Context, ev InboxEvent) (int64, bool, error) {
 	if e.memory != nil {
 		return e.memory.EnqueueInbox(ctx, ev)
 	}
@@ -978,18 +977,18 @@ func (e *Engine) enqueueInbox(ctx context.Context, ev contract.InboxEvent) (int6
 	}
 	e.memNextID++
 	ev.ID = e.memNextID
-	ev.Status = contract.InboxUnread
+	ev.Status = InboxUnread
 	e.memInbox = append(e.memInbox, ev)
 	return ev.ID, true, nil
 }
 
-func (e *Engine) listInbox(ctx context.Context, status contract.InboxStatus, limit int) ([]contract.InboxEvent, error) {
+func (e *Engine) listInbox(ctx context.Context, status InboxStatus, limit int) ([]InboxEvent, error) {
 	if e.memory != nil {
 		return e.memory.ListInbox(ctx, status, limit)
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	var out []contract.InboxEvent
+	var out []InboxEvent
 	for _, ev := range e.memInbox {
 		if status == "" || ev.Status == status {
 			out = append(out, ev)
@@ -1012,7 +1011,7 @@ func (e *Engine) markInboxRead(ctx context.Context, ids []int64) error {
 	e.mu.Lock()
 	for i := range e.memInbox {
 		if _, ok := set[e.memInbox[i].ID]; ok {
-			e.memInbox[i].Status = contract.InboxRead
+			e.memInbox[i].Status = InboxRead
 		}
 	}
 	e.mu.Unlock()
@@ -1032,20 +1031,20 @@ func (e *Engine) recordInboxFailure(ctx context.Context, ids []int64, errMsg str
 		if _, ok := set[e.memInbox[i].ID]; !ok {
 			continue
 		}
-		if e.memInbox[i].Status == contract.InboxRead {
+		if e.memInbox[i].Status == InboxRead {
 			continue
 		}
 		e.memInbox[i].Attempts++
 		e.memInbox[i].LastError = errMsg
 		if maxAttempts > 0 && e.memInbox[i].Attempts >= maxAttempts {
-			e.memInbox[i].Status = contract.InboxDead
+			e.memInbox[i].Status = InboxDead
 		}
 	}
 	e.mu.Unlock()
 	return nil
 }
 
-func (e *Engine) appendTimeline(ctx context.Context, msg contract.Message) (int64, error) {
+func (e *Engine) appendTimeline(ctx context.Context, msg Message) (int64, error) {
 	if e.memory != nil {
 		return e.memory.AppendTimeline(ctx, msg)
 	}
@@ -1057,7 +1056,7 @@ func (e *Engine) appendTimeline(ctx context.Context, msg contract.Message) (int6
 	return msg.ID, nil
 }
 
-func (e *Engine) listActiveTimeline(ctx context.Context, limit int) ([]contract.Message, error) {
+func (e *Engine) listActiveTimeline(ctx context.Context, limit int) ([]Message, error) {
 	if e.memory != nil {
 		return e.memory.ListActiveTimeline(ctx, limit)
 	}
@@ -1067,18 +1066,18 @@ func (e *Engine) listActiveTimeline(ctx context.Context, limit int) ([]contract.
 	if limit > 0 && len(msgs) > limit {
 		msgs = msgs[len(msgs)-limit:]
 	}
-	out := make([]contract.Message, len(msgs))
+	out := make([]Message, len(msgs))
 	copy(out, msgs)
 	return out, nil
 }
 
-func (e *Engine) compactTimeline(ctx context.Context, upToID int64, sum contract.TimelineSummary) error {
+func (e *Engine) compactTimeline(ctx context.Context, upToID int64, sum TimelineSummary) error {
 	if e.memory != nil {
 		return e.memory.CompactTimeline(ctx, upToID, sum)
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	kept := make([]contract.Message, 0, len(e.memTimeline))
+	kept := make([]Message, 0, len(e.memTimeline))
 	for _, m := range e.memTimeline {
 		if m.ID > upToID {
 			kept = append(kept, m)
@@ -1090,7 +1089,7 @@ func (e *Engine) compactTimeline(ctx context.Context, upToID int64, sum contract
 	return nil
 }
 
-func (e *Engine) loadSummary(ctx context.Context) (*contract.TimelineSummary, error) {
+func (e *Engine) loadSummary(ctx context.Context) (*TimelineSummary, error) {
 	if e.memory != nil {
 		return e.memory.LoadSummary(ctx)
 	}
@@ -1117,9 +1116,9 @@ func buildSystemPrompt(userPrompt, beforeSystemText string) string {
 	return strings.Join(parts, "\n\n---\n\n")
 }
 
-func buildWakeVars(nowStr, botID string, batch []contract.InboxEvent) map[string]any {
+func buildWakeVars(nowStr, botID string, batch []InboxEvent) map[string]any {
 	var texts []string
-	last := contract.InboxEvent{}
+	last := InboxEvent{}
 	for _, ev := range batch {
 		if ev.Text != "" {
 			texts = append(texts, ev.Text)
@@ -1145,7 +1144,7 @@ func buildWakeVars(nowStr, botID string, batch []contract.InboxEvent) map[string
 	}
 }
 
-func formatWakeMessage(nowStr, beforeWakeText string, batch []contract.InboxEvent) string {
+func formatWakeMessage(nowStr, beforeWakeText string, batch []InboxEvent) string {
 	var b strings.Builder
 	b.WriteString("[now: ")
 	b.WriteString(nowStr)
@@ -1167,7 +1166,7 @@ func formatWakeMessage(nowStr, beforeWakeText string, batch []contract.InboxEven
 	return strings.TrimSpace(b.String())
 }
 
-func summarizeBatchActivity(batch []contract.InboxEvent) string {
+func summarizeBatchActivity(batch []InboxEvent) string {
 	if len(batch) == 0 {
 		return ""
 	}
@@ -1175,7 +1174,7 @@ func summarizeBatchActivity(batch []contract.InboxEvent) string {
 	return fmt.Sprintf("handling %d event(s), latest=%s/%s: %s", len(batch), ev.EndpointID, ev.EventName, TruncateUTF8(ev.Text, 120))
 }
 
-func sortedIDs(m map[int64]contract.InboxEvent) []int64 {
+func sortedIDs(m map[int64]InboxEvent) []int64 {
 	ids := make([]int64, 0, len(m))
 	for id := range m {
 		ids = append(ids, id)
@@ -1186,18 +1185,18 @@ func sortedIDs(m map[int64]contract.InboxEvent) []int64 {
 
 // sanitizeTimelineMessages repairs invalid assistant(tool_calls) -> tool adjacency
 // caused by window truncation, mid-turn crashes, or previously interleaved messages.
-func sanitizeTimelineMessages(msgs []contract.Message) []contract.Message {
+func sanitizeTimelineMessages(msgs []Message) []Message {
 	if len(msgs) == 0 {
 		return nil
 	}
-	out := make([]contract.Message, 0, len(msgs))
+	out := make([]Message, 0, len(msgs))
 	for i := 0; i < len(msgs); i++ {
 		m := msgs[i]
-		if m.Role == contract.RoleTool {
+		if m.Role == RoleTool {
 			// Orphan tool message with no preceding matching assistant(tool_calls).
 			continue
 		}
-		if m.Role != contract.RoleAssistant || len(m.ToolCalls) == 0 {
+		if m.Role != RoleAssistant || len(m.ToolCalls) == 0 {
 			out = append(out, m)
 			continue
 		}
@@ -1206,16 +1205,16 @@ func sanitizeTimelineMessages(msgs []contract.Message) []contract.Message {
 		for _, tc := range m.ToolCalls {
 			expected[tc.ID] = struct{}{}
 		}
-		matched := make(map[string]contract.Message, len(m.ToolCalls))
-		var interleaved []contract.Message
+		matched := make(map[string]Message, len(m.ToolCalls))
+		var interleaved []Message
 
 		j := i + 1
 		for ; j < len(msgs); j++ {
 			next := msgs[j]
-			if next.Role == contract.RoleAssistant {
+			if next.Role == RoleAssistant {
 				break
 			}
-			if next.Role == contract.RoleTool {
+			if next.Role == RoleTool {
 				if next.ToolResult != nil {
 					if _, ok := expected[next.ToolResult.ToolCallID]; ok {
 						matched[next.ToolResult.ToolCallID] = next
@@ -1232,9 +1231,9 @@ func sanitizeTimelineMessages(msgs []contract.Message) []contract.Message {
 				out = append(out, tm)
 				continue
 			}
-			out = append(out, contract.Message{
-				Role: contract.RoleTool,
-				ToolResult: &contract.ToolResult{
+			out = append(out, Message{
+				Role: RoleTool,
+				ToolResult: &ToolResult{
 					ToolCallID: tc.ID,
 					Name:       tc.Name,
 					Content:    "[tool call interrupted before completion]",

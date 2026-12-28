@@ -1,12 +1,18 @@
 // Package secret implements an encrypted SQLite WAL credential store with
-// X25519 envelope sealing and HTTPAuthInjector transport-boundary injection.
+// X25519 envelope sealing and transport-boundary HTTP auth injection.
 package secret
 
 import (
+	"errors"
 	"fmt"
 	"strings"
+)
 
-	"github.com/SongZihuan/hbot/contract"
+var (
+	// ErrInvalidConfig indicates a secret Config failed validation.
+	ErrInvalidConfig = errors.New("secret: invalid config")
+	// ErrNotFound indicates a requested credential does not exist.
+	ErrNotFound = errors.New("secret: not found")
 )
 
 const (
@@ -27,13 +33,13 @@ type Config struct {
 // Validate checks secret configuration invariants.
 func (c Config) Validate() error {
 	if strings.TrimSpace(c.DBPath) == "" {
-		return fmt.Errorf("%w: secret db_path is required", contract.ErrInvalidConfig)
+		return fmt.Errorf("%w: secret db_path is required", ErrInvalidConfig)
 	}
 	if len(c.MasterKey) != keySize {
-		return fmt.Errorf("%w: secret master_key must be %d bytes", contract.ErrInvalidConfig, keySize)
+		return fmt.Errorf("%w: secret master_key must be %d bytes", ErrInvalidConfig, keySize)
 	}
 	if len(c.PrivateKey) != keySize {
-		return fmt.Errorf("%w: secret private_key must be %d bytes", contract.ErrInvalidConfig, keySize)
+		return fmt.Errorf("%w: secret private_key must be %d bytes", ErrInvalidConfig, keySize)
 	}
 	return nil
 }

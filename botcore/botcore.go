@@ -10,15 +10,13 @@ import (
 	"github.com/SongZihuan/hbot/botcore/internal/llm"
 	mcpclient "github.com/SongZihuan/hbot/botcore/internal/mcp"
 	"github.com/SongZihuan/hbot/botcore/internal/memory"
-	"github.com/SongZihuan/hbot/contract"
 )
 
 // Instance is a single self-contained single-mind Bot microkernel runtime.
 type Instance struct {
 	cfg     Config
 	logger  *slog.Logger
-	memory  contract.MemoryStore
-	ownMem  bool
+	memory  core.MemoryStore
 	hub     *mcpclient.Hub
 	engine  *core.Engine
 	mu      sync.Mutex
@@ -42,35 +40,23 @@ func New(cfg Config, opts ...Option) (*Instance, error) {
 		logger = slog.Default()
 	}
 
-	mem := o.memory
-	ownMem := false
-	if mem == nil {
-		opened, err := memory.Open(cfg.BotID, cfg.DataDir)
-		if err != nil {
-			return nil, err
-		}
-		mem = opened
-		ownMem = true
+	mem, err := memory.Open(cfg.BotID, cfg.DataDir)
+	if err != nil {
+		return nil, err
 	}
 
-	model := o.model
-	if model == nil {
-		built, err := llm.NewModel(llm.Config{
-			Provider:     cfg.LLM.Provider,
-			Model:        cfg.LLM.Model,
-			BaseURL:      cfg.LLM.BaseURL,
-			WireMode:     cfg.LLM.WireMode,
-			MaxTokens:    cfg.LLM.MaxTokens,
-			AuthInjector: cfg.LLM.AuthInjector,
-			HTTPClient:   cfg.LLM.HTTPClient,
-		})
-		if err != nil {
-			if ownMem {
-				_ = mem.Close()
-			}
-			return nil, err
-		}
-		model = built
+	model, err := llm.NewModel(llm.Config{
+		Provider:     cfg.LLM.Provider,
+		Model:        cfg.LLM.Model,
+		BaseURL:      cfg.LLM.BaseURL,
+		WireMode:     cfg.LLM.WireMode,
+		MaxTokens:    cfg.LLM.MaxTokens,
+		AuthInjector: cfg.LLM.AuthInjector,
+		HTTPClient:   cfg.LLM.HTTPClient,
+	})
+	if err != nil {
+		_ = mem.Close()
+		return nil, err
 	}
 
 	triage := o.triage
@@ -85,9 +71,7 @@ func New(cfg Config, opts ...Option) (*Instance, error) {
 			HTTPClient:   cfg.TriageLLM.HTTPClient,
 		})
 		if err != nil {
-			if ownMem {
-				_ = mem.Close()
-			}
+			_ = mem.Close()
 			return nil, fmt.Errorf("botcore: init triage llm: %w", err)
 		}
 		triage = core.NewModelTriage(triageModel)
@@ -144,7 +128,6 @@ func New(cfg Config, opts ...Option) (*Instance, error) {
 		cfg:    cfg,
 		logger: logger,
 		memory: mem,
-		ownMem: ownMem,
 		hub:    hub,
 		engine: engine,
 	}, nil
@@ -187,7 +170,7 @@ func (i *Instance) HandleEvent(ctx context.Context, ev IncomingEvent) error {
 }
 
 // ListTools returns all exposed tool specs (MCP tools, kernel meta-tools, and routines).
-func (i *Instance) ListTools() []contract.ToolSpec {
+func (i *Instance) ListTools() []ToolSpec {
 	return i.engine.ListTools()
 }
 
@@ -235,7 +218,7 @@ func (i *Instance) Close() error {
 	if err := i.hub.Close(); err != nil {
 		firstErr = fmt.Errorf("botcore: close hub: %w", err)
 	}
-	if i.ownMem && i.memory != nil {
+	if i.memory != nil {
 		if err := i.memory.Close(); err != nil && firstErr == nil {
 			firstErr = fmt.Errorf("botcore: close memory: %w", err)
 		}

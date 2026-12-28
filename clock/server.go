@@ -18,8 +18,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-var _ contract.EmbeddedMCPServer = (*Server)(nil)
-
 const (
 	// EventClockWakeup is the SEP-3415 event emitted when a scheduled wakeup fires.
 	EventClockWakeup = "clock.wakeup"
@@ -114,10 +112,10 @@ func New(cfg Config) (*Server, error) {
 	return s, nil
 }
 
-// Name implements contract.EmbeddedMCPServer.
+// Name returns the MCP server identifier.
 func (s *Server) Name() string { return "clock" }
 
-// ServeStream implements contract.EmbeddedMCPServer.
+// ServeStream serves the clock MCP server and wakeup ticker over rw until ctx is cancelled.
 func (s *Server) ServeStream(ctx context.Context, rw io.ReadWriteCloser) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()

@@ -12,7 +12,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/SongZihuan/hbot/contract"
 	_ "modernc.org/sqlite"
 )
 
@@ -197,7 +196,7 @@ func (s *Store) Get(owner, name string) (string, error) {
 	}
 	val, ok := s.items[entryKey(owner, name)]
 	if !ok {
-		return "", fmt.Errorf("%w: %s/%s", contract.ErrNotFound, owner, name)
+		return "", fmt.Errorf("%w: %s/%s", ErrNotFound, owner, name)
 	}
 	return val, nil
 }
@@ -250,14 +249,19 @@ func (s *Store) Has(owner, name string) bool {
 	return ok
 }
 
-type headerInjector struct {
+// AuthInjector injects a single HTTP auth header strictly at the http.RoundTripper boundary.
+type AuthInjector struct {
 	header string
 	value  string
 }
 
-func (i headerInjector) RoundTripper(base http.RoundTripper) http.RoundTripper {
+// RoundTripper wraps base so requests receive the bound auth header without exposing it to callers.
+func (i *AuthInjector) RoundTripper(base http.RoundTripper) http.RoundTripper {
 	if base == nil {
 		base = http.DefaultTransport
+	}
+	if i == nil {
+		return base
 	}
 	return roundTripperFunc(func(req *http.Request) (*http.Response, error) {
 		cloned := req.Clone(req.Context())
@@ -270,17 +274,17 @@ type roundTripperFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-// BearerInjector returns an opaque HTTPAuthInjector setting Authorization: Bearer <secret>.
-func (s *Store) BearerInjector(owner, name string) (contract.HTTPAuthInjector, error) {
+// BearerInjector returns an opaque AuthInjector setting Authorization: Bearer <secret>.
+func (s *Store) BearerInjector(owner, name string) (*AuthInjector, error) {
 	val, err := s.Get(owner, name)
 	if err != nil {
 		return nil, err
 	}
-	return headerInjector{header: "Authorization", value: "Bearer " + val}, nil
+	return &AuthInjector{header: "Authorization", value: "Bearer " + val}, nil
 }
 
-// HeaderInjector returns an opaque HTTPAuthInjector setting headerName: <secret>.
-func (s *Store) HeaderInjector(owner, name, headerName string) (contract.HTTPAuthInjector, error) {
+// HeaderInjector returns an opaque AuthInjector setting headerName: <secret>.
+func (s *Store) HeaderInjector(owner, name, headerName string) (*AuthInjector, error) {
 	if strings.TrimSpace(headerName) == "" {
 		return s.BearerInjector(owner, name)
 	}
@@ -288,7 +292,7 @@ func (s *Store) HeaderInjector(owner, name, headerName string) (contract.HTTPAut
 	if err != nil {
 		return nil, err
 	}
-	return headerInjector{header: headerName, value: val}, nil
+	return &AuthInjector{header: headerName, value: val}, nil
 }
 
 func chmodStore(path string) error {

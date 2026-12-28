@@ -14,6 +14,8 @@ linters:
           deny:
             - pkg: "github.com/SongZihuan/hbot/botcore"
               desc: "workboard 禁止导入 botcore"
+            - pkg: "github.com/SongZihuan/hbot/contract"
+              desc: "workboard 禁止导入 contract（无 SEP-3415 事件依赖）"
             - pkg: "github.com/SongZihuan/hbot/hbot"
               desc: "workboard 禁止导入 hbot"
             - pkg: "github.com/SongZihuan/hbot/telegram"

@@ -19,6 +19,16 @@ linters:
             - pkg: "github.com/SongZihuan/hbot/botcore/internal/mcp"
               desc: "internal/core 必须处于底层，禁止依赖 internal/mcp"
 
+        # 规则 1b：仅 internal/mcp 与 tests 可导入 contract（SEP-3415 线协议）
+        no_non_mcp_import_contract:
+          files:
+            - "**/internal/core/**/*.go"
+            - "**/internal/llm/**/*.go"
+            - "**/internal/memory/**/*.go"
+          deny:
+            - pkg: "github.com/SongZihuan/hbot/contract"
+              desc: "仅 internal/mcp（与测试）允许导入 SEP-3415 线协议包 contract"
+
         # 规则 2：禁止 botcore 导入平级起步模块、hbot 宿主以及配置加载/CLI 解析库
         no_peer_or_assembly_imports:
           files:

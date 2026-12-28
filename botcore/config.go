@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SongZihuan/hbot/contract"
+	"github.com/SongZihuan/hbot/botcore/internal/core"
 )
 
 // Config configures a single embedded single-mind botcore.Instance.
@@ -37,10 +37,10 @@ type Config struct {
 // Validate checks required fields and applies safe defaults.
 func (c *Config) Validate() error {
 	if strings.TrimSpace(c.BotID) == "" {
-		return fmt.Errorf("%w: bot ID is required", contract.ErrInvalidConfig)
+		return fmt.Errorf("%w: bot ID is required", core.ErrInvalidConfig)
 	}
 	if strings.TrimSpace(c.DataDir) == "" {
-		return fmt.Errorf("%w: data dir is required", contract.ErrInvalidConfig)
+		return fmt.Errorf("%w: data dir is required", core.ErrInvalidConfig)
 	}
 	if c.MaxSteps <= 0 {
 		c.MaxSteps = 32

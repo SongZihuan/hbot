@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-
-	"github.com/SongZihuan/hbot/contract"
 )
 
 const (
@@ -31,8 +29,8 @@ func isMetaTool(name string) bool {
 	}
 }
 
-func (e *Engine) metaToolSpecs() []contract.ToolSpec {
-	specs := []contract.ToolSpec{
+func (e *Engine) metaToolSpecs() []ToolSpec {
+	specs := []ToolSpec{
 		{
 			Name:        toolInboxMarkRead,
 			Description: "Acknowledge one or more delivered inbox events as read by their numeric inbox_id. All delivered events must be marked read before sleeping.",
@@ -56,22 +54,22 @@ func (e *Engine) metaToolSpecs() []contract.ToolSpec {
 	}
 	if !e.cfg.DisableSelfMount {
 		specs = append(specs,
-			contract.ToolSpec{
+			ToolSpec{
 				Name:        toolHooksMount,
 				Description: "Mount a tool (external MCP tool or routine__*) onto a lifecycle hook slot (before_system, before_wake, before_sleep).",
 				InputSchema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string"},"slot":{"type":"string","enum":["before_system","before_wake","before_sleep"]},"tool":{"type":"string"},"args_template":{"type":"object","properties":{}},"order":{"type":"integer"},"timeout_ms":{"type":"integer"},"max_bytes":{"type":"integer"}},"required":["id","slot","tool"]}`),
 			},
-			contract.ToolSpec{
+			ToolSpec{
 				Name:        toolHooksUnmount,
 				Description: "Unmount a lifecycle hook by ID.",
 				InputSchema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}`),
 			},
-			contract.ToolSpec{
+			ToolSpec{
 				Name:        toolRoutinesDefine,
 				Description: "Define or update a declarative multi-step routine macro exposed as routine__<name>.",
 				InputSchema: json.RawMessage(`{"type":"object","properties":{"name":{"type":"string"},"description":{"type":"string"},"input_schema":{"type":"object","properties":{}},"steps":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"tool":{"type":"string"},"args":{"type":"object","properties":{}},"on_error":{"type":"string","enum":["stop","continue"]}},"required":["tool"]}},"output_template":{"type":"string"}},"required":["name","steps"]}`),
 			},
-			contract.ToolSpec{
+			ToolSpec{
 				Name:        toolRoutinesDelete,
 				Description: "Delete a declarative routine macro by name.",
 				InputSchema: json.RawMessage(`{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}`),
@@ -81,16 +79,16 @@ func (e *Engine) metaToolSpecs() []contract.ToolSpec {
 	return specs
 }
 
-func (e *Engine) callMetaTool(ctx context.Context, name string, args []byte, markTurnRead func([]int64)) (contract.ToolResult, error) {
-	errRes := func(msg string) contract.ToolResult {
-		return contract.ToolResult{Name: name, Content: msg, IsError: true}
+func (e *Engine) callMetaTool(ctx context.Context, name string, args []byte, markTurnRead func([]int64)) (ToolResult, error) {
+	errRes := func(msg string) ToolResult {
+		return ToolResult{Name: name, Content: msg, IsError: true}
 	}
-	jsonRes := func(v any) contract.ToolResult {
+	jsonRes := func(v any) ToolResult {
 		raw, err := json.Marshal(v)
 		if err != nil {
 			return errRes(err.Error())
 		}
-		return contract.ToolResult{Name: name, Content: string(raw)}
+		return ToolResult{Name: name, Content: string(raw)}
 	}
 
 	switch name {
@@ -125,7 +123,7 @@ func (e *Engine) callMetaTool(ctx context.Context, name string, args []byte, mar
 		if p.Limit <= 0 {
 			p.Limit = 20
 		}
-		items, err := e.listInbox(ctx, contract.InboxStatus(p.Status), p.Limit)
+		items, err := e.listInbox(ctx, InboxStatus(p.Status), p.Limit)
 		if err != nil {
 			return errRes(err.Error()), nil
 		}
@@ -140,7 +138,7 @@ func (e *Engine) callMetaTool(ctx context.Context, name string, args []byte, mar
 				return errRes(fmt.Sprintf("invalid args: %v", err)), nil
 			}
 		}
-		hooks, err := e.hooks.List(ctx, contract.HookSlot(p.Slot))
+		hooks, err := e.hooks.List(ctx, HookSlot(p.Slot))
 		if err != nil {
 			return errRes(err.Error()), nil
 		}
@@ -148,9 +146,9 @@ func (e *Engine) callMetaTool(ctx context.Context, name string, args []byte, mar
 
 	case toolHooksMount:
 		if e.cfg.DisableSelfMount {
-			return contract.ToolResult{}, fmt.Errorf("%w: self-mounting hooks is disabled", contract.ErrUnsupported)
+			return ToolResult{}, fmt.Errorf("%w: self-mounting hooks is disabled", ErrUnsupported)
 		}
-		var h contract.HookSpec
+		var h HookSpec
 		if err := json.Unmarshal(args, &h); err != nil {
 			return errRes(fmt.Sprintf("invalid args: %v", err)), nil
 		}
@@ -170,7 +168,7 @@ func (e *Engine) callMetaTool(ctx context.Context, name string, args []byte, mar
 
 	case toolHooksUnmount:
 		if e.cfg.DisableSelfMount {
-			return contract.ToolResult{}, fmt.Errorf("%w: self-unmounting hooks is disabled", contract.ErrUnsupported)
+			return ToolResult{}, fmt.Errorf("%w: self-unmounting hooks is disabled", ErrUnsupported)
 		}
 		var p struct {
 			ID string `json:"id"`
@@ -195,9 +193,9 @@ func (e *Engine) callMetaTool(ctx context.Context, name string, args []byte, mar
 
 	case toolRoutinesDefine:
 		if e.cfg.DisableSelfMount {
-			return contract.ToolResult{}, fmt.Errorf("%w: self-defining routines is disabled", contract.ErrUnsupported)
+			return ToolResult{}, fmt.Errorf("%w: self-defining routines is disabled", ErrUnsupported)
 		}
-		var r contract.RoutineSpec
+		var r RoutineSpec
 		if err := json.Unmarshal(args, &r); err != nil {
 			return errRes(fmt.Sprintf("invalid args: %v", err)), nil
 		}
@@ -208,7 +206,7 @@ func (e *Engine) callMetaTool(ctx context.Context, name string, args []byte, mar
 
 	case toolRoutinesDelete:
 		if e.cfg.DisableSelfMount {
-			return contract.ToolResult{}, fmt.Errorf("%w: self-deleting routines is disabled", contract.ErrUnsupported)
+			return ToolResult{}, fmt.Errorf("%w: self-deleting routines is disabled", ErrUnsupported)
 		}
 		var p struct {
 			Name string `json:"name"`
@@ -222,6 +220,6 @@ func (e *Engine) callMetaTool(ctx context.Context, name string, args []byte, mar
 		return jsonRes(map[string]any{"deleted": p.Name}), nil
 
 	default:
-		return contract.ToolResult{}, fmt.Errorf("%w: %s", ErrToolNotFound, name)
+		return ToolResult{}, fmt.Errorf("%w: %s", ErrToolNotFound, name)
 	}
 }

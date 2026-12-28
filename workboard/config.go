@@ -1,11 +1,13 @@
 package workboard
 
 import (
+	"errors"
 	"fmt"
 	"strings"
-
-	"github.com/SongZihuan/hbot/contract"
 )
+
+// ErrInvalidConfig indicates a workboard Config failed validation.
+var ErrInvalidConfig = errors.New("workboard: invalid config")
 
 // Config holds pure Go configuration for the official starter workboard MCP module.
 type Config struct {
@@ -15,7 +17,7 @@ type Config struct {
 // Validate checks required fields.
 func (c *Config) Validate() error {
 	if strings.TrimSpace(c.Path) == "" {
-		return fmt.Errorf("%w: workboard path is required", contract.ErrInvalidConfig)
+		return fmt.Errorf("%w: workboard path is required", ErrInvalidConfig)
 	}
 	return nil
 }

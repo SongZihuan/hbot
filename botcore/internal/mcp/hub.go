@@ -35,14 +35,14 @@ type EndpointConfig struct {
 	Command      string
 	Args         []string
 	HTTPClient   *http.Client
-	AuthInjector contract.HTTPAuthInjector
-	Embedded     contract.EmbeddedMCPServer
+	AuthInjector core.HTTPAuthInjector
+	Embedded     core.EmbeddedMCPServer
 }
 
 // HubOptions configures a Hub.
 type HubOptions struct {
 	Registry     *core.CapabilityRegistry
-	Memory       contract.MemoryStore
+	Memory       core.MemoryStore
 	PollInterval time.Duration
 	PollWaitSec  int
 	Logger       *slog.Logger
@@ -110,7 +110,7 @@ func (h *Hub) Start(ctx context.Context) error {
 
 func (h *Hub) connectEndpoint(ctx context.Context, cfg EndpointConfig) error {
 	if strings.TrimSpace(cfg.ID) == "" {
-		return fmt.Errorf("%w: endpoint ID is required", contract.ErrInvalidConfig)
+		return fmt.Errorf("%w: endpoint ID is required", core.ErrInvalidConfig)
 	}
 	epID := cfg.ID
 
@@ -193,7 +193,7 @@ func (h *Hub) buildTransport(ctx context.Context, cfg EndpointConfig) (mcp.Trans
 	switch cfg.Kind {
 	case EndpointEmbedded:
 		if cfg.Embedded == nil {
-			return nil, fmt.Errorf("%w: embedded server is nil", contract.ErrInvalidConfig)
+			return nil, fmt.Errorf("%w: embedded server is nil", core.ErrInvalidConfig)
 		}
 		c1, c2 := net.Pipe()
 		h.wg.Add(1)
@@ -207,13 +207,13 @@ func (h *Hub) buildTransport(ctx context.Context, cfg EndpointConfig) (mcp.Trans
 		return &mcp.IOTransport{Reader: c2, Writer: c2}, nil
 	case EndpointStdio:
 		if strings.TrimSpace(cfg.Command) == "" {
-			return nil, fmt.Errorf("%w: stdio command is required", contract.ErrInvalidConfig)
+			return nil, fmt.Errorf("%w: stdio command is required", core.ErrInvalidConfig)
 		}
 		cmd := exec.CommandContext(ctx, cfg.Command, cfg.Args...)
 		return &mcp.CommandTransport{Command: cmd}, nil
 	case EndpointHTTP:
 		if strings.TrimSpace(cfg.URL) == "" {
-			return nil, fmt.Errorf("%w: http url is required", contract.ErrInvalidConfig)
+			return nil, fmt.Errorf("%w: http url is required", core.ErrInvalidConfig)
 		}
 		hc := cloneHTTPClient(cfg.HTTPClient)
 		if cfg.AuthInjector != nil {
@@ -228,7 +228,7 @@ func (h *Hub) buildTransport(ctx context.Context, cfg EndpointConfig) (mcp.Trans
 			HTTPClient: hc,
 		}, nil
 	default:
-		return nil, fmt.Errorf("%w: unknown endpoint kind %q", contract.ErrInvalidConfig, cfg.Kind)
+		return nil, fmt.Errorf("%w: unknown endpoint kind %q", core.ErrInvalidConfig, cfg.Kind)
 	}
 }
 
@@ -241,7 +241,7 @@ func cloneHTTPClient(src *http.Client) *http.Client {
 }
 
 func (h *Hub) refreshTools(ctx context.Context, endpointID string, cs *mcp.ClientSession) error {
-	var specs []contract.ToolSpec
+	var specs []core.ToolSpec
 	cursor := ""
 	for {
 		res, err := cs.ListTools(ctx, &mcp.ListToolsParams{Cursor: cursor})
@@ -255,7 +255,7 @@ func (h *Hub) refreshTools(ctx context.Context, endpointID string, cs *mcp.Clien
 					schema = raw
 				}
 			}
-			specs = append(specs, contract.ToolSpec{
+			specs = append(specs, core.ToolSpec{
 				Name:        t.Name,
 				Description: t.Description,
 				InputSchema: schema,
@@ -396,27 +396,27 @@ func (h *Hub) enqueueEvent(ctx context.Context, endpointID string, env contract.
 }
 
 // ListTools returns all discovered qualified tool specs across endpoints.
-func (h *Hub) ListTools() []contract.ToolSpec {
+func (h *Hub) ListTools() []core.ToolSpec {
 	return h.registry.ToolSpecs()
 }
 
 // CallTool invokes a qualified tool name on its owning MCP endpoint.
-func (h *Hub) CallTool(ctx context.Context, qualifiedName string, args []byte) (contract.ToolResult, error) {
+func (h *Hub) CallTool(ctx context.Context, qualifiedName string, args []byte) (core.ToolResult, error) {
 	binding, err := h.registry.Resolve(qualifiedName)
 	if err != nil {
-		return contract.ToolResult{}, err
+		return core.ToolResult{}, err
 	}
 	h.mu.RLock()
 	handle, ok := h.handles[binding.EndpointID]
 	h.mu.RUnlock()
 	if !ok {
-		return contract.ToolResult{}, fmt.Errorf("%w: endpoint %s not connected", contract.ErrNotFound, binding.EndpointID)
+		return core.ToolResult{}, fmt.Errorf("%w: endpoint %s not connected", core.ErrNotFound, binding.EndpointID)
 	}
 
 	var parsedArgs any = map[string]any{}
 	if len(args) > 0 {
 		if err := json.Unmarshal(args, &parsedArgs); err != nil {
-			return contract.ToolResult{
+			return core.ToolResult{
 				Name:    qualifiedName,
 				Content: fmt.Sprintf("invalid tool arguments JSON: %v", err),
 				IsError: true,
@@ -429,9 +429,9 @@ func (h *Hub) CallTool(ctx context.Context, qualifiedName string, args []byte) (
 		Arguments: parsedArgs,
 	})
 	if err != nil {
-		return contract.ToolResult{}, err
+		return core.ToolResult{}, err
 	}
-	return contract.ToolResult{
+	return core.ToolResult{
 		Name:    qualifiedName,
 		Content: extractToolText(res),
 		IsError: res.IsError,

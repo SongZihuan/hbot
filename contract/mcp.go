@@ -1,25 +1,11 @@
+// Package contract holds only the stdlib-only SEP-3415 MCP events wire-protocol
+// constants and payload definitions shared across MCP servers and botcore/internal/mcp.
 package contract
 
 import (
-	"context"
 	"encoding/json"
-	"io"
-	"net/http"
 	"time"
 )
-
-// EmbeddedMCPServer is implemented by optional in-process modules (such as telegram/)
-// that expose a standard MCP server over a bidirectional byte stream (e.g. net.Pipe).
-type EmbeddedMCPServer interface {
-	Name() string
-	ServeStream(ctx context.Context, rw io.ReadWriteCloser) error
-}
-
-// HTTPAuthInjector wraps an http.RoundTripper so credentials held in the host vault
-// are injected strictly at the transport boundary and never enter reasoning context.
-type HTTPAuthInjector interface {
-	RoundTripper(base http.RoundTripper) http.RoundTripper
-}
 
 // SEP-3415 io.modelcontextprotocol/events (Beta) protocol constants.
 const (

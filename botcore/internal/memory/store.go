@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SongZihuan/hbot/contract"
+	"github.com/SongZihuan/hbot/botcore/internal/core"
 	_ "modernc.org/sqlite"
 )
 
@@ -30,7 +30,7 @@ type Manifest struct {
 	UpdatedAt     time.Time `json:"updated_at"`
 }
 
-// SQLiteStore implements contract.MemoryStore backed by state.db (WAL mode).
+// SQLiteStore implements core.MemoryStore backed by state.db (WAL mode).
 // Markdown files under <dataDir>/memory/ are owned by the notes starter MCP server.
 type SQLiteStore struct {
 	botID   string
@@ -41,10 +41,10 @@ type SQLiteStore struct {
 // Open opens (or initializes/migrates) a single-mind bot's light state bundle under dataDir.
 func Open(botID, dataDir string) (*SQLiteStore, error) {
 	if strings.TrimSpace(botID) == "" {
-		return nil, fmt.Errorf("%w: botID is required", contract.ErrInvalidConfig)
+		return nil, fmt.Errorf("%w: botID is required", core.ErrInvalidConfig)
 	}
 	if strings.TrimSpace(dataDir) == "" {
-		return nil, fmt.Errorf("%w: dataDir is required", contract.ErrInvalidConfig)
+		return nil, fmt.Errorf("%w: dataDir is required", core.ErrInvalidConfig)
 	}
 	memDir := filepath.Join(dataDir, memoryDirName)
 	if err := os.MkdirAll(memDir, 0o700); err != nil {
@@ -187,7 +187,7 @@ func (s *SQLiteStore) initSchema(ctx context.Context) error {
 	return nil
 }
 
-func (s *SQLiteStore) AppendTimeline(ctx context.Context, msg contract.Message) (int64, error) {
+func (s *SQLiteStore) AppendTimeline(ctx context.Context, msg core.Message) (int64, error) {
 	var tcJSON, trJSON []byte
 	var err error
 	if len(msg.ToolCalls) > 0 {
@@ -221,7 +221,7 @@ func (s *SQLiteStore) AppendTimeline(ctx context.Context, msg contract.Message) 
 	return id, nil
 }
 
-func (s *SQLiteStore) ListActiveTimeline(ctx context.Context, limit int) ([]contract.Message, error) {
+func (s *SQLiteStore) ListActiveTimeline(ctx context.Context, limit int) ([]core.Message, error) {
 	var rows *sql.Rows
 	var err error
 	if limit > 0 {
@@ -243,16 +243,16 @@ func (s *SQLiteStore) ListActiveTimeline(ctx context.Context, limit int) ([]cont
 	}
 	defer func() { _ = rows.Close() }()
 
-	var out []contract.Message
+	var out []core.Message
 	for rows.Next() {
 		var id int64
 		var role, content, tcJSON, trJSON, createdStr string
 		if err := rows.Scan(&id, &role, &content, &tcJSON, &trJSON, &createdStr); err != nil {
 			return nil, fmt.Errorf("memory: scan timeline: %w", err)
 		}
-		m := contract.Message{
+		m := core.Message{
 			ID:      id,
-			Role:    contract.Role(role),
+			Role:    core.Role(role),
 			Content: content,
 		}
 		if tcJSON != "" {
@@ -261,7 +261,7 @@ func (s *SQLiteStore) ListActiveTimeline(ctx context.Context, limit int) ([]cont
 			}
 		}
 		if trJSON != "" {
-			var tr contract.ToolResult
+			var tr core.ToolResult
 			if err := json.Unmarshal([]byte(trJSON), &tr); err != nil {
 				return nil, fmt.Errorf("memory: unmarshal tool_result: %w", err)
 			}
@@ -278,7 +278,7 @@ func (s *SQLiteStore) ListActiveTimeline(ctx context.Context, limit int) ([]cont
 	return out, nil
 }
 
-func (s *SQLiteStore) CompactTimeline(ctx context.Context, upToID int64, summary contract.TimelineSummary) error {
+func (s *SQLiteStore) CompactTimeline(ctx context.Context, upToID int64, summary core.TimelineSummary) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("memory: begin compact tx: %w", err)
@@ -314,8 +314,8 @@ func (s *SQLiteStore) CompactTimeline(ctx context.Context, upToID int64, summary
 	return nil
 }
 
-func (s *SQLiteStore) LoadSummary(ctx context.Context) (*contract.TimelineSummary, error) {
-	var sum contract.TimelineSummary
+func (s *SQLiteStore) LoadSummary(ctx context.Context) (*core.TimelineSummary, error) {
+	var sum core.TimelineSummary
 	var updatedStr string
 	err := s.db.QueryRowContext(ctx,
 		`SELECT summary, compacted_up_to, step_count, updated_at FROM timeline_summary WHERE id = 1`,
@@ -332,7 +332,7 @@ func (s *SQLiteStore) LoadSummary(ctx context.Context) (*contract.TimelineSummar
 	return &sum, nil
 }
 
-func (s *SQLiteStore) EnqueueInbox(ctx context.Context, ev contract.InboxEvent) (int64, bool, error) {
+func (s *SQLiteStore) EnqueueInbox(ctx context.Context, ev core.InboxEvent) (int64, bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, false, fmt.Errorf("memory: begin inbox tx: %w", err)
@@ -341,7 +341,7 @@ func (s *SQLiteStore) EnqueueInbox(ctx context.Context, ev contract.InboxEvent) 
 
 	status := ev.Status
 	if status == "" {
-		status = contract.InboxUnread
+		status = core.InboxUnread
 	}
 	eventTime := ev.Timestamp
 	if eventTime.IsZero() {
@@ -373,7 +373,7 @@ func (s *SQLiteStore) EnqueueInbox(ctx context.Context, ev contract.InboxEvent) 
 	}
 
 	if ev.Cursor != "" && ev.EventName != "" {
-		if err := upsertCursorTx(ctx, tx, contract.EventCursor{
+		if err := upsertCursorTx(ctx, tx, core.EventCursor{
 			EndpointID: ev.EndpointID,
 			EventName:  ev.EventName,
 			Cursor:     ev.Cursor,
@@ -400,7 +400,7 @@ func (s *SQLiteStore) EnqueueInbox(ctx context.Context, ev contract.InboxEvent) 
 	return id, true, nil
 }
 
-func (s *SQLiteStore) ListInbox(ctx context.Context, status contract.InboxStatus, limit int) ([]contract.InboxEvent, error) {
+func (s *SQLiteStore) ListInbox(ctx context.Context, status core.InboxStatus, limit int) ([]core.InboxEvent, error) {
 	var rows *sql.Rows
 	var err error
 	if status == "" {
@@ -429,9 +429,9 @@ func (s *SQLiteStore) ListInbox(ctx context.Context, status contract.InboxStatus
 	}
 	defer func() { _ = rows.Close() }()
 
-	var out []contract.InboxEvent
+	var out []core.InboxEvent
 	for rows.Next() {
-		var ev contract.InboxEvent
+		var ev core.InboxEvent
 		var rawData, statusStr, eventTimeStr, receivedStr string
 		if err := rows.Scan(
 			&ev.ID, &ev.EndpointID, &ev.EventID, &ev.EventName, &ev.Cursor,
@@ -440,7 +440,7 @@ func (s *SQLiteStore) ListInbox(ctx context.Context, status contract.InboxStatus
 		); err != nil {
 			return nil, fmt.Errorf("memory: scan inbox: %w", err)
 		}
-		ev.Status = contract.InboxStatus(statusStr)
+		ev.Status = core.InboxStatus(statusStr)
 		if rawData != "" {
 			ev.RawData = json.RawMessage(rawData)
 		}
@@ -470,7 +470,7 @@ func (s *SQLiteStore) MarkInboxRead(ctx context.Context, ids []int64) error {
 
 	for _, id := range ids {
 		if _, err := tx.ExecContext(ctx,
-			`UPDATE inbox SET status = ? WHERE id = ?`, string(contract.InboxRead), id,
+			`UPDATE inbox SET status = ? WHERE id = ?`, string(core.InboxRead), id,
 		); err != nil {
 			return fmt.Errorf("memory: mark inbox read %d: %w", id, err)
 		}
@@ -501,13 +501,13 @@ func (s *SQLiteStore) RecordInboxFailure(ctx context.Context, ids []int64, errMs
 			return fmt.Errorf("memory: read inbox attempts %d: %w", id, err)
 		}
 		attempts++
-		nextStatus := contract.InboxUnread
+		nextStatus := core.InboxUnread
 		if maxAttempts > 0 && attempts >= maxAttempts {
-			nextStatus = contract.InboxDead
+			nextStatus = core.InboxDead
 		}
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE inbox SET attempts = ?, last_error = ?, status = ? WHERE id = ? AND status != ?`,
-			attempts, errMsg, string(nextStatus), id, string(contract.InboxRead),
+			attempts, errMsg, string(nextStatus), id, string(core.InboxRead),
 		); err != nil {
 			return fmt.Errorf("memory: update inbox failure %d: %w", id, err)
 		}
@@ -533,11 +533,11 @@ func (s *SQLiteStore) GetEventCursor(ctx context.Context, endpointID, eventName 
 	return cursor, nil
 }
 
-func (s *SQLiteStore) SaveEventCursor(ctx context.Context, cursor contract.EventCursor) error {
+func (s *SQLiteStore) SaveEventCursor(ctx context.Context, cursor core.EventCursor) error {
 	return upsertCursorExec(ctx, s.db, cursor)
 }
 
-func upsertCursorTx(ctx context.Context, tx *sql.Tx, cursor contract.EventCursor) error {
+func upsertCursorTx(ctx context.Context, tx *sql.Tx, cursor core.EventCursor) error {
 	ts := cursor.UpdatedAt
 	if ts.IsZero() {
 		ts = time.Now().UTC()
@@ -556,7 +556,7 @@ func upsertCursorTx(ctx context.Context, tx *sql.Tx, cursor contract.EventCursor
 	return nil
 }
 
-func upsertCursorExec(ctx context.Context, db *sql.DB, cursor contract.EventCursor) error {
+func upsertCursorExec(ctx context.Context, db *sql.DB, cursor core.EventCursor) error {
 	ts := cursor.UpdatedAt
 	if ts.IsZero() {
 		ts = time.Now().UTC()
@@ -575,15 +575,15 @@ func upsertCursorExec(ctx context.Context, db *sql.DB, cursor contract.EventCurs
 	return nil
 }
 
-func (s *SQLiteStore) PutHook(ctx context.Context, h contract.HookSpec) error {
+func (s *SQLiteStore) PutHook(ctx context.Context, h core.HookSpec) error {
 	if strings.TrimSpace(h.ID) == "" {
-		return fmt.Errorf("%w: hook id is required", contract.ErrInvalidConfig)
+		return fmt.Errorf("%w: hook id is required", core.ErrInvalidConfig)
 	}
 	if !h.Slot.Valid() {
-		return fmt.Errorf("%w: invalid hook slot %q", contract.ErrInvalidConfig, h.Slot)
+		return fmt.Errorf("%w: invalid hook slot %q", core.ErrInvalidConfig, h.Slot)
 	}
 	if strings.TrimSpace(h.Tool) == "" {
-		return fmt.Errorf("%w: hook tool is required", contract.ErrInvalidConfig)
+		return fmt.Errorf("%w: hook tool is required", core.ErrInvalidConfig)
 	}
 	args := "{}"
 	if len(h.ArgsTemplate) > 0 {
@@ -619,7 +619,7 @@ func (s *SQLiteStore) DeleteHook(ctx context.Context, id string) error {
 	return nil
 }
 
-func (s *SQLiteStore) ListHooks(ctx context.Context, slot contract.HookSlot) ([]contract.HookSpec, error) {
+func (s *SQLiteStore) ListHooks(ctx context.Context, slot core.HookSlot) ([]core.HookSpec, error) {
 	var rows *sql.Rows
 	var err error
 	if slot == "" {
@@ -636,14 +636,14 @@ func (s *SQLiteStore) ListHooks(ctx context.Context, slot contract.HookSlot) ([]
 	}
 	defer func() { _ = rows.Close() }()
 
-	var out []contract.HookSpec
+	var out []core.HookSpec
 	for rows.Next() {
-		var h contract.HookSpec
+		var h core.HookSpec
 		var slotStr, argsStr, updatedStr string
 		if err := rows.Scan(&h.ID, &slotStr, &h.Tool, &argsStr, &h.Order, &h.TimeoutMs, &h.MaxBytes, &updatedStr); err != nil {
 			return nil, fmt.Errorf("memory: scan hook: %w", err)
 		}
-		h.Slot = contract.HookSlot(slotStr)
+		h.Slot = core.HookSlot(slotStr)
 		if argsStr != "" {
 			h.ArgsTemplate = json.RawMessage(argsStr)
 		}
@@ -658,9 +658,9 @@ func (s *SQLiteStore) ListHooks(ctx context.Context, slot contract.HookSlot) ([]
 	return out, nil
 }
 
-func (s *SQLiteStore) PutRoutine(ctx context.Context, r contract.RoutineSpec) error {
+func (s *SQLiteStore) PutRoutine(ctx context.Context, r core.RoutineSpec) error {
 	if strings.TrimSpace(r.Name) == "" {
-		return fmt.Errorf("%w: routine name is required", contract.ErrInvalidConfig)
+		return fmt.Errorf("%w: routine name is required", core.ErrInvalidConfig)
 	}
 	schema := "{}"
 	if len(r.InputSchema) > 0 {
@@ -698,7 +698,7 @@ func (s *SQLiteStore) DeleteRoutine(ctx context.Context, name string) error {
 	return nil
 }
 
-func (s *SQLiteStore) ListRoutines(ctx context.Context) ([]contract.RoutineSpec, error) {
+func (s *SQLiteStore) ListRoutines(ctx context.Context) ([]core.RoutineSpec, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT name, description, input_schema, steps_json, output_template, updated_at
 		 FROM routines ORDER BY name ASC`)
@@ -707,9 +707,9 @@ func (s *SQLiteStore) ListRoutines(ctx context.Context) ([]contract.RoutineSpec,
 	}
 	defer func() { _ = rows.Close() }()
 
-	var out []contract.RoutineSpec
+	var out []core.RoutineSpec
 	for rows.Next() {
-		var r contract.RoutineSpec
+		var r core.RoutineSpec
 		var schemaStr, stepsStr, updatedStr string
 		if err := rows.Scan(&r.Name, &r.Description, &schemaStr, &stepsStr, &r.OutputTemplate, &updatedStr); err != nil {
 			return nil, fmt.Errorf("memory: scan routine: %w", err)

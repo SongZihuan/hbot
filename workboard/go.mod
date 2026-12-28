@@ -2,10 +2,7 @@ module github.com/SongZihuan/hbot/workboard
 
 go 1.27.5
 
-require (
-	github.com/SongZihuan/hbot/contract v0.0.0
-	github.com/modelcontextprotocol/go-sdk v1.8.0
-)
+require github.com/modelcontextprotocol/go-sdk v1.8.0
 
 require (
 	github.com/google/jsonschema-go v0.4.3 // indirect
@@ -18,5 +15,3 @@ require (
 	golang.org/x/time v0.15.0 // indirect
 	golang.org/x/tools v0.52.0 // indirect
 )
-
-replace github.com/SongZihuan/hbot/contract => ../contract

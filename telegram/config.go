@@ -1,14 +1,16 @@
 package telegram
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
 	"time"
-
-	"github.com/SongZihuan/hbot/contract"
 )
+
+// ErrInvalidConfig indicates a telegram Config failed validation.
+var ErrInvalidConfig = errors.New("telegram: invalid config")
 
 // Config holds pure Go configuration for the official starter Telegram MCP module.
 type Config struct {
@@ -24,7 +26,7 @@ type Config struct {
 // Validate checks required fields and applies safe defaults.
 func (c *Config) Validate() error {
 	if strings.TrimSpace(c.BotToken) == "" {
-		return fmt.Errorf("%w: telegram bot token is required", contract.ErrInvalidConfig)
+		return fmt.Errorf("%w: telegram bot token is required", ErrInvalidConfig)
 	}
 	if c.EventBufferSize <= 0 {
 		c.EventBufferSize = 512

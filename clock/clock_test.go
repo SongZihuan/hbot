@@ -12,7 +12,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func connectEmbedded(t *testing.T, ctx context.Context, srv contract.EmbeddedMCPServer) (*mcp.ClientSession, func()) {
+func connectEmbedded(t *testing.T, ctx context.Context, srv *Server) (*mcp.ClientSession, func()) {
 	t.Helper()
 	c1, c2 := net.Pipe()
 	done := make(chan error, 1)

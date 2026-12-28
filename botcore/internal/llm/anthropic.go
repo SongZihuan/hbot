@@ -6,14 +6,14 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/SongZihuan/hbot/contract"
+	"github.com/SongZihuan/hbot/botcore/internal/core"
 	"github.com/anthropics/anthropic-sdk-go/v2"
 	"github.com/anthropics/anthropic-sdk-go/v2/option"
 )
 
 const defaultAnthropicMaxTokens = 4096
 
-// AnthropicAdapter wraps github.com/anthropics/anthropic-sdk-go/v2 as a contract.Model.
+// AnthropicAdapter wraps github.com/anthropics/anthropic-sdk-go/v2 as a core.Model.
 type AnthropicAdapter struct {
 	client    anthropic.Client
 	model     string
@@ -23,7 +23,7 @@ type AnthropicAdapter struct {
 // NewAnthropic constructs a native Anthropic Messages API adapter.
 func NewAnthropic(cfg Config) (*AnthropicAdapter, error) {
 	if strings.TrimSpace(cfg.Model) == "" {
-		return nil, fmt.Errorf("%w: anthropic model is required", contract.ErrInvalidConfig)
+		return nil, fmt.Errorf("%w: anthropic model is required", core.ErrInvalidConfig)
 	}
 	hc := cloneHTTPClient(cfg.HTTPClient, cfg.AuthInjector)
 	opts := []option.RequestOption{
@@ -46,7 +46,7 @@ func NewAnthropic(cfg Config) (*AnthropicAdapter, error) {
 }
 
 // Generate calls the native Anthropic Messages API.
-func (a *AnthropicAdapter) Generate(ctx context.Context, req contract.ModelRequest) (*contract.ModelResponse, error) {
+func (a *AnthropicAdapter) Generate(ctx context.Context, req core.ModelRequest) (*core.ModelResponse, error) {
 	maxTok := req.MaxTokens
 	if maxTok <= 0 {
 		maxTok = a.maxTokens
@@ -55,9 +55,9 @@ func (a *AnthropicAdapter) Generate(ctx context.Context, req contract.ModelReque
 	msgs := make([]anthropic.MessageParam, 0, len(req.Messages))
 	for _, m := range req.Messages {
 		switch m.Role {
-		case contract.RoleUser:
+		case core.RoleUser:
 			msgs = append(msgs, anthropic.NewUserMessage(anthropic.NewTextBlock(m.Content)))
-		case contract.RoleAssistant:
+		case core.RoleAssistant:
 			blocks := make([]anthropic.ContentBlockParamUnion, 0, len(m.ToolCalls)+1)
 			if m.Content != "" {
 				blocks = append(blocks, anthropic.NewTextBlock(m.Content))
@@ -72,7 +72,7 @@ func (a *AnthropicAdapter) Generate(ctx context.Context, req contract.ModelReque
 			if len(blocks) > 0 {
 				msgs = append(msgs, anthropic.NewAssistantMessage(blocks...))
 			}
-		case contract.RoleTool:
+		case core.RoleTool:
 			if m.ToolResult != nil {
 				msgs = append(msgs, anthropic.NewUserMessage(
 					anthropic.NewToolResultBlock(m.ToolResult.ToolCallID, m.ToolResult.Content, m.ToolResult.IsError),
@@ -116,13 +116,13 @@ func (a *AnthropicAdapter) Generate(ctx context.Context, req contract.ModelReque
 		return nil, fmt.Errorf("llm/anthropic messages: %w", err)
 	}
 
-	out := &contract.ModelResponse{
-		Usage: contract.Usage{
+	out := &core.ModelResponse{
+		Usage: core.Usage{
 			InputTokens:  int(resp.Usage.InputTokens),
 			OutputTokens: int(resp.Usage.OutputTokens),
 			TotalTokens:  int(resp.Usage.InputTokens + resp.Usage.OutputTokens),
 		},
-		StopReason: contract.StopReasonEndTurn,
+		StopReason: core.StopReasonEndTurn,
 	}
 	var texts []string
 	for _, block := range resp.Content {
@@ -132,7 +132,7 @@ func (a *AnthropicAdapter) Generate(ctx context.Context, req contract.ModelReque
 				texts = append(texts, block.Text)
 			}
 		case "tool_use":
-			out.ToolCalls = append(out.ToolCalls, contract.ToolCall{
+			out.ToolCalls = append(out.ToolCalls, core.ToolCall{
 				ID:        block.ID,
 				Name:      block.Name,
 				Arguments: normalizeJSONRaw(string(block.Input)),
@@ -142,11 +142,11 @@ func (a *AnthropicAdapter) Generate(ctx context.Context, req contract.ModelReque
 	out.Content = strings.Join(texts, "\n")
 	switch string(resp.StopReason) {
 	case "tool_use":
-		out.StopReason = contract.StopReasonToolUse
+		out.StopReason = core.StopReasonToolUse
 	case "max_tokens":
-		out.StopReason = contract.StopReasonMaxTokens
+		out.StopReason = core.StopReasonMaxTokens
 	case "stop_sequence":
-		out.StopReason = contract.StopReasonStopSequence
+		out.StopReason = core.StopReasonStopSequence
 	}
 	return out, nil
 }

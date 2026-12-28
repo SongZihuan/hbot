@@ -45,7 +45,7 @@ type sendMessageArgs struct {
 }
 
 // Server wraps a go-telegram/bot client as a standard MCP + SEP-3415 Events server.
-// It implements contract.EmbeddedMCPServer for in-process mounting into hbot and
+// It supports in-process mounting over bidirectional streams via Name/ServeStream and
 // also supports standalone stdio execution via ServeStdio.
 type Server struct {
 	cfg     Config
@@ -118,11 +118,10 @@ func New(cfg Config) (*Server, error) {
 	return s, nil
 }
 
-// Name implements contract.EmbeddedMCPServer.
+// Name returns the MCP server identifier.
 func (s *Server) Name() string { return "telegram" }
 
-// ServeStream implements contract.EmbeddedMCPServer, starting Telegram polling
-// alongside the MCP session over rw until ctx is cancelled.
+// ServeStream serves Telegram MCP traffic and starts polling over rw until ctx is cancelled.
 func (s *Server) ServeStream(ctx context.Context, rw io.ReadWriteCloser) error {
 	return s.serve(ctx, &mcp.IOTransport{Reader: rw, Writer: rw})
 }

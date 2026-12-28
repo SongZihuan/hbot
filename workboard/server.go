@@ -13,11 +13,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/SongZihuan/hbot/contract"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
-
-var _ contract.EmbeddedMCPServer = (*Server)(nil)
 
 // WorkItem represents a single tracked task on the bot's workboard.
 type WorkItem struct {
@@ -97,10 +94,10 @@ func New(cfg Config) (*Server, error) {
 	return s, nil
 }
 
-// Name implements contract.EmbeddedMCPServer.
+// Name returns the MCP server identifier.
 func (s *Server) Name() string { return "workboard" }
 
-// ServeStream implements contract.EmbeddedMCPServer.
+// ServeStream serves the workboard MCP server over rw until ctx is cancelled.
 func (s *Server) ServeStream(ctx context.Context, rw io.ReadWriteCloser) error {
 	ss, err := s.mcpSrv.Connect(ctx, &mcp.IOTransport{Reader: rw, Writer: rw}, nil)
 	if err != nil {

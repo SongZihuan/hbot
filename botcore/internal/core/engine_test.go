@@ -11,16 +11,15 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/SongZihuan/hbot/contract"
 )
 
 type scriptModel struct {
 	mu    sync.Mutex
 	calls int
-	fn    func(ctx context.Context, step int, req contract.ModelRequest) (*contract.ModelResponse, error)
+	fn    func(ctx context.Context, step int, req ModelRequest) (*ModelResponse, error)
 }
 
-func (m *scriptModel) Generate(ctx context.Context, req contract.ModelRequest) (*contract.ModelResponse, error) {
+func (m *scriptModel) Generate(ctx context.Context, req ModelRequest) (*ModelResponse, error) {
 	m.mu.Lock()
 	m.calls++
 	step := m.calls
@@ -35,16 +34,16 @@ func (m *scriptModel) callCount() int {
 }
 
 type fakeHub struct {
-	tools  []contract.ToolSpec
+	tools  []ToolSpec
 	events chan IncomingEvent
-	callFn func(ctx context.Context, name string, args []byte) (contract.ToolResult, error)
+	callFn func(ctx context.Context, name string, args []byte) (ToolResult, error)
 }
 
 func (h *fakeHub) Start(_ context.Context) error  { return nil }
-func (h *fakeHub) ListTools() []contract.ToolSpec { return h.tools }
-func (h *fakeHub) CallTool(ctx context.Context, name string, args []byte) (contract.ToolResult, error) {
+func (h *fakeHub) ListTools() []ToolSpec { return h.tools }
+func (h *fakeHub) CallTool(ctx context.Context, name string, args []byte) (ToolResult, error) {
 	if h.callFn == nil {
-		return contract.ToolResult{Name: name, Content: "ok"}, nil
+		return ToolResult{Name: name, Content: "ok"}, nil
 	}
 	return h.callFn(ctx, name, args)
 }
@@ -54,25 +53,25 @@ func (h *fakeHub) Close() error                 { return nil }
 type fakeMemoryStore struct {
 	mu       sync.Mutex
 	nextID   int64
-	timeline []contract.Message
-	summary  *contract.TimelineSummary
-	inbox    []contract.InboxEvent
+	timeline []Message
+	summary  *TimelineSummary
+	inbox    []InboxEvent
 	seen     map[string]bool
 	cursors  map[string]string
-	hooks    map[string]contract.HookSpec
-	routines map[string]contract.RoutineSpec
+	hooks    map[string]HookSpec
+	routines map[string]RoutineSpec
 }
 
 func newFakeMemoryStore() *fakeMemoryStore {
 	return &fakeMemoryStore{
 		seen:     make(map[string]bool),
 		cursors:  make(map[string]string),
-		hooks:    make(map[string]contract.HookSpec),
-		routines: make(map[string]contract.RoutineSpec),
+		hooks:    make(map[string]HookSpec),
+		routines: make(map[string]RoutineSpec),
 	}
 }
 
-func (s *fakeMemoryStore) AppendTimeline(_ context.Context, msg contract.Message) (int64, error) {
+func (s *fakeMemoryStore) AppendTimeline(_ context.Context, msg Message) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.nextID++
@@ -81,22 +80,22 @@ func (s *fakeMemoryStore) AppendTimeline(_ context.Context, msg contract.Message
 	return msg.ID, nil
 }
 
-func (s *fakeMemoryStore) ListActiveTimeline(_ context.Context, limit int) ([]contract.Message, error) {
+func (s *fakeMemoryStore) ListActiveTimeline(_ context.Context, limit int) ([]Message, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	msgs := s.timeline
 	if limit > 0 && len(msgs) > limit {
 		msgs = msgs[len(msgs)-limit:]
 	}
-	out := make([]contract.Message, len(msgs))
+	out := make([]Message, len(msgs))
 	copy(out, msgs)
 	return out, nil
 }
 
-func (s *fakeMemoryStore) CompactTimeline(_ context.Context, upToID int64, summary contract.TimelineSummary) error {
+func (s *fakeMemoryStore) CompactTimeline(_ context.Context, upToID int64, summary TimelineSummary) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	kept := make([]contract.Message, 0, len(s.timeline))
+	kept := make([]Message, 0, len(s.timeline))
 	for _, m := range s.timeline {
 		if m.ID > upToID {
 			kept = append(kept, m)
@@ -108,7 +107,7 @@ func (s *fakeMemoryStore) CompactTimeline(_ context.Context, upToID int64, summa
 	return nil
 }
 
-func (s *fakeMemoryStore) LoadSummary(_ context.Context) (*contract.TimelineSummary, error) {
+func (s *fakeMemoryStore) LoadSummary(_ context.Context) (*TimelineSummary, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.summary == nil {
@@ -118,7 +117,7 @@ func (s *fakeMemoryStore) LoadSummary(_ context.Context) (*contract.TimelineSumm
 	return &cp, nil
 }
 
-func (s *fakeMemoryStore) EnqueueInbox(_ context.Context, ev contract.InboxEvent) (int64, bool, error) {
+func (s *fakeMemoryStore) EnqueueInbox(_ context.Context, ev InboxEvent) (int64, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if ev.Cursor != "" && ev.EventName != "" {
@@ -133,15 +132,15 @@ func (s *fakeMemoryStore) EnqueueInbox(_ context.Context, ev contract.InboxEvent
 	}
 	s.nextID++
 	ev.ID = s.nextID
-	ev.Status = contract.InboxUnread
+	ev.Status = InboxUnread
 	s.inbox = append(s.inbox, ev)
 	return ev.ID, true, nil
 }
 
-func (s *fakeMemoryStore) ListInbox(_ context.Context, status contract.InboxStatus, limit int) ([]contract.InboxEvent, error) {
+func (s *fakeMemoryStore) ListInbox(_ context.Context, status InboxStatus, limit int) ([]InboxEvent, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var out []contract.InboxEvent
+	var out []InboxEvent
 	for _, ev := range s.inbox {
 		if status == "" || ev.Status == status {
 			out = append(out, ev)
@@ -162,7 +161,7 @@ func (s *fakeMemoryStore) MarkInboxRead(_ context.Context, ids []int64) error {
 	}
 	for i := range s.inbox {
 		if set[s.inbox[i].ID] {
-			s.inbox[i].Status = contract.InboxRead
+			s.inbox[i].Status = InboxRead
 		}
 	}
 	return nil
@@ -176,13 +175,13 @@ func (s *fakeMemoryStore) RecordInboxFailure(_ context.Context, ids []int64, err
 		set[id] = true
 	}
 	for i := range s.inbox {
-		if !set[s.inbox[i].ID] || s.inbox[i].Status == contract.InboxRead {
+		if !set[s.inbox[i].ID] || s.inbox[i].Status == InboxRead {
 			continue
 		}
 		s.inbox[i].Attempts++
 		s.inbox[i].LastError = errMsg
 		if maxAttempts > 0 && s.inbox[i].Attempts >= maxAttempts {
-			s.inbox[i].Status = contract.InboxDead
+			s.inbox[i].Status = InboxDead
 		}
 	}
 	return nil
@@ -194,14 +193,14 @@ func (s *fakeMemoryStore) GetEventCursor(_ context.Context, endpointID, eventNam
 	return s.cursors[endpointID+"\x00"+eventName], nil
 }
 
-func (s *fakeMemoryStore) SaveEventCursor(_ context.Context, cursor contract.EventCursor) error {
+func (s *fakeMemoryStore) SaveEventCursor(_ context.Context, cursor EventCursor) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.cursors[cursor.EndpointID+"\x00"+cursor.EventName] = cursor.Cursor
 	return nil
 }
 
-func (s *fakeMemoryStore) PutHook(_ context.Context, h contract.HookSpec) error {
+func (s *fakeMemoryStore) PutHook(_ context.Context, h HookSpec) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.hooks[h.ID] = h
@@ -215,10 +214,10 @@ func (s *fakeMemoryStore) DeleteHook(_ context.Context, id string) error {
 	return nil
 }
 
-func (s *fakeMemoryStore) ListHooks(_ context.Context, slot contract.HookSlot) ([]contract.HookSpec, error) {
+func (s *fakeMemoryStore) ListHooks(_ context.Context, slot HookSlot) ([]HookSpec, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var out []contract.HookSpec
+	var out []HookSpec
 	for _, h := range s.hooks {
 		if slot == "" || h.Slot == slot {
 			out = append(out, h)
@@ -236,7 +235,7 @@ func (s *fakeMemoryStore) ListHooks(_ context.Context, slot contract.HookSlot) (
 	return out, nil
 }
 
-func (s *fakeMemoryStore) PutRoutine(_ context.Context, r contract.RoutineSpec) error {
+func (s *fakeMemoryStore) PutRoutine(_ context.Context, r RoutineSpec) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.routines[r.Name] = r
@@ -250,10 +249,10 @@ func (s *fakeMemoryStore) DeleteRoutine(_ context.Context, name string) error {
 	return nil
 }
 
-func (s *fakeMemoryStore) ListRoutines(_ context.Context) ([]contract.RoutineSpec, error) {
+func (s *fakeMemoryStore) ListRoutines(_ context.Context) ([]RoutineSpec, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var out []contract.RoutineSpec
+	var out []RoutineSpec
 	for _, r := range s.routines {
 		out = append(out, r)
 	}
@@ -269,13 +268,13 @@ func TestEngineToolLoopAndSleepGate(t *testing.T) {
 
 	var sawGateReminder bool
 	model := &scriptModel{
-		fn: func(_ context.Context, step int, req contract.ModelRequest) (*contract.ModelResponse, error) {
+		fn: func(_ context.Context, step int, req ModelRequest) (*ModelResponse, error) {
 			switch step {
 			case 1:
-				return &contract.ModelResponse{
-					ToolCalls:  []contract.ToolCall{{ID: "c1", Name: "ep__fail", Arguments: json.RawMessage(`{}`)}},
-					Usage:      contract.Usage{TotalTokens: 10},
-					StopReason: contract.StopReasonToolUse,
+				return &ModelResponse{
+					ToolCalls:  []ToolCall{{ID: "c1", Name: "ep__fail", Arguments: json.RawMessage(`{}`)}},
+					Usage:      Usage{TotalTokens: 10},
+					StopReason: StopReasonToolUse,
 				}, nil
 			case 2:
 				last := req.Messages[len(req.Messages)-1]
@@ -283,10 +282,10 @@ func TestEngineToolLoopAndSleepGate(t *testing.T) {
 					t.Fatalf("expected error ToolResult, got %+v", last)
 				}
 				// Attempt to sleep WITHOUT calling inbox__mark_read -> must be rejected!
-				return &contract.ModelResponse{
+				return &ModelResponse{
 					Content:    "trying to sleep early",
-					Usage:      contract.Usage{TotalTokens: 10},
-					StopReason: contract.StopReasonEndTurn,
+					Usage:      Usage{TotalTokens: 10},
+					StopReason: StopReasonEndTurn,
 				}, nil
 			case 3:
 				last := req.Messages[len(req.Messages)-1]
@@ -294,25 +293,25 @@ func TestEngineToolLoopAndSleepGate(t *testing.T) {
 					t.Fatalf("expected sleep gate reminder, got %q", last.Content)
 				}
 				sawGateReminder = true
-				return &contract.ModelResponse{
-					ToolCalls:  []contract.ToolCall{{ID: "c2", Name: "inbox__mark_read", Arguments: json.RawMessage(`{"event_ids":[1]}`)}},
-					Usage:      contract.Usage{TotalTokens: 5},
-					StopReason: contract.StopReasonToolUse,
+				return &ModelResponse{
+					ToolCalls:  []ToolCall{{ID: "c2", Name: "inbox__mark_read", Arguments: json.RawMessage(`{"event_ids":[1]}`)}},
+					Usage:      Usage{TotalTokens: 5},
+					StopReason: StopReasonToolUse,
 				}, nil
 			default:
-				return &contract.ModelResponse{
+				return &ModelResponse{
 					Content:    "done sleeping",
-					Usage:      contract.Usage{TotalTokens: 5},
-					StopReason: contract.StopReasonEndTurn,
+					Usage:      Usage{TotalTokens: 5},
+					StopReason: StopReasonEndTurn,
 				}, nil
 			}
 		},
 	}
 
 	hub := &fakeHub{
-		tools: []contract.ToolSpec{{Name: "ep__fail"}},
-		callFn: func(_ context.Context, _ string, _ []byte) (contract.ToolResult, error) {
-			return contract.ToolResult{}, errors.New("boom")
+		tools: []ToolSpec{{Name: "ep__fail"}},
+		callFn: func(_ context.Context, _ string, _ []byte) (ToolResult, error) {
+			return ToolResult{}, errors.New("boom")
 		},
 	}
 
@@ -352,7 +351,7 @@ func TestEngineToolLoopAndSleepGate(t *testing.T) {
 	if err != nil || cur != "5" {
 		t.Fatalf("expected cursor 5, got %q err=%v", cur, err)
 	}
-	readItems, _ := store.ListInbox(ctx, contract.InboxRead, 10)
+	readItems, _ := store.ListInbox(ctx, InboxRead, 10)
 	if len(readItems) != 1 || readItems[0].ID != 1 {
 		t.Fatalf("expected inbox item 1 marked read, got %+v", readItems)
 	}
@@ -365,36 +364,36 @@ func TestEngineHooksBeforeSystemWakeAndSleep(t *testing.T) {
 	var gotSearchArgs string
 
 	hub := &fakeHub{
-		tools: []contract.ToolSpec{
+		tools: []ToolSpec{
 			{Name: "notes__read"},
 			{Name: "notes__search"},
 			{Name: "board__check"},
 			{Name: "broken__hook"},
 		},
-		callFn: func(_ context.Context, name string, args []byte) (contract.ToolResult, error) {
+		callFn: func(_ context.Context, name string, args []byte) (ToolResult, error) {
 			switch name {
 			case "notes__read":
-				return contract.ToolResult{Name: name, Content: "AGENTS RULE: always verify"}, nil
+				return ToolResult{Name: name, Content: "AGENTS RULE: always verify"}, nil
 			case "notes__search":
 				gotSearchArgs = string(args)
-				return contract.ToolResult{Name: name, Content: "found note about quotes"}, nil
+				return ToolResult{Name: name, Content: "found note about quotes"}, nil
 			case "board__check":
 				sleepCheckCalls++
 				if sleepCheckCalls == 1 {
-					return contract.ToolResult{Name: name, Content: "Task T1 is still unclosed"}, nil
+					return ToolResult{Name: name, Content: "Task T1 is still unclosed"}, nil
 				}
-				return contract.ToolResult{Name: name, Content: ""}, nil
+				return ToolResult{Name: name, Content: ""}, nil
 			case "broken__hook":
-				return contract.ToolResult{}, errors.New("hook down")
+				return ToolResult{}, errors.New("hook down")
 			default:
-				return contract.ToolResult{Name: name, Content: "ok"}, nil
+				return ToolResult{Name: name, Content: "ok"}, nil
 			}
 		},
 	}
 
 	var sawSystem, sawWake, sawSleepReject bool
 	model := &scriptModel{
-		fn: func(_ context.Context, step int, req contract.ModelRequest) (*contract.ModelResponse, error) {
+		fn: func(_ context.Context, step int, req ModelRequest) (*ModelResponse, error) {
 			if strings.Contains(req.System, "AGENTS RULE: always verify") {
 				sawSystem = true
 			}
@@ -407,29 +406,29 @@ func TestEngineHooksBeforeSystemWakeAndSleep(t *testing.T) {
 					strings.Contains(req.Messages[0].Content, "hook down") {
 					sawWake = true
 				}
-				return &contract.ModelResponse{
-					ToolCalls: []contract.ToolCall{{ID: "m1", Name: "inbox__mark_read", Arguments: json.RawMessage(`{"event_ids":[1]}`)}},
+				return &ModelResponse{
+					ToolCalls: []ToolCall{{ID: "m1", Name: "inbox__mark_read", Arguments: json.RawMessage(`{"event_ids":[1]}`)}},
 				}, nil
 			}
 			if step == 2 {
 				// First sleep attempt -> rejected by board__check before_sleep hook.
-				return &contract.ModelResponse{Content: "done?"}, nil
+				return &ModelResponse{Content: "done?"}, nil
 			}
 			if strings.Contains(req.Messages[len(req.Messages)-1].Content, "Task T1 is still unclosed") {
 				sawSleepReject = true
 			}
-			return &contract.ModelResponse{Content: "all closed"}, nil
+			return &ModelResponse{Content: "all closed"}, nil
 		},
 	}
 
 	eng := NewEngine(EngineDeps{
 		Config: EngineConfig{
 			BotID: "b1",
-			DefaultHooks: []contract.HookSpec{
-				{ID: "sys_agents", Slot: contract.HookBeforeSystem, Tool: "notes__read", ArgsTemplate: json.RawMessage(`{"names":["AGENTS.md"]}`), Order: 1},
-				{ID: "wake_notes", Slot: contract.HookBeforeWake, Tool: "notes__search", ArgsTemplate: json.RawMessage(`{"query":"{{event.text}}"}`), Order: 1},
-				{ID: "wake_bad", Slot: contract.HookBeforeWake, Tool: "broken__hook", ArgsTemplate: json.RawMessage(`{}`), Order: 2},
-				{ID: "sleep_board", Slot: contract.HookBeforeSleep, Tool: "board__check", ArgsTemplate: json.RawMessage(`{}`), Order: 1},
+			DefaultHooks: []HookSpec{
+				{ID: "sys_agents", Slot: HookBeforeSystem, Tool: "notes__read", ArgsTemplate: json.RawMessage(`{"names":["AGENTS.md"]}`), Order: 1},
+				{ID: "wake_notes", Slot: HookBeforeWake, Tool: "notes__search", ArgsTemplate: json.RawMessage(`{"query":"{{event.text}}"}`), Order: 1},
+				{ID: "wake_bad", Slot: HookBeforeWake, Tool: "broken__hook", ArgsTemplate: json.RawMessage(`{}`), Order: 2},
+				{ID: "sleep_board", Slot: HookBeforeSleep, Tool: "board__check", ArgsTemplate: json.RawMessage(`{}`), Order: 1},
 			},
 		},
 		Model:  model,
@@ -460,30 +459,30 @@ func TestEngineRoutinesDefineCallAndMount(t *testing.T) {
 	ctx := context.Background()
 	store := newFakeMemoryStore()
 	hub := &fakeHub{
-		tools: []contract.ToolSpec{
+		tools: []ToolSpec{
 			{Name: "clock__now"},
 			{Name: "board__list"},
 		},
-		callFn: func(_ context.Context, name string, _ []byte) (contract.ToolResult, error) {
+		callFn: func(_ context.Context, name string, _ []byte) (ToolResult, error) {
 			switch name {
 			case "clock__now":
-				return contract.ToolResult{Name: name, Content: "2026-12-28T01:00:00Z"}, nil
+				return ToolResult{Name: name, Content: "2026-12-28T01:00:00Z"}, nil
 			case "board__list":
-				return contract.ToolResult{Name: name, Content: `[{"id":"T1","title":"ship"}]`}, nil
+				return ToolResult{Name: name, Content: `[{"id":"T1","title":"ship"}]`}, nil
 			default:
-				return contract.ToolResult{Name: name, Content: "ok"}, nil
+				return ToolResult{Name: name, Content: "ok"}, nil
 			}
 		},
 	}
 
 	var sawRoutineInTools, sawWakeBrief bool
 	model := &scriptModel{
-		fn: func(_ context.Context, step int, req contract.ModelRequest) (*contract.ModelResponse, error) {
+		fn: func(_ context.Context, step int, req ModelRequest) (*ModelResponse, error) {
 			switch step {
 			case 1:
 				defArgs := `{"name":"wake_brief","description":"brief","steps":[{"id":"t","tool":"clock__now","args":{}},{"id":"b","tool":"board__list","args":{}}],"output_template":"NOW={{steps.t}} TASK={{steps.b.0.id}}"}`
-				return &contract.ModelResponse{
-					ToolCalls: []contract.ToolCall{
+				return &ModelResponse{
+					ToolCalls: []ToolCall{
 						{ID: "r1", Name: "routines__define", Arguments: json.RawMessage(defArgs)},
 						{ID: "m1", Name: "inbox__mark_read", Arguments: json.RawMessage(`{"event_ids":[1]}`)},
 					},
@@ -495,22 +494,22 @@ func TestEngineRoutinesDefineCallAndMount(t *testing.T) {
 					}
 				}
 				mountArgs := `{"id":"wake_r","slot":"before_wake","tool":"routine__wake_brief","args_template":{},"order":1}`
-				return &contract.ModelResponse{
-					ToolCalls: []contract.ToolCall{
+				return &ModelResponse{
+					ToolCalls: []ToolCall{
 						{ID: "h1", Name: "hooks__mount", Arguments: json.RawMessage(mountArgs)},
 					},
 				}, nil
 			case 3:
-				return &contract.ModelResponse{Content: "configured"}, nil
+				return &ModelResponse{Content: "configured"}, nil
 			case 4:
 				if strings.Contains(req.Messages[len(req.Messages)-1].Content, "NOW=2026-12-28T01:00:00Z TASK=T1") {
 					sawWakeBrief = true
 				}
-				return &contract.ModelResponse{
-					ToolCalls: []contract.ToolCall{{ID: "m2", Name: "inbox__mark_read", Arguments: json.RawMessage(`{"event_ids":[9]}`)}},
+				return &ModelResponse{
+					ToolCalls: []ToolCall{{ID: "m2", Name: "inbox__mark_read", Arguments: json.RawMessage(`{"event_ids":[9]}`)}},
 				}, nil
 			default:
-				return &contract.ModelResponse{Content: "ok"}, nil
+				return &ModelResponse{Content: "ok"}, nil
 			}
 		},
 	}
@@ -532,9 +531,9 @@ func TestEngineRoutinesDefineCallAndMount(t *testing.T) {
 	}
 
 	// Verify recursion guard blocks self-loop routine.
-	if err := eng.routines.Put(ctx, contract.RoutineSpec{
+	if err := eng.routines.Put(ctx, RoutineSpec{
 		Name:  "self_loop",
-		Steps: []contract.RoutineStep{{ID: "s1", Tool: "routine__self_loop", Args: json.RawMessage(`{}`)}},
+		Steps: []RoutineStep{{ID: "s1", Tool: "routine__self_loop", Args: json.RawMessage(`{}`)}},
 	}); err != nil {
 		t.Fatalf("Put self_loop: %v", err)
 	}
@@ -561,29 +560,29 @@ func TestEngineActorInterruptAndInject(t *testing.T) {
 	sawUrgent := make(chan bool, 1)
 
 	hub := &fakeHub{
-		tools:  []contract.ToolSpec{{Name: "slow__op"}},
+		tools:  []ToolSpec{{Name: "slow__op"}},
 		events: make(chan IncomingEvent, 10),
-		callFn: func(tCtx context.Context, name string, _ []byte) (contract.ToolResult, error) {
+		callFn: func(tCtx context.Context, name string, _ []byte) (ToolResult, error) {
 			if name == "slow__op" {
 				toolStarted <- struct{}{}
 				<-tCtx.Done()
-				return contract.ToolResult{}, tCtx.Err()
+				return ToolResult{}, tCtx.Err()
 			}
-			return contract.ToolResult{Name: name, Content: "ok"}, nil
+			return ToolResult{Name: name, Content: "ok"}, nil
 		},
 	}
 
 	var mu sync.Mutex
 	stepNum := 0
 	model := &scriptModel{
-		fn: func(_ context.Context, _ int, req contract.ModelRequest) (*contract.ModelResponse, error) {
+		fn: func(_ context.Context, _ int, req ModelRequest) (*ModelResponse, error) {
 			mu.Lock()
 			stepNum++
 			sn := stepNum
 			mu.Unlock()
 			if sn == 1 {
-				return &contract.ModelResponse{
-					ToolCalls: []contract.ToolCall{{ID: "s1", Name: "slow__op", Arguments: json.RawMessage(`{}`)}},
+				return &ModelResponse{
+					ToolCalls: []ToolCall{{ID: "s1", Name: "slow__op", Arguments: json.RawMessage(`{}`)}},
 				}, nil
 			}
 			for _, m := range req.Messages {
@@ -601,13 +600,13 @@ func TestEngineActorInterruptAndInject(t *testing.T) {
 				}
 			}
 			if sn == 2 {
-				return &contract.ModelResponse{
-					ToolCalls: []contract.ToolCall{
+				return &ModelResponse{
+					ToolCalls: []ToolCall{
 						{ID: "m1", Name: "inbox__mark_read", Arguments: json.RawMessage(`{"event_ids":[1,2]}`)},
 					},
 				}, nil
 			}
-			return &contract.ModelResponse{Content: "stopped cleanly"}, nil
+			return &ModelResponse{Content: "stopped cleanly"}, nil
 		},
 	}
 
@@ -669,17 +668,17 @@ func TestEngineBudgetExceededAndOutputTruncation(t *testing.T) {
 	}
 
 	model := &scriptModel{
-		fn: func(_ context.Context, _ int, _ contract.ModelRequest) (*contract.ModelResponse, error) {
-			return &contract.ModelResponse{
-				ToolCalls:  []contract.ToolCall{{ID: "c", Name: "ep__noop"}},
-				StopReason: contract.StopReasonToolUse,
+		fn: func(_ context.Context, _ int, _ ModelRequest) (*ModelResponse, error) {
+			return &ModelResponse{
+				ToolCalls:  []ToolCall{{ID: "c", Name: "ep__noop"}},
+				StopReason: StopReasonToolUse,
 			}, nil
 		},
 	}
 	hub := &fakeHub{
-		tools: []contract.ToolSpec{{Name: "ep__noop"}},
-		callFn: func(_ context.Context, _ string, _ []byte) (contract.ToolResult, error) {
-			return contract.ToolResult{Content: longUTF8}, nil
+		tools: []ToolSpec{{Name: "ep__noop"}},
+		callFn: func(_ context.Context, _ string, _ []byte) (ToolResult, error) {
+			return ToolResult{Content: longUTF8}, nil
 		},
 	}
 	eng := NewEngine(EngineDeps{
@@ -688,10 +687,10 @@ func TestEngineBudgetExceededAndOutputTruncation(t *testing.T) {
 		Hub:    hub,
 	})
 	err := eng.HandleEvent(context.Background(), IncomingEvent{Text: "loop forever"})
-	if !errors.Is(err, contract.ErrBudgetExceeded) {
+	if !errors.Is(err, ErrBudgetExceeded) {
 		t.Fatalf("expected ErrBudgetExceeded, got %v", err)
 	}
-	unread, _ := eng.listInbox(context.Background(), contract.InboxUnread, 10)
+	unread, _ := eng.listInbox(context.Background(), InboxUnread, 10)
 	if len(unread) != 1 || unread[0].Attempts != 1 {
 		t.Fatalf("expected failed event kept unread with attempts=1, got %+v", unread)
 	}
@@ -700,26 +699,26 @@ func TestEngineBudgetExceededAndOutputTruncation(t *testing.T) {
 func TestEngineTimelineCompaction(t *testing.T) {
 	store := newFakeMemoryStore()
 	for i := 0; i < 6; i++ {
-		_, _ = store.AppendTimeline(context.Background(), contract.Message{Role: contract.RoleUser, Content: "old"})
+		_, _ = store.AppendTimeline(context.Background(), Message{Role: RoleUser, Content: "old"})
 	}
 	var compactedCalled bool
 	model := &scriptModel{
-		fn: func(_ context.Context, _ int, req contract.ModelRequest) (*contract.ModelResponse, error) {
+		fn: func(_ context.Context, _ int, req ModelRequest) (*ModelResponse, error) {
 			if strings.Contains(req.System, "Summarize the following earlier timeline") {
 				compactedCalled = true
-				return &contract.ModelResponse{Content: "summary of older items"}, nil
+				return &ModelResponse{Content: "summary of older items"}, nil
 			}
 			for _, t := range req.Tools {
 				if t.Name == "inbox__mark_read" {
 					if !strings.Contains(req.Messages[len(req.Messages)-1].Content, "inbox_id=") {
 						break
 					}
-					return &contract.ModelResponse{
-						ToolCalls: []contract.ToolCall{{ID: "m", Name: "inbox__mark_read", Arguments: json.RawMessage(`{"event_ids":[7]}`)}},
+					return &ModelResponse{
+						ToolCalls: []ToolCall{{ID: "m", Name: "inbox__mark_read", Arguments: json.RawMessage(`{"event_ids":[7]}`)}},
 					}, nil
 				}
 			}
-			return &contract.ModelResponse{Content: "ok"}, nil
+			return &ModelResponse{Content: "ok"}, nil
 		},
 	}
 	eng := NewEngine(EngineDeps{
@@ -741,11 +740,11 @@ func TestEngineTimelineCompaction(t *testing.T) {
 
 func TestModelTriageParsingAndFallback(t *testing.T) {
 	triageModel := &scriptModel{
-		fn: func(_ context.Context, step int, _ contract.ModelRequest) (*contract.ModelResponse, error) {
+		fn: func(_ context.Context, step int, _ ModelRequest) (*ModelResponse, error) {
 			if step == 1 {
-				return &contract.ModelResponse{Content: "```json\n{\"action\":\"interrupt\"}\n```"}, nil
+				return &ModelResponse{Content: "```json\n{\"action\":\"interrupt\"}\n```"}, nil
 			}
-			return &contract.ModelResponse{Content: "not-valid-action"}, nil
+			return &ModelResponse{Content: "not-valid-action"}, nil
 		},
 	}
 	tr := NewModelTriage(triageModel)
@@ -760,36 +759,36 @@ func TestModelTriageParsingAndFallback(t *testing.T) {
 }
 
 func TestSanitizeTimelineMessagesSelfHealsInterleavedAndMissingTools(t *testing.T) {
-	raw := []contract.Message{
+	raw := []Message{
 		// Leading orphan tool message must be dropped.
-		{Role: contract.RoleTool, ToolResult: &contract.ToolResult{ToolCallID: "orphan", Name: "x", Content: "bad"}},
+		{Role: RoleTool, ToolResult: &ToolResult{ToolCallID: "orphan", Name: "x", Content: "bad"}},
 		// Interleaved user message between parallel tool responses.
-		{Role: contract.RoleAssistant, ToolCalls: []contract.ToolCall{
+		{Role: RoleAssistant, ToolCalls: []ToolCall{
 			{ID: "tc1", Name: "t1"},
 			{ID: "tc2", Name: "t2"},
 		}},
-		{Role: contract.RoleTool, ToolResult: &contract.ToolResult{ToolCallID: "tc1", Name: "t1", Content: "r1"}},
-		{Role: contract.RoleUser, Content: "mid-turn inject"},
-		{Role: contract.RoleTool, ToolResult: &contract.ToolResult{ToolCallID: "tc2", Name: "t2", Content: "r2"}},
+		{Role: RoleTool, ToolResult: &ToolResult{ToolCallID: "tc1", Name: "t1", Content: "r1"}},
+		{Role: RoleUser, Content: "mid-turn inject"},
+		{Role: RoleTool, ToolResult: &ToolResult{ToolCallID: "tc2", Name: "t2", Content: "r2"}},
 		// Missing tool response after crash must be synthesized.
-		{Role: contract.RoleAssistant, ToolCalls: []contract.ToolCall{
+		{Role: RoleAssistant, ToolCalls: []ToolCall{
 			{ID: "tc3", Name: "t3"},
 			{ID: "tc4", Name: "t4"},
 		}},
-		{Role: contract.RoleTool, ToolResult: &contract.ToolResult{ToolCallID: "tc3", Name: "t3", Content: "r3"}},
+		{Role: RoleTool, ToolResult: &ToolResult{ToolCallID: "tc3", Name: "t3", Content: "r3"}},
 	}
 
 	got := sanitizeTimelineMessages(raw)
 	if len(got) != 7 {
 		t.Fatalf("expected 7 sanitized messages, got %d: %+v", len(got), got)
 	}
-	if got[0].Role != contract.RoleAssistant ||
-		got[1].Role != contract.RoleTool || got[1].ToolResult.ToolCallID != "tc1" ||
-		got[2].Role != contract.RoleTool || got[2].ToolResult.ToolCallID != "tc2" ||
-		got[3].Role != contract.RoleUser || got[3].Content != "mid-turn inject" ||
-		got[4].Role != contract.RoleAssistant ||
-		got[5].Role != contract.RoleTool || got[5].ToolResult.ToolCallID != "tc3" ||
-		got[6].Role != contract.RoleTool || got[6].ToolResult.ToolCallID != "tc4" || !got[6].ToolResult.IsError {
+	if got[0].Role != RoleAssistant ||
+		got[1].Role != RoleTool || got[1].ToolResult.ToolCallID != "tc1" ||
+		got[2].Role != RoleTool || got[2].ToolResult.ToolCallID != "tc2" ||
+		got[3].Role != RoleUser || got[3].Content != "mid-turn inject" ||
+		got[4].Role != RoleAssistant ||
+		got[5].Role != RoleTool || got[5].ToolResult.ToolCallID != "tc3" ||
+		got[6].Role != RoleTool || got[6].ToolResult.ToolCallID != "tc4" || !got[6].ToolResult.IsError {
 		t.Fatalf("unexpected sanitized sequence: %+v", got)
 	}
 }
@@ -800,16 +799,16 @@ func TestEngineMidTurnInjectDoesNotBreakParallelToolCalls(t *testing.T) {
 
 	var eng *Engine
 	var mu sync.Mutex
-	var step2Messages []contract.Message
+	var step2Messages []Message
 	done := make(chan struct{}, 1)
 
 	hub := &fakeHub{
-		tools: []contract.ToolSpec{
+		tools: []ToolSpec{
 			{Name: "t__one"},
 			{Name: "t__two"},
 		},
 		events: make(chan IncomingEvent, 10),
-		callFn: func(_ context.Context, name string, _ []byte) (contract.ToolResult, error) {
+		callFn: func(_ context.Context, name string, _ []byte) (ToolResult, error) {
 			if name == "t__one" {
 				// Inject a new event RIGHT WHILE tc1 is executing inside a parallel batch.
 				_ = eng.IngestEvent(ctx, IncomingEvent{
@@ -819,15 +818,15 @@ func TestEngineMidTurnInjectDoesNotBreakParallelToolCalls(t *testing.T) {
 					Text:       "wait actually cancel A",
 				})
 			}
-			return contract.ToolResult{Name: name, Content: "done:" + name}, nil
+			return ToolResult{Name: name, Content: "done:" + name}, nil
 		},
 	}
 
 	model := &scriptModel{
-		fn: func(_ context.Context, step int, req contract.ModelRequest) (*contract.ModelResponse, error) {
+		fn: func(_ context.Context, step int, req ModelRequest) (*ModelResponse, error) {
 			if step == 1 {
-				return &contract.ModelResponse{
-					ToolCalls: []contract.ToolCall{
+				return &ModelResponse{
+					ToolCalls: []ToolCall{
 						{ID: "tc1", Name: "t__one", Arguments: json.RawMessage(`{}`)},
 						{ID: "tc2", Name: "t__two", Arguments: json.RawMessage(`{}`)},
 					},
@@ -835,10 +834,10 @@ func TestEngineMidTurnInjectDoesNotBreakParallelToolCalls(t *testing.T) {
 			}
 			if step == 2 {
 				mu.Lock()
-				step2Messages = append([]contract.Message(nil), req.Messages...)
+				step2Messages = append([]Message(nil), req.Messages...)
 				mu.Unlock()
-				return &contract.ModelResponse{
-					ToolCalls: []contract.ToolCall{
+				return &ModelResponse{
+					ToolCalls: []ToolCall{
 						{ID: "m1", Name: "inbox__mark_read", Arguments: json.RawMessage(`{"event_ids":[1,2]}`)},
 					},
 				}, nil
@@ -847,7 +846,7 @@ func TestEngineMidTurnInjectDoesNotBreakParallelToolCalls(t *testing.T) {
 			case done <- struct{}{}:
 			default:
 			}
-			return &contract.ModelResponse{Content: "all good"}, nil
+			return &ModelResponse{Content: "all good"}, nil
 		},
 	}
 
@@ -878,10 +877,10 @@ func TestEngineMidTurnInjectDoesNotBreakParallelToolCalls(t *testing.T) {
 	if len(msgs) != 5 {
 		t.Fatalf("expected 5 messages in step 2 (user, asst[tc1,tc2], tool(tc1), tool(tc2), user(inject)), got %d: %+v", len(msgs), msgs)
 	}
-	if msgs[1].Role != contract.RoleAssistant || len(msgs[1].ToolCalls) != 2 ||
-		msgs[2].Role != contract.RoleTool || msgs[2].ToolResult.ToolCallID != "tc1" ||
-		msgs[3].Role != contract.RoleTool || msgs[3].ToolResult.ToolCallID != "tc2" ||
-		msgs[4].Role != contract.RoleUser || !strings.Contains(msgs[4].Content, "wait actually cancel A") {
+	if msgs[1].Role != RoleAssistant || len(msgs[1].ToolCalls) != 2 ||
+		msgs[2].Role != RoleTool || msgs[2].ToolResult.ToolCallID != "tc1" ||
+		msgs[3].Role != RoleTool || msgs[3].ToolResult.ToolCallID != "tc2" ||
+		msgs[4].Role != RoleUser || !strings.Contains(msgs[4].Content, "wait actually cancel A") {
 		t.Fatalf("invalid message adjacency in step 2: %+v", msgs)
 	}
 }
@@ -889,26 +888,26 @@ func TestEngineMidTurnInjectDoesNotBreakParallelToolCalls(t *testing.T) {
 func TestEngineStepBudgetSoftLandingReminder(t *testing.T) {
 	var sawWarning bool
 	model := &scriptModel{
-		fn: func(_ context.Context, step int, req contract.ModelRequest) (*contract.ModelResponse, error) {
+		fn: func(_ context.Context, step int, req ModelRequest) (*ModelResponse, error) {
 			if step <= 3 {
-				return &contract.ModelResponse{
-					ToolCalls: []contract.ToolCall{{ID: "c", Name: "ep__noop", Arguments: json.RawMessage(`{}`)}},
+				return &ModelResponse{
+					ToolCalls: []ToolCall{{ID: "c", Name: "ep__noop", Arguments: json.RawMessage(`{}`)}},
 				}, nil
 			}
 			if step == 4 {
 				last := req.Messages[len(req.Messages)-1]
-				if last.Role == contract.RoleUser && strings.Contains(last.Content, "[budget warning]") && strings.Contains(last.Content, "2 step(s) remaining") {
+				if last.Role == RoleUser && strings.Contains(last.Content, "[budget warning]") && strings.Contains(last.Content, "2 step(s) remaining") {
 					sawWarning = true
 				}
-				return &contract.ModelResponse{
-					ToolCalls: []contract.ToolCall{{ID: "m", Name: "inbox__mark_read", Arguments: json.RawMessage(`{"event_ids":[1]}`)}},
+				return &ModelResponse{
+					ToolCalls: []ToolCall{{ID: "m", Name: "inbox__mark_read", Arguments: json.RawMessage(`{"event_ids":[1]}`)}},
 				}, nil
 			}
-			return &contract.ModelResponse{Content: "wrapped up cleanly"}, nil
+			return &ModelResponse{Content: "wrapped up cleanly"}, nil
 		},
 	}
 	hub := &fakeHub{
-		tools: []contract.ToolSpec{{Name: "ep__noop"}},
+		tools: []ToolSpec{{Name: "ep__noop"}},
 	}
 	eng := NewEngine(EngineDeps{
 		Config: EngineConfig{BotID: "b1", MaxSteps: 5},

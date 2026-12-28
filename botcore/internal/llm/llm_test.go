@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SongZihuan/hbot/contract"
+	"github.com/SongZihuan/hbot/botcore/internal/core"
 )
 
 type testInjector struct {
@@ -82,10 +82,10 @@ func TestOpenAIChatCompletionsAdapter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewModel: %v", err)
 	}
-	resp, err := m.Generate(context.Background(), contract.ModelRequest{
+	resp, err := m.Generate(context.Background(), core.ModelRequest{
 		System:   "sys",
-		Messages: []contract.Message{{Role: contract.RoleUser, Content: "hi"}},
-		Tools:    []contract.ToolSpec{{Name: "echo", Description: "echo", InputSchema: json.RawMessage(`{"type":"object","properties":{"text":{"type":"string"}}}`)}},
+		Messages: []core.Message{{Role: core.RoleUser, Content: "hi"}},
+		Tools:    []core.ToolSpec{{Name: "echo", Description: "echo", InputSchema: json.RawMessage(`{"type":"object","properties":{"text":{"type":"string"}}}`)}},
 	})
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
@@ -122,13 +122,13 @@ func TestOpenAIResponsesAdapter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewModel: %v", err)
 	}
-	resp, err := m.Generate(context.Background(), contract.ModelRequest{
-		Messages: []contract.Message{{Role: contract.RoleUser, Content: "go"}},
+	resp, err := m.Generate(context.Background(), core.ModelRequest{
+		Messages: []core.Message{{Role: core.RoleUser, Content: "go"}},
 	})
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
-	if len(resp.ToolCalls) != 1 || resp.ToolCalls[0].ID != "call_9" || resp.StopReason != contract.StopReasonToolUse {
+	if len(resp.ToolCalls) != 1 || resp.ToolCalls[0].ID != "call_9" || resp.StopReason != core.StopReasonToolUse {
 		t.Fatalf("unexpected responses output: %+v", resp)
 	}
 }
@@ -161,9 +161,9 @@ func TestAnthropicAdapter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewModel: %v", err)
 	}
-	resp, err := m.Generate(context.Background(), contract.ModelRequest{
+	resp, err := m.Generate(context.Background(), core.ModelRequest{
 		System:   "sys",
-		Messages: []contract.Message{{Role: contract.RoleUser, Content: "hi"}},
+		Messages: []core.Message{{Role: core.RoleUser, Content: "hi"}},
 	})
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
@@ -257,8 +257,8 @@ func TestOpenAIErrorIncludesBody(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewModel: %v", err)
 	}
-	_, err = m.Generate(context.Background(), contract.ModelRequest{
-		Messages: []contract.Message{{Role: contract.RoleUser, Content: "hi"}},
+	_, err = m.Generate(context.Background(), core.ModelRequest{
+		Messages: []core.Message{{Role: core.RoleUser, Content: "hi"}},
 	})
 	if err == nil || !strings.Contains(err.Error(), "invalid schema for tool foo") {
 		t.Fatalf("expected error body surfaced, got %v", err)

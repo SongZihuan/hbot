@@ -5,8 +5,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-
-	"github.com/SongZihuan/hbot/contract"
 )
 
 // CapabilityRegistry maintains a thread-safe mapping of qualified tool names
@@ -50,7 +48,7 @@ func sanitizeIdentifier(s string) string {
 }
 
 // ReplaceEndpointTools atomically replaces all registered tools belonging to endpointID.
-func (r *CapabilityRegistry) ReplaceEndpointTools(endpointID string, specs []contract.ToolSpec) {
+func (r *CapabilityRegistry) ReplaceEndpointTools(endpointID string, specs []ToolSpec) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -95,10 +93,10 @@ func (r *CapabilityRegistry) Resolve(qualifiedName string) (ToolBinding, error) 
 }
 
 // ToolSpecs returns all registered tool specs sorted deterministically by qualified name.
-func (r *CapabilityRegistry) ToolSpecs() []contract.ToolSpec {
+func (r *CapabilityRegistry) ToolSpecs() []ToolSpec {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	out := make([]contract.ToolSpec, 0, len(r.byName))
+	out := make([]ToolSpec, 0, len(r.byName))
 	for _, b := range r.byName {
 		out = append(out, b.Spec)
 	}

@@ -13,7 +13,7 @@ flowchart TB
     end
 
     subgraph Sec["secret（顶层独立凭据模块）"]
-        Secret["SQLite WAL 逐条 AES-256-GCM / X25519 信封 / HTTPAuthInjector"]
+        Secret["SQLite WAL 逐条 AES-256-GCM / X25519 信封 / AuthInjector"]
     end
 
     subgraph Kernel["botcore（单一主体嵌入式微内核，仅暴露根包）"]
@@ -58,12 +58,12 @@ flowchart TB
 
 ```text
 hbot/ (go.work)
-├── contract/     # 仅依赖 Go 标准库的极简公共契约模块
+├── contract/     # 仅依赖 Go 标准库的 SEP-3415 MCP 事件线协议模块
 ├── botcore/      # 纯 Go 单一主体微内核库（仅暴露根包，含 core / llm / memory / mcp）
-├── secret/       # 顶层独立加密凭据模块（SQLite WAL 逐条 AAD + X25519 信封 + HTTPAuthInjector）
+├── secret/       # 顶层独立加密凭据模块（零仓库内依赖，SQLite WAL 逐条 AAD + X25519 信封 + AuthInjector）
 ├── telegram/     # 顶层平级官方起步模块（标准 MCP + Events，游标用真实 update.ID）
-├── notes/        # 顶层平级官方起步模块（Markdown 笔记精确读改 + 关键词搜索）
-├── workboard/    # 顶层平级官方起步模块（活跃任务真相卡片）
+├── notes/        # 顶层平级官方起步模块（零仓库内依赖，Markdown 笔记精确读改 + 关键词搜索）
+├── workboard/    # 顶层平级官方起步模块（零仓库内依赖，活跃任务真相卡片）
 ├── clock/        # 顶层平级官方起步模块（当前时间 + 持久化闹钟与 clock.wakeup 事件）
 └── hbot/         # 唯一宿主二进制（cmd/hbot + internal/{localipc, server/*, client/*}）
 ```

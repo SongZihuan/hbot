@@ -4,16 +4,31 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"strings"
-
-	"github.com/SongZihuan/hbot/contract"
 )
+
+// EmbeddedMCPServer is the consumer-side interface for optional in-process modules
+// (such as telegram/, notes/, workboard/, clock/) that expose a standard MCP server
+// over a bidirectional byte stream (e.g. net.Pipe).
+type EmbeddedMCPServer interface {
+	Name() string
+	ServeStream(ctx context.Context, rw io.ReadWriteCloser) error
+}
+
+// HTTPAuthInjector is the consumer-side interface that wraps an http.RoundTripper so
+// credentials held in the host vault are injected strictly at the transport boundary
+// and never enter reasoning context.
+type HTTPAuthInjector interface {
+	RoundTripper(base http.RoundTripper) http.RoundTripper
+}
 
 // MCPHub defines the capability and event port consumed by core.Engine.
 type MCPHub interface {
 	Start(ctx context.Context) error
-	ListTools() []contract.ToolSpec
-	CallTool(ctx context.Context, qualifiedName string, args []byte) (contract.ToolResult, error)
+	ListTools() []ToolSpec
+	CallTool(ctx context.Context, qualifiedName string, args []byte) (ToolResult, error)
 	Events() <-chan IncomingEvent
 	Close() error
 }
@@ -34,15 +49,15 @@ func (DefaultTriage) Triage(_ context.Context, in TriageInput) (TriageAction, er
 	return TriageNextTurn, nil
 }
 
-// ModelTriage wraps a fast, lightweight contract.Model to classify incoming events.
+// ModelTriage wraps a fast, lightweight Model to classify incoming events.
 // On any error or invalid response, it falls back safely to DefaultTriage.
 type ModelTriage struct {
-	model    contract.Model
+	model    Model
 	fallback DefaultTriage
 }
 
 // NewModelTriage constructs a model-backed EventTriage classifier.
-func NewModelTriage(m contract.Model) *ModelTriage {
+func NewModelTriage(m Model) *ModelTriage {
 	return &ModelTriage{model: m}
 }
 
@@ -63,9 +78,9 @@ func (t *ModelTriage) Triage(ctx context.Context, in TriageInput) (TriageAction,
 	}
 	payload := fmt.Sprintf("engine_busy: %v\ncurrent_activity: %s\nendpoint: %s\nevent_name: %s\ntext: %s",
 		in.EngineBusy, in.CurrentActivity, in.Event.EndpointID, in.Event.EventName, TruncateUTF8(in.Event.Text, 1024))
-	resp, err := t.model.Generate(ctx, contract.ModelRequest{
+	resp, err := t.model.Generate(ctx, ModelRequest{
 		System:    triageSystemPrompt,
-		Messages:  []contract.Message{{Role: contract.RoleUser, Content: payload}},
+		Messages:  []Message{{Role: RoleUser, Content: payload}},
 		MaxTokens: 64,
 	})
 	if err != nil {

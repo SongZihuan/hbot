@@ -8,8 +8,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/SongZihuan/hbot/contract"
 )
 
 const (
@@ -19,33 +17,33 @@ const (
 )
 
 // ToolCaller executes a qualified tool (external MCP, routine, or meta-tool).
-type ToolCaller func(ctx context.Context, qualifiedName string, args []byte) (contract.ToolResult, error)
+type ToolCaller func(ctx context.Context, qualifiedName string, args []byte) (ToolResult, error)
 
 // HookRunner stores and executes lifecycle hooks attached to before_system, before_wake,
-// and before_sleep slots. It persists via contract.MemoryStore when available, falling
+// and before_sleep slots. It persists via MemoryStore when available, falling
 // back to an in-memory map for stateless runs/tests.
 type HookRunner struct {
-	memory contract.MemoryStore
+	memory MemoryStore
 	logger *slog.Logger
 
 	mu       sync.RWMutex
-	memHooks map[string]contract.HookSpec
+	memHooks map[string]HookSpec
 }
 
 // NewHookRunner constructs a HookRunner.
-func NewHookRunner(mem contract.MemoryStore, logger *slog.Logger) *HookRunner {
+func NewHookRunner(mem MemoryStore, logger *slog.Logger) *HookRunner {
 	if logger == nil {
 		logger = slog.Default()
 	}
 	return &HookRunner{
 		memory:   mem,
 		logger:   logger,
-		memHooks: make(map[string]contract.HookSpec),
+		memHooks: make(map[string]HookSpec),
 	}
 }
 
 // Seed inserts default hooks only if their ID is not already present.
-func (r *HookRunner) Seed(ctx context.Context, defaults []contract.HookSpec) error {
+func (r *HookRunner) Seed(ctx context.Context, defaults []HookSpec) error {
 	if len(defaults) == 0 {
 		return nil
 	}
@@ -69,7 +67,7 @@ func (r *HookRunner) Seed(ctx context.Context, defaults []contract.HookSpec) err
 }
 
 // Put stores or updates a hook specification.
-func (r *HookRunner) Put(ctx context.Context, h contract.HookSpec) error {
+func (r *HookRunner) Put(ctx context.Context, h HookSpec) error {
 	if r.memory != nil {
 		return r.memory.PutHook(ctx, h)
 	}
@@ -92,12 +90,12 @@ func (r *HookRunner) Delete(ctx context.Context, id string) error {
 }
 
 // List returns hooks for slot (or all slots when slot is empty), sorted by slot, order, id.
-func (r *HookRunner) List(ctx context.Context, slot contract.HookSlot) ([]contract.HookSpec, error) {
+func (r *HookRunner) List(ctx context.Context, slot HookSlot) ([]HookSpec, error) {
 	if r.memory != nil {
 		return r.memory.ListHooks(ctx, slot)
 	}
 	r.mu.RLock()
-	out := make([]contract.HookSpec, 0, len(r.memHooks))
+	out := make([]HookSpec, 0, len(r.memHooks))
 	for _, h := range r.memHooks {
 		if slot == "" || h.Slot == slot {
 			out = append(out, h)
@@ -118,7 +116,7 @@ func (r *HookRunner) List(ctx context.Context, slot contract.HookSlot) ([]contra
 
 // RunSlot executes all hooks mounted on slot and returns their combined output bounded by maxTotalBytes.
 // Errors and timeouts never abort wakeup or falsely reject sleep.
-func (r *HookRunner) RunSlot(ctx context.Context, slot contract.HookSlot, vars map[string]any, call ToolCaller, maxTotalBytes int) string {
+func (r *HookRunner) RunSlot(ctx context.Context, slot HookSlot, vars map[string]any, call ToolCaller, maxTotalBytes int) string {
 	hooks, err := r.List(ctx, slot)
 	if err != nil {
 		r.logger.Warn("core: list hooks failed", "slot", slot, "err", err)
@@ -149,7 +147,7 @@ func (r *HookRunner) RunSlot(ctx context.Context, slot contract.HookSlot, vars m
 		args, err := RenderJSONTemplate(h.ArgsTemplate, vars)
 		if err != nil {
 			r.logger.Warn("core: render hook args failed", "hook", h.ID, "slot", slot, "err", err)
-			if slot != contract.HookBeforeSleep {
+			if slot != HookBeforeSleep {
 				sections = append(sections, "[hook "+h.ID+" error: "+err.Error()+"]")
 			}
 			continue
@@ -161,14 +159,14 @@ func (r *HookRunner) RunSlot(ctx context.Context, slot contract.HookSlot, vars m
 
 		if callErr != nil {
 			r.logger.Warn("core: hook execution failed", "hook", h.ID, "slot", slot, "tool", h.Tool, "err", callErr)
-			if slot != contract.HookBeforeSleep {
+			if slot != HookBeforeSleep {
 				sections = append(sections, "[hook "+h.ID+" error: "+callErr.Error()+"]")
 			}
 			continue
 		}
 		if res.IsError {
 			r.logger.Warn("core: hook tool returned error", "hook", h.ID, "slot", slot, "tool", h.Tool, "content", TruncateUTF8(res.Content, 256))
-			if slot != contract.HookBeforeSleep {
+			if slot != HookBeforeSleep {
 				sections = append(sections, "[hook "+h.ID+" error: "+TruncateUTF8(strings.TrimSpace(res.Content), maxBytes)+"]")
 			}
 			continue

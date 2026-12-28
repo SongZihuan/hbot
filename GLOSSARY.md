@@ -7,17 +7,17 @@
 ```text
 HBot（宿主二进制与控制面底座：hbot/cmd/hbot + hbot/internal/{localipc, server/*, client/*}）
   │  加载配置、调度 1..N 个 Bot 生命周期、迁移轻状态包、提供本机与远程 /v1/ops/* 控制面
-  ├── 装配顶层凭据模块：secret/（SQLite WAL 逐条 AES-256-GCM + AAD + X25519 信封 + HTTPAuthInjector）
+  ├── 装配顶层凭据模块：secret/（SQLite WAL 逐条 AES-256-GCM + AAD + X25519 信封 + *secret.AuthInjector）
   ├── 装配可替换起步 MCP（顶层独立）：telegram/、notes/、workboard/、clock/
   └── 按配置直连外部标准 MCP 端点（hbots /mcp、独立 IM MCP Server、SaaS MCP 等）
   ▼
 BotCore（*botcore.Instance，纯 Go 嵌入式单一主体微内核库，对外仅暴露根包）
-  ├── Core（botcore/internal/core：Engine 双循环调度 / Inbox / EventTriage / Hooks / Routines / 预算护栏）
+  ├── Core（botcore/internal/core：Engine 双循环调度 / Inbox / EventTriage / Hooks / Routines / 预算护栏 / Model & MemoryStore & 消费端端口）
   ├── LLM（botcore/internal/llm：内置 OpenAI/Anthropic 兼容客户端）
   ├── Memory（botcore/internal/memory：轻状态包 SQLite WAL：timeline / summary / inbox / cursors / hooks / routines）
   └── MCP Engine（botcore/internal/mcp：纯双管标准 MCP：Tools + SEP-3415 Events）
   ▼
-Contract（github.com/.../hbot/contract：仅依赖 Go 标准库的极简契约层）
+Contract（github.com/.../hbot/contract：仅依赖 Go 标准库的 SEP-3415 事件线协议模块）
 ```
 
 ---
@@ -31,9 +31,9 @@ Contract（github.com/.../hbot/contract：仅依赖 Go 标准库的极简契约�
 | **控制面** | **进程宿主** | `Host` (`hbot/internal/server/host`) | 管理常驻守护进程、`control.sock`（含 `/pair`）、可选 `ops_addr` HTTP 服务、日志与 `launchd`/`systemd` 托管。 |
 | **控制面** | **远程运维接口** | `OpsAPI` (`hbot/internal/server/opsapi`) | 提供 `/v1/ops/*` 远程控制面、一次性内存配对码与 SHA-256 哈希存储的 Admin Token 鉴权。 |
 | **客户端** | **远程运维客户端** | `OpsClient` (`hbot/internal/client/ops`) | 独立客户端包（禁引 `server/`），经 HTTP 与 `secret.Seal` 调用远程 `/v1/ops/*`。 |
-| **安全隔离** | **凭据模块** | `Secret` (`secret/`) | 顶层独立模块：SQLite WAL 逐条 AES-256-GCM（AAD 绑定 `(owner,name)`）、X25519 信封与 `HTTPAuthInjector`。 |
+| **安全隔离** | **凭据模块** | `Secret` (`secret/`) | 顶层独立模块（零仓库内依赖）：SQLite WAL 逐条 AES-256-GCM（AAD 绑定 `(owner,name)`）、X25519 信封与 `*secret.AuthInjector`（隐式满足 `botcore.HTTPAuthInjector`）。 |
 | **内核门面** | **单 Bot 微内核** | `BotCore` (`botcore`, `*botcore.Instance`) | 对标 `botgate` 的纯 Go 嵌入式微内核库，对外仅暴露根包；内聚 `core`、`llm`、`memory`、`mcp`。 |
-| **内核核心** | **核心引擎** | `Core` (`botcore/internal/core`, `*core.Engine`) | 单一主体运行时引擎：Actor 双循环、持久化 `inbox` 消费与休眠门禁、`EventTriage`、`HookRunner`、`RoutineExecutor` 与预算控制；禁止依赖同级 `internal/*`。 |
+| **内核核心** | **核心引擎** | `Core` (`botcore/internal/core`, `*core.Engine`) | 单一主体运行时引擎：Actor 双循环、持久化 `inbox` 消费与休眠门禁、`EventTriage`、`HookRunner`、`RoutineExecutor`、预算控制，以及 `Model`/`MemoryStore`/消费端端口定义；禁止依赖同级 `internal/*` 与 `contract/`。 |
 | **事件分流** | **分流端口** | `EventTriage` (`botcore/internal/core`) | 事件进入 `inbox` 时决定调度策略（`interrupt` / `inject` / `next_turn` / `passive` / `drop`）；默认极简，可选轻量小模型前台（`ModelTriage`）。 |
 | **元能力** | **生命周期钩子** | `Hooks` (`before_system` / `before_wake` / `before_sleep`) | `botcore` 内核槽位，挂载任意标准 MCP Tool 或 `routine__*`；前两者注入上下文，后者返回非空文本即驳回休眠。 |
 | **元能力** | **声明式组合宏** | `Routines` (`routine__<name>`) | `botcore` 内核提供的跨端点 JSON 步骤宏，0-Token 确定性串行执行并暴露为标准工具（复杂流程由 `hbots` `.star` 承担）。 |
