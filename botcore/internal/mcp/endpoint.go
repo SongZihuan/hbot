@@ -218,26 +218,45 @@ func (h *Hub) pollEventLoop(ctx context.Context, endpointID string, cs *mcp.Clie
 			}
 			continue
 		}
-		cursor = h.consumePollResult(ctx, endpointID, eventName, cursor, res)
+		cursor = h.consumePollResult(ctx, pollConsumeInput{
+			EndpointID: endpointID,
+			EventName:  eventName,
+			Cursor:     cursor,
+			Result:     res,
+		})
 		if len(res.Events) == 0 && !res.HasMore && !sleepCtx(ctx, h.opts.PollInterval) {
 			return
 		}
 	}
 }
 
+// pollConsumeInput 汇总消费一轮 events/poll 结果所需的上下文。
+type pollConsumeInput struct {
+	// EndpointID 是产生该事件流的 MCP 端点。
+	EndpointID string
+	// EventName 是当前轮询的事件名；信封未带名称时回填该值。
+	EventName string
+	// Cursor 是本轮 poll 开始时的本地 cursor。
+	Cursor string
+	// Result 是本轮 events/poll 的响应。
+	Result contract.EventPollResult
+}
+
 // consumePollResult 把一轮 poll 结果写入事件通道并推进本地 cursor。
-func (h *Hub) consumePollResult(ctx context.Context, endpointID, eventName, cursor string, res contract.EventPollResult) string {
-	for _, env := range res.Events {
+// 返回下一轮 poll 应使用的 cursor；优先采用 Result.NextCursor，否则沿用事件信封中的最新 cursor。
+func (h *Hub) consumePollResult(ctx context.Context, in pollConsumeInput) (nextCursor string) {
+	cursor := in.Cursor
+	for _, env := range in.Result.Events {
 		if env.EventName == "" {
-			env.EventName = eventName
+			env.EventName = in.EventName
 		}
 		if env.Cursor != "" {
 			cursor = env.Cursor
 		}
-		h.enqueueEvent(ctx, endpointID, env)
+		h.enqueueEvent(ctx, in.EndpointID, env)
 	}
-	if res.NextCursor != "" {
-		return res.NextCursor
+	if in.Result.NextCursor != "" {
+		return in.Result.NextCursor
 	}
 	return cursor
 }

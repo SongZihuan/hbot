@@ -189,8 +189,9 @@ func (e *Engine) peekMidTurnEvents() []InboxEvent {
 	return e.queuedMidTurn
 }
 
-// drainWakeBatch 决定是否取出未读批次；纯被动事件未达阈值时继续等待。
-func (e *Engine) drainWakeBatch(ctx context.Context, includePassiveOnly bool) ([]InboxEvent, error) {
+// drainWakeBatch 按 mode 决定是否取出未读批次。
+// 返回空切片表示当前没有可立即处理的批次：要么 Inbox 为空，要么纯被动事件尚未达到唤醒条件。
+func (e *Engine) drainWakeBatch(ctx context.Context, mode wakeMode) ([]InboxEvent, error) {
 	unread, err := e.listInbox(ctx, InboxUnread, 50)
 	if err != nil {
 		return nil, err
@@ -212,7 +213,7 @@ func (e *Engine) drainWakeBatch(ctx context.Context, includePassiveOnly bool) ([
 			hasActive = true
 		}
 	}
-	if !hasActive && !includePassiveOnly && passiveCount < e.cfg.PassiveMaxBatch {
+	if !hasActive && mode != wakePassiveTimeout && passiveCount < e.cfg.PassiveMaxBatch {
 		e.mu.Lock()
 		e.passiveUnread = passiveCount
 		if e.passiveSince.IsZero() {
@@ -231,8 +232,9 @@ func (e *Engine) drainWakeBatch(ctx context.Context, includePassiveOnly bool) ([
 	return unread, nil
 }
 
-// enqueueInbox 把事件写入 StateStore，并返回是否为新事件。
-func (e *Engine) enqueueInbox(ctx context.Context, ev InboxEvent) (int64, bool, error) {
+// enqueueInbox 把事件写入 StateStore。
+// id 是落盘后的 Inbox 主键；inserted 为 true 表示这是新事件，为 false 表示重复 event_id 被忽略。
+func (e *Engine) enqueueInbox(ctx context.Context, ev InboxEvent) (id int64, inserted bool, err error) {
 	return e.state.EnqueueInbox(ctx, ev)
 }
 

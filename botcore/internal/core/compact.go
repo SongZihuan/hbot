@@ -12,7 +12,8 @@ Preserve all unresolved task references, IDs (chat_id, run_id, task_id, event_id
 Respond concisely with plain text only.`
 
 // maybeCompactTimeline 在休眠获批后按阈值压缩较早时间线，失败只记日志不阻断休眠。
-func (e *Engine) maybeCompactTimeline(ctx context.Context, prevSum *TimelineSummary, steps int, _ string) {
+// prevSum 是压缩前已有的滚动摘要；steps 是本轮唤醒周期实际执行的推理步数。
+func (e *Engine) maybeCompactTimeline(ctx context.Context, prevSum *TimelineSummary, steps int) {
 	if e.cfg.CompactThreshold <= 0 {
 		return
 	}

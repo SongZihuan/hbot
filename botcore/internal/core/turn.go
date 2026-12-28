@@ -44,7 +44,7 @@ func (e *Engine) runWakeCycle(ctx context.Context, batch []InboxEvent) error {
 		"steps", s.budget.Steps(),
 		"tokens", s.budget.Tokens(),
 	)
-	e.maybeCompactTimeline(turnCtx, s.sum, s.budget.Steps(), s.finalNote)
+	e.maybeCompactTimeline(turnCtx, s.sum, s.budget.Steps())
 	return nil
 }
 
@@ -119,7 +119,12 @@ func (s *wakeSession) assemble() error {
 		"now": nowStr,
 		"bot": map[string]any{"id": s.e.cfg.BotID},
 	}
-	beforeSystem := s.e.hooks.RunSlot(s.turnCtx, HookBeforeSystem, sysVars, s.hookCaller, defaultHookTotalMaxBytes)
+	beforeSystem := s.e.hooks.RunSlot(s.turnCtx, hookSlotInput{
+		Slot:          HookBeforeSystem,
+		Vars:          sysVars,
+		Call:          s.hookCaller,
+		MaxTotalBytes: defaultHookTotalMaxBytes,
+	})
 	s.systemPrompt = buildSystemPrompt(s.e.cfg.SystemPrompt, beforeSystem)
 
 	sum, err := s.e.loadSummary(s.turnCtx)
@@ -142,7 +147,12 @@ func (s *wakeSession) assemble() error {
 	s.messages = append(s.messages, sanitizeTimelineMessages(active)...)
 
 	wakeVars := buildWakeVars(nowStr, s.e.cfg.BotID, s.batch)
-	beforeWakeText := s.e.hooks.RunSlot(s.turnCtx, HookBeforeWake, wakeVars, s.hookCaller, defaultHookTotalMaxBytes)
+	beforeWakeText := s.e.hooks.RunSlot(s.turnCtx, hookSlotInput{
+		Slot:          HookBeforeWake,
+		Vars:          wakeVars,
+		Call:          s.hookCaller,
+		MaxTotalBytes: defaultHookTotalMaxBytes,
+	})
 	s.userMsg = Message{
 		Role:      RoleUser,
 		Content:   formatWakeMessage(nowStr, beforeWakeText, s.batch),
@@ -192,7 +202,8 @@ func (s *wakeSession) loop() error {
 }
 
 // step 执行单步预算检查、模型生成，以及休眠或工具分支。
-func (s *wakeSession) step() (bool, error) {
+// done 为 true 表示本轮唤醒周期可以结束；为 false 表示还应继续下一步。
+func (s *wakeSession) step() (done bool, err error) {
 	if err := s.budget.CheckStep(s.turnCtx); err != nil {
 		s.failRemaining(err)
 		return false, err

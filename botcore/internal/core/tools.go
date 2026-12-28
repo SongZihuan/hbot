@@ -36,6 +36,7 @@ func (e *Engine) toolExists(ctx context.Context, name string) bool {
 }
 
 // callAnyTool 按元工具、Routine、MCP 的顺序路由一次工具调用。
+// markTurnRead 在 inbox__mark_read 成功后回调，用于把本轮未读集合与落盘状态对齐。
 func (e *Engine) callAnyTool(ctx context.Context, name string, args []byte, markTurnRead func([]int64)) (ToolResult, error) {
 	if isMetaTool(name) {
 		return e.callMetaTool(ctx, name, args, markTurnRead)

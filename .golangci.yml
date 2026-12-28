@@ -24,6 +24,11 @@ linters:
             - max: 400
               skip-comments: false
               skip-blank-lines: false
+        - name: flag-parameter
+        - name: argument-limit
+          arguments: [4]
+        - name: function-result-limit
+          arguments: [3]
     funlen:
       lines: 100
       statements: 60
