@@ -46,7 +46,7 @@ type RunOptions struct {
 // App is the stateful server assembly controller managing config, secrets, and 1..N bots.
 type App struct {
 	cfg     *config.Config
-	secrets *secret.Store
+	secrets *secret.Service
 	mgr     *bots.Manager
 	logger  *slog.Logger
 
@@ -75,19 +75,19 @@ func Validate(homeOverride, configOverride string) (*config.Config, error) {
 }
 
 // OpenSecretStore loads or initializes keys and opens <homeDir>/data/secret.db.
-func OpenSecretStore(homeDir string) (*secret.Store, error) {
+func OpenSecretStore(homeDir string) (*secret.Service, error) {
 	masterKey, privKey, err := config.EnsureSecretKeys(homeDir)
 	if err != nil {
 		return nil, err
 	}
-	return secret.Open(secret.Config{
+	return secret.NewService(secret.Config{
 		DBPath:     filepath.Join(homeDir, "data", "secret.db"),
 		MasterKey:  masterKey,
 		PrivateKey: privKey,
 	})
 }
 
-func buildLLMConfig(s *secret.Store, botID string, lc config.LLMConfig) (botcore.LLMConfig, error) {
+func buildLLMConfig(s *secret.Service, botID string, lc config.LLMConfig) (botcore.LLMConfig, error) {
 	provider := strings.ToLower(strings.TrimSpace(lc.Provider))
 	inj, err := s.BearerInjector(botID, lc.SecretScope)
 	if provider == "anthropic" {
@@ -138,7 +138,7 @@ func New(opts RunOptions) (*App, error) {
 func (a *App) Config() *config.Config { return a.cfg }
 
 // Secrets returns the opened encrypted SQLite secret store.
-func (a *App) Secrets() *secret.Store { return a.secrets }
+func (a *App) Secrets() *secret.Service { return a.secrets }
 
 func (a *App) buildBotInstance(bc config.BotConfig) (*botcore.Instance, error) {
 	llmCfg, err := buildLLMConfig(a.secrets, bc.ID, bc.LLM)
@@ -166,23 +166,35 @@ func (a *App) buildBotInstance(bc config.BotConfig) (*botcore.Instance, error) {
 	botDir := a.cfg.BotDir(bc.ID)
 
 	if bc.Starter.NotesEnabled() {
-		notesSrv, err := notes.New(notes.Config{Dir: filepath.Join(botDir, "memory")})
+		notesSvc, err := notes.NewService(notes.Config{Dir: filepath.Join(botDir, "memory")})
 		if err != nil {
 			return nil, fmt.Errorf("app: bot %q init notes: %w", bc.ID, err)
+		}
+		notesSrv, err := notes.NewServer(notesSvc)
+		if err != nil {
+			return nil, fmt.Errorf("app: bot %q init notes mcp: %w", bc.ID, err)
 		}
 		opts = append(opts, botcore.WithEmbeddedMCP("notes", notesSrv))
 	}
 	if bc.Starter.WorkboardEnabled() {
-		wbSrv, err := workboard.New(workboard.Config{Path: filepath.Join(botDir, "workboard.json")})
+		wbSvc, err := workboard.NewService(workboard.Config{Path: filepath.Join(botDir, "workboard.json")})
 		if err != nil {
 			return nil, fmt.Errorf("app: bot %q init workboard: %w", bc.ID, err)
+		}
+		wbSrv, err := workboard.NewServer(wbSvc)
+		if err != nil {
+			return nil, fmt.Errorf("app: bot %q init workboard mcp: %w", bc.ID, err)
 		}
 		opts = append(opts, botcore.WithEmbeddedMCP("workboard", wbSrv))
 	}
 	if bc.Starter.ClockEnabled() {
-		clockSrv, err := clock.New(clock.Config{Path: filepath.Join(botDir, "clock.json")})
+		clockSvc, err := clock.NewService(clock.Config{Path: filepath.Join(botDir, "clock.json")})
 		if err != nil {
 			return nil, fmt.Errorf("app: bot %q init clock: %w", bc.ID, err)
+		}
+		clockSrv, err := clock.NewServer(clockSvc)
+		if err != nil {
+			return nil, fmt.Errorf("app: bot %q init clock mcp: %w", bc.ID, err)
 		}
 		opts = append(opts, botcore.WithEmbeddedMCP("clock", clockSrv))
 	}
@@ -210,7 +222,7 @@ func (a *App) buildBotInstance(bc config.BotConfig) (*botcore.Instance, error) {
 		if err != nil {
 			return nil, fmt.Errorf("app: bot %q telegram credential (%s): %w", bc.ID, bc.Telegram.SecretScope, err)
 		}
-		tgSrv, err := telegram.New(telegram.Config{
+		tgSvc, err := telegram.NewService(telegram.Config{
 			BotToken:       tgToken,
 			AllowedChatIDs: bc.Telegram.AllowedChatIDs,
 			APIBaseURL:     bc.Telegram.APIBaseURL,
@@ -218,6 +230,10 @@ func (a *App) buildBotInstance(bc config.BotConfig) (*botcore.Instance, error) {
 		})
 		if err != nil {
 			return nil, fmt.Errorf("app: bot %q init telegram: %w", bc.ID, err)
+		}
+		tgSrv, err := telegram.NewServer(tgSvc)
+		if err != nil {
+			return nil, fmt.Errorf("app: bot %q init telegram mcp: %w", bc.ID, err)
 		}
 		opts = append(opts, botcore.WithEmbeddedMCP("telegram", tgSrv))
 	}

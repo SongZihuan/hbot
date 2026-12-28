@@ -1,4 +1,4 @@
-package secret
+package service
 
 import (
 	"crypto/aes"
@@ -10,7 +10,7 @@ import (
 	"fmt"
 )
 
-// SealAlgorithm identifies the envelope encryption scheme used by Seal/SetSealed.
+// SealAlgorithm identifies the envelope encryption scheme used by Seal and SetSealed.
 const SealAlgorithm = "x25519-hkdf-sha256-aes-256-gcm"
 
 // Seal encrypts plaintext to serverPubKey using an ephemeral X25519 key pair,

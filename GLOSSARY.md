@@ -26,7 +26,7 @@ Contract（github.com/.../hbot/contract：仅依赖 Go 标准库的 SEP-3415 事
 
 | 层级 | 中文名 | 英文 / 代码标识 | 职责与定义 |
 | :--- | :--- | :--- | :--- |
-| **装配宿主** | **应用装配层** | `App` (`hbot/internal/server/app`) | HBot 有状态总装配层：持有配置、`secret.Store`、`bots.Manager`，支持单 Bot 在线启停/重启与迁移。 |
+| **装配宿主** | **应用装配层** | `App` (`hbot/internal/server/app`) | HBot 有状态总装配层：持有配置、`secret.Service`、`bots.Manager`，支持单 Bot 在线启停/重启与迁移。 |
 | **控制面** | **Bot 调度器** | `Bots` (`hbot/internal/server/bots`) | 管理 `1..N` 个 Bot 实例的单体/全量启停、`.lock` 防双开与流式轻状态包迁移。 |
 | **控制面** | **进程宿主** | `Host` (`hbot/internal/server/host`) | 管理常驻守护进程、`control.sock`（含 `/pair`）、可选 `ops_addr` HTTP 服务、日志与 `launchd`/`systemd` 托管。 |
 | **控制面** | **远程运维接口** | `OpsAPI` (`hbot/internal/server/opsapi`) | 提供 `/v1/ops/*` 远程控制面、一次性内存配对码与 SHA-256 哈希存储的 Admin Token 鉴权。 |

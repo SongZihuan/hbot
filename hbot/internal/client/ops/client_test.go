@@ -22,7 +22,7 @@ func TestClientSealedSecretAndBundle(t *testing.T) {
 	pk := make([]byte, 32)
 	_, _ = rand.Read(mk)
 	_, _ = rand.Read(pk)
-	store, err := secret.Open(secret.Config{
+	store, err := secret.NewService(secret.Config{
 		DBPath:     filepath.Join(dir, "secret.db"),
 		MasterKey:  mk,
 		PrivateKey: pk,

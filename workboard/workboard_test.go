@@ -36,6 +36,15 @@ func connectEmbedded(t *testing.T, ctx context.Context, srv *Server) (*mcp.Clien
 	return cs, cleanup
 }
 
+func openServer(t *testing.T, cfg Config) (*Server, error) {
+	t.Helper()
+	svc, err := NewService(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return NewServer(svc)
+}
+
 func extractText(res *mcp.CallToolResult) string {
 	var parts []string
 	for _, c := range res.Content {
@@ -50,9 +59,9 @@ func TestServerPersistence(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "workboard.json")
 
-	srv1, err := New(Config{Path: path})
+	srv1, err := openServer(t, Config{Path: path})
 	if err != nil {
-		t.Fatalf("New 1: %v", err)
+		t.Fatalf("open 1: %v", err)
 	}
 	cs1, done1 := connectEmbedded(t, ctx, srv1)
 	cRes, err := cs1.CallTool(ctx, &mcp.CallToolParams{Name: "create", Arguments: map[string]any{"title": "Submit PR #12", "notify_target": "tg:1001"}})
@@ -66,9 +75,9 @@ func TestServerPersistence(t *testing.T) {
 	done1()
 
 	// Reopen and verify task persisted.
-	srv2, err := New(Config{Path: path})
+	srv2, err := openServer(t, Config{Path: path})
 	if err != nil {
-		t.Fatalf("New 2: %v", err)
+		t.Fatalf("open 2: %v", err)
 	}
 	cs2, done2 := connectEmbedded(t, ctx, srv2)
 	defer done2()

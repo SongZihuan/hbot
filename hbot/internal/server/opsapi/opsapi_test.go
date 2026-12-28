@@ -19,12 +19,12 @@ import (
 )
 
 type fakeController struct {
-	secrets *secret.Store
+	secrets *secret.Service
 	bots    []app.BotInfo
 	bundle  []byte
 }
 
-func (f *fakeController) Secrets() *secret.Store { return f.secrets }
+func (f *fakeController) Secrets() *secret.Service { return f.secrets }
 func (f *fakeController) ListBots() []app.BotInfo {
 	return f.bots
 }
@@ -55,7 +55,7 @@ func TestOpsAPIPairSealedSecretBundleAndRevoke(t *testing.T) {
 	_, _ = rand.Read(mk)
 	_, _ = rand.Read(pk)
 
-	secStore, err := secret.Open(secret.Config{
+	secStore, err := secret.NewService(secret.Config{
 		DBPath:     filepath.Join(dir, "secret.db"),
 		MasterKey:  mk,
 		PrivateKey: pk,

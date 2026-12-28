@@ -1,4 +1,4 @@
-package secret
+package service
 
 import (
 	"crypto/ecdh"
@@ -15,9 +15,9 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// Store holds per-(owner, name) credentials encrypted individually with AES-256-GCM
+// Service holds per-(owner, name) credentials encrypted individually with AES-256-GCM
 // in a SQLite WAL database, binding owner+"\x00"+name as AAD.
-type Store struct {
+type Service struct {
 	mu     sync.Mutex
 	path   string
 	db     *sql.DB
@@ -30,11 +30,8 @@ func entryKey(owner, name string) string {
 	return owner + "\x00" + name
 }
 
-// New opens the encrypted SQLite secret store.
-func New(cfg Config) (*Store, error) { return Open(cfg) }
-
-// Open opens or initializes the encrypted SQLite secret store.
-func Open(cfg Config) (*Store, error) {
+// New opens or initializes the encrypted SQLite secret service.
+func New(cfg Config) (*Service, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
@@ -71,7 +68,7 @@ func Open(cfg Config) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	s := &Store{
+	s := &Service{
 		path:   path,
 		db:     db,
 		master: append([]byte(nil), cfg.MasterKey...),
@@ -90,7 +87,7 @@ func Open(cfg Config) (*Store, error) {
 }
 
 // Close closes the underlying SQLite connection.
-func (s *Store) Close() error {
+func (s *Service) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.db == nil {
@@ -102,18 +99,18 @@ func (s *Store) Close() error {
 }
 
 // PublicKey returns a copy of the X25519 public key used for envelope sealing.
-func (s *Store) PublicKey() []byte {
+func (s *Service) PublicKey() []byte {
 	return append([]byte(nil), s.priv.PublicKey().Bytes()...)
 }
 
-func (s *Store) readyLocked() error {
+func (s *Service) readyLocked() error {
 	if s.db == nil {
 		return errors.New("secret: store is closed")
 	}
 	return nil
 }
 
-func (s *Store) reloadLocked() error {
+func (s *Service) reloadLocked() error {
 	if err := s.readyLocked(); err != nil {
 		return err
 	}
@@ -149,7 +146,7 @@ func (s *Store) reloadLocked() error {
 }
 
 // Set stores a credential for (owner, name).
-func (s *Store) Set(owner, name, value string) error {
+func (s *Service) Set(owner, name, value string) error {
 	owner = strings.TrimSpace(owner)
 	name = strings.TrimSpace(name)
 	if owner == "" || name == "" {
@@ -177,7 +174,7 @@ func (s *Store) Set(owner, name, value string) error {
 }
 
 // SetSealed decrypts an X25519 sealed envelope and stores the resulting credential.
-func (s *Store) SetSealed(owner, name string, sealed []byte) error {
+func (s *Service) SetSealed(owner, name string, sealed []byte) error {
 	plain, err := unseal(s.priv, sealed)
 	if err != nil {
 		return err
@@ -186,7 +183,7 @@ func (s *Store) SetSealed(owner, name string, sealed []byte) error {
 }
 
 // Get retrieves a decrypted credential for (owner, name).
-func (s *Store) Get(owner, name string) (string, error) {
+func (s *Service) Get(owner, name string) (string, error) {
 	owner = strings.TrimSpace(owner)
 	name = strings.TrimSpace(name)
 	s.mu.Lock()
@@ -202,7 +199,7 @@ func (s *Store) Get(owner, name string) (string, error) {
 }
 
 // Delete removes a credential for (owner, name).
-func (s *Store) Delete(owner, name string) error {
+func (s *Service) Delete(owner, name string) error {
 	owner = strings.TrimSpace(owner)
 	name = strings.TrimSpace(name)
 	s.mu.Lock()
@@ -218,7 +215,7 @@ func (s *Store) Delete(owner, name string) error {
 }
 
 // ListNames returns sorted credential names stored for owner (never secret values).
-func (s *Store) ListNames(owner string) []string {
+func (s *Service) ListNames(owner string) []string {
 	owner = strings.TrimSpace(owner)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -237,7 +234,7 @@ func (s *Store) ListNames(owner string) []string {
 }
 
 // Has reports whether a credential exists for (owner, name).
-func (s *Store) Has(owner, name string) bool {
+func (s *Service) Has(owner, name string) bool {
 	owner = strings.TrimSpace(owner)
 	name = strings.TrimSpace(name)
 	s.mu.Lock()
@@ -275,7 +272,7 @@ type roundTripperFunc func(*http.Request) (*http.Response, error)
 func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // BearerInjector returns an opaque AuthInjector setting Authorization: Bearer <secret>.
-func (s *Store) BearerInjector(owner, name string) (*AuthInjector, error) {
+func (s *Service) BearerInjector(owner, name string) (*AuthInjector, error) {
 	val, err := s.Get(owner, name)
 	if err != nil {
 		return nil, err
@@ -284,7 +281,7 @@ func (s *Store) BearerInjector(owner, name string) (*AuthInjector, error) {
 }
 
 // HeaderInjector returns an opaque AuthInjector setting headerName: <secret>.
-func (s *Store) HeaderInjector(owner, name, headerName string) (*AuthInjector, error) {
+func (s *Service) HeaderInjector(owner, name, headerName string) (*AuthInjector, error) {
 	if strings.TrimSpace(headerName) == "" {
 		return s.BearerInjector(owner, name)
 	}

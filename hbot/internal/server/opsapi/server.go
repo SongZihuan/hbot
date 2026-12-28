@@ -24,7 +24,7 @@ const (
 // Controller defines the server-side operations exposed by /v1/ops/*.
 // *app.App satisfies this interface.
 type Controller interface {
-	Secrets() *secret.Store
+	Secrets() *secret.Service
 	ListBots() []app.BotInfo
 	StartBot(id string) error
 	StopBot(id string) error

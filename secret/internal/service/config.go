@@ -1,6 +1,4 @@
-// Package secret implements an encrypted SQLite WAL credential store with
-// X25519 envelope sealing and transport-boundary HTTP auth injection.
-package secret
+package service
 
 import (
 	"errors"
@@ -21,7 +19,7 @@ const (
 	filePerm  = 0o600
 )
 
-// Config is the pure Go configuration for the secret store.
+// Config is the pure Go configuration for the secret service.
 // MasterKey and PrivateKey are required 32-byte values injected by the caller.
 // This package does not read, write, or generate key sidecar files.
 type Config struct {

@@ -12,6 +12,32 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+type listParams struct {
+	mcp.ParamsBase
+	contract.EventListParams
+}
+type listResult struct {
+	mcp.ResultBase
+	contract.EventListResult
+}
+type pollParams struct {
+	mcp.ParamsBase
+	contract.EventPollParams
+}
+type pollResult struct {
+	mcp.ResultBase
+	contract.EventPollResult
+}
+
+func openServer(t *testing.T, cfg Config) (*Server, error) {
+	t.Helper()
+	svc, err := NewService(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return NewServer(svc)
+}
+
 func connectEmbedded(t *testing.T, ctx context.Context, srv *Server) (*mcp.ClientSession, func()) {
 	t.Helper()
 	c1, c2 := net.Pipe()
@@ -43,9 +69,9 @@ func TestServerWakeupAndRestartCursor(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "clock.json")
 
-	srv1, err := New(Config{Path: path, TickInterval: 20 * time.Millisecond})
+	srv1, err := openServer(t, Config{Path: path, TickInterval: 20 * time.Millisecond})
 	if err != nil {
-		t.Fatalf("New 1: %v", err)
+		t.Fatalf("open 1: %v", err)
 	}
 	cs1, done1 := connectEmbedded(t, ctx, srv1)
 
@@ -61,9 +87,9 @@ func TestServerWakeupAndRestartCursor(t *testing.T) {
 	done1()
 
 	// Restart server from persisted clock.json; sequence cursor must NOT reset to 1.
-	srv2, err := New(Config{Path: path, TickInterval: 20 * time.Millisecond})
+	srv2, err := openServer(t, Config{Path: path, TickInterval: 20 * time.Millisecond})
 	if err != nil {
-		t.Fatalf("New 2: %v", err)
+		t.Fatalf("open 2: %v", err)
 	}
 	cs2, done2 := connectEmbedded(t, ctx, srv2)
 	defer done2()

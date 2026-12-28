@@ -31,12 +31,12 @@ contract/ （仅依赖 Go 标准库的 SEP-3415 MCP 事件线协议模块，仅�
 
 - **协议模块（`contract/`）**：仅定义标准库零依赖的 SEP-3415 MCP Events 线协议常量与 JSON-RPC 载荷结构体（`events/list`、`events/poll`、`events/subscribe`、`events/unsubscribe`、`notifications/events/*`），零业务接口、零内核状态、零 `hbots` 概念。
 - **单 Bot 微内核（`botcore/`）**：对外**只暴露根包** `*botcore.Instance` 与极简装配/运维类型（不暴露 `WithModel`/`WithMemory`）。彻底废除按聊天窗口割裂的 `SessionID`；`internal/core` 承担微内核引擎 `Engine`，并就地定义 `Model`、`MemoryStore`、哨兵错误及消费端接口（`EmbeddedMCPServer`、`HTTPAuthInjector`），由 `secret.AuthInjector` 与各起步模块隐式满足，严格禁止 `internal/core` 导入 `internal/{llm,memory,mcp}`。
-- **官方起步 MCP 组件（4 个顶层平级独立模块，互不依赖，可逐项删除或替换）**：
+- **官方起步 MCP 组件（4 个顶层平级独立模块，互不依赖，可逐项删除或替换）**。每个模块根包只暴露 `NewService` 与 `NewServer`；领域实现在 `internal/service`，MCP 工具与 SEP-3415 在 `internal/mcp`，两边只在根包的 `providerAdapter` 汇合：
   - `telegram/`：标准 MCP + SEP-3415 Events，事件游标使用全局递增 `update.ID` 保证跨重启不丢消息；
   - `notes/`：`read(names)` 按名稳定读全文（如 `AGENTS.md`）+ `write`/`edit`/`append` 修改 + `search` 关键词召回 + `list`/`delete`（零仓库内模块依赖）；
   - `workboard/`：活跃任务真相卡片（`create` / `update` / `complete` / `list`，持久化至 `workboard.json`，零仓库内模块依赖）；
   - `clock/`：当前时间与跨天自我唤醒（`now` / `schedule` / `cancel` / `list` + 单调持久化游标的 `clock.wakeup` Event）。
-- **凭据隔离模块（`secret/`）**：独立顶层模块（零仓库内模块依赖），使用 SQLite WAL 逐条 AES-256-GCM 加密（AAD 绑定 `owner+"\x00"+name`），提供 X25519 `Seal`/`SetSealed` 信封写入与返回不透明 `*secret.AuthInjector`（隐式满足 `botcore.HTTPAuthInjector`）；自身不碰密钥文件，由宿主注入（默认 `<home>/keys/secret.{master,private}` 或环境变量 `HBOT_SECRET_MASTER_KEY` / `HBOT_SECRET_PRIVATE_KEY`）。
+- **凭据隔离模块（`secret/`）**：独立顶层模块（零仓库内模块依赖）。根包只暴露 `NewService`、`Seal` 与类型别名，实现在 `internal/service`，没有 `internal/mcp`。使用 SQLite WAL 逐条 AES-256-GCM 加密（AAD 绑定 `owner+"\x00"+name`），提供 X25519 `Seal`/`SetSealed` 信封写入与返回不透明 `*secret.AuthInjector`（隐式满足 `botcore.HTTPAuthInjector`）；自身不碰密钥文件，由宿主注入（默认 `<home>/keys/secret.{master,private}` 或环境变量 `HBOT_SECRET_MASTER_KEY` / `HBOT_SECRET_PRIVATE_KEY`）。
 - **唯一装配层与宿主二进制（`hbot/`）**：内部对齐 `hbots` 分为 `localipc/`、`server/{config,bots,app,host,opsapi}`、`client/{config,ops}`（`server` 与 `client` 严禁互相引用），支持本机离线与远程 `/v1/ops/*` 双模式运维。
   - `server/app`：有状态 `*app.App` 总装配控制器，支持单 Bot 启停/重启、在线 Hook 管理与轻状态包流式导出/导入；
   - `server/bots`：`1..N` 多 Bot 调度（每 Bot `.lock` 防双开、单 Bot `Start`/`Stop`、`Statuses`）与流式轻状态包迁移；
@@ -121,8 +121,11 @@ contract/ （仅依赖 Go 标准库的 SEP-3415 MCP 事件线协议模块，仅�
 | `botcore/internal/{llm,memory}/` | `contract/` | 禁止模型与存储实现依赖 SEP-3415 线协议包 |
 | `botcore/`（全部包） | `hbot/`、`secret/`、`telegram/`、`notes/`、`workboard/`、`clock/`、配置/CLI 库、`os.Getenv` | 保证微内核可独立嵌入、零配置耦合 |
 | `secret/` | `botcore/`、`contract/`、`hbot/`、`telegram/`、`notes/`、`workboard/`、`clock/`、配置/CLI 库、`os.Getenv` | 保证凭据模块零仓库内依赖、不碰环境变量与密钥文件 |
+| `secret/internal/service` | `modelcontextprotocol/go-sdk`、同模块 `internal/mcp` | 凭据实现只有 service，没有 MCP 适配层 |
 | `notes/`、`workboard/` | `botcore/`、`contract/`、`hbot/`、`secret/`、彼此间互相导入、配置/CLI 库、`os.Getenv` | 无 SEP-3415 依赖，零仓库内依赖，可随时删除或迁出独立仓库 |
 | `telegram/`、`clock/` | `botcore/`、`hbot/`、`secret/`、彼此间互相导入、配置/CLI 库、`os.Getenv` | 保证起步模块横向隔离（仅按需复用 `contract/` 的 SEP-3415 线协议） |
+| `notes/`、`workboard/`、`clock/`、`telegram/` 的 `internal/service` | 同模块 `internal/mcp`、`modelcontextprotocol/go-sdk`；`clock`/`telegram` 的 service 另禁止 `contract` | 领域实现不认识 MCP 线协议 |
+| 上述四个模块的 `internal/mcp` | 同模块 `internal/service`；`telegram/internal/mcp` 另禁止 `go-telegram` | MCP 适配只依赖 Provider，不依赖领域包 |
 | `hbot/cmd/` | `botcore/`、`contract/`、`secret/`、`telegram/`、`notes/`、`workboard/`、`clock/` | 强制 `cmd/` 为薄 CLI 外壳 |
 | `hbot/internal/client/` | `hbot/internal/server/`、`botcore/`、全部 4 个起步模块 | 严禁客户端反向引用服务端或内核 |
 | `hbot/internal/server/` | `hbot/internal/client/` | 严禁服务端反向引用客户端 |

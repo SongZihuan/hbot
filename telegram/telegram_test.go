@@ -16,6 +16,23 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+type listParams struct {
+	mcp.ParamsBase
+	contract.EventListParams
+}
+type listResult struct {
+	mcp.ResultBase
+	contract.EventListResult
+}
+type pollParams struct {
+	mcp.ParamsBase
+	contract.EventPollParams
+}
+type pollResult struct {
+	mcp.ResultBase
+	contract.EventPollResult
+}
+
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
@@ -65,7 +82,7 @@ func TestServerSendMessageAndEventsPoll(t *testing.T) {
 		}),
 	}
 
-	srv, err := New(Config{
+	svc, err := NewService(Config{
 		BotToken:       "123:test-token",
 		AllowedChatIDs: []int64{42},
 		APIBaseURL:     "https://telegram.test",
@@ -73,7 +90,11 @@ func TestServerSendMessageAndEventsPoll(t *testing.T) {
 		PollTimeout:    time.Second,
 	})
 	if err != nil {
-		t.Fatalf("New: %v", err)
+		t.Fatalf("NewService: %v", err)
+	}
+	srv, err := NewServer(svc)
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -122,8 +143,8 @@ func TestServerSendMessageAndEventsPoll(t *testing.T) {
 	}
 
 	// 3. Push one blocked chat (99) and one allowed chat (42).
-	srv.HandleUpdate(&models.Update{ID: 1, Message: &models.Message{ID: 1, Chat: models.Chat{ID: 99}, Text: "blocked"}})
-	srv.HandleUpdate(&models.Update{ID: 2, Message: &models.Message{ID: 2, Chat: models.Chat{ID: 42}, Text: "allowed"}})
+	svc.HandleUpdate(&models.Update{ID: 1, Message: &models.Message{ID: 1, Chat: models.Chat{ID: 99}, Text: "blocked"}})
+	svc.HandleUpdate(&models.Update{ID: 2, Message: &models.Message{ID: 2, Chat: models.Chat{ID: 42}, Text: "allowed"}})
 
 	pr, err := mcp.CallCustomMethod[*pollParams, *pollResult](ctx, cs, contract.MethodEventsPoll, &pollParams{
 		EventPollParams: contract.EventPollParams{EventName: EventMessageReceived, WaitSeconds: 1},
@@ -147,7 +168,7 @@ func TestServerSendMessageAndEventsPoll(t *testing.T) {
 }
 
 func TestServerCursorSurvivesRestart(t *testing.T) {
-	newSrv := func() *Server {
+	newSvc := func() *Service {
 		t.Helper()
 		hc := &http.Client{
 			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -160,29 +181,29 @@ func TestServerCursorSurvivesRestart(t *testing.T) {
 				}, nil
 			}),
 		}
-		s, err := New(Config{
+		s, err := NewService(Config{
 			BotToken:       "123:test-token",
 			AllowedChatIDs: []int64{42},
 			APIBaseURL:     "https://telegram.test",
 			HTTPClient:     hc,
 		})
 		if err != nil {
-			t.Fatalf("New: %v", err)
+			t.Fatalf("NewService: %v", err)
 		}
 		return s
 	}
 
-	s1 := newSrv()
+	s1 := newSvc()
 	s1.HandleUpdate(&models.Update{ID: 100, Message: &models.Message{ID: 1, Chat: models.Chat{ID: 42}, Text: "before restart"}})
-	evs1, next1, _, _ := s1.sliceEvents("", 10)
+	evs1, next1, _, _ := s1.Events("", 10)
 	if len(evs1) != 1 || next1 != "100" {
 		t.Fatalf("expected cursor 100 from update.ID, got evs=%+v next=%q", evs1, next1)
 	}
 
 	// Simulate restart: brand new Server instance polled with persisted cursor "100".
-	s2 := newSrv()
+	s2 := newSvc()
 	s2.HandleUpdate(&models.Update{ID: 101, Message: &models.Message{ID: 2, Chat: models.Chat{ID: 42}, Text: "after restart"}})
-	evs2, next2, _, _ := s2.sliceEvents(next1, 10)
+	evs2, next2, _, _ := s2.Events(next1, 10)
 	if len(evs2) != 1 || next2 != "101" || !strings.Contains(string(evs2[0].Data), `"after restart"`) {
 		t.Fatalf("expected update 101 after restart without dropping messages, got evs=%+v next=%q", evs2, next2)
 	}

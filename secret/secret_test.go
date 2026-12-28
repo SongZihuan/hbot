@@ -13,7 +13,7 @@ import (
 
 func randomKey(t *testing.T) []byte {
 	t.Helper()
-	k := make([]byte, keySize)
+	k := make([]byte, 32)
 	if _, err := io.ReadFull(rand.Reader, k); err != nil {
 		t.Fatal(err)
 	}
@@ -49,9 +49,9 @@ func TestStoreEncryptReloadSealAndInject(t *testing.T) {
 	master := randomKey(t)
 	priv := randomKey(t)
 
-	s1, err := Open(Config{DBPath: dbPath, MasterKey: master, PrivateKey: priv})
+	s1, err := NewService(Config{DBPath: dbPath, MasterKey: master, PrivateKey: priv})
 	if err != nil {
-		t.Fatalf("Open s1: %v", err)
+		t.Fatalf("NewService s1: %v", err)
 	}
 	defer func() { _ = s1.Close() }()
 
@@ -75,9 +75,9 @@ func TestStoreEncryptReloadSealAndInject(t *testing.T) {
 	}
 
 	// Open second handle to simulate cross-process access.
-	s2, err := Open(Config{DBPath: dbPath, MasterKey: master, PrivateKey: priv})
+	s2, err := NewService(Config{DBPath: dbPath, MasterKey: master, PrivateKey: priv})
 	if err != nil {
-		t.Fatalf("Open s2: %v", err)
+		t.Fatalf("NewService s2: %v", err)
 	}
 	defer func() { _ = s2.Close() }()
 

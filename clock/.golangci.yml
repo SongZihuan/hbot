@@ -38,6 +38,24 @@ linters:
               desc: "clock 禁止导入配置加载或 CLI 解析库"
             - pkg: "github.com/ilyakaznacheev/cleanenv"
               desc: "clock 禁止导入配置加载或 CLI 解析库"
+        no_mcp_in_service:
+          files:
+            - "**/internal/service/*.go"
+            - "**/internal/service/**/*.go"
+          deny:
+            - pkg: "github.com/SongZihuan/hbot/clock/internal/mcp"
+              desc: "service 核心实现禁止依赖 internal/mcp"
+            - pkg: "github.com/SongZihuan/hbot/contract"
+              desc: "service 核心实现禁止依赖 contract"
+            - pkg: "github.com/modelcontextprotocol/go-sdk"
+              desc: "service 核心实现禁止依赖 MCP SDK"
+        no_service_in_mcp:
+          files:
+            - "**/internal/mcp/*.go"
+            - "**/internal/mcp/**/*.go"
+          deny:
+            - pkg: "github.com/SongZihuan/hbot/clock/internal/service"
+              desc: "mcp 适配层禁止直接依赖 internal/service，请通过 Provider 接口解耦"
     forbidigo:
       analyze-types: true
       forbid:

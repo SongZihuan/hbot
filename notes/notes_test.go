@@ -47,9 +47,13 @@ func extractText(res *mcp.CallToolResult) string {
 
 func TestServerOperations(t *testing.T) {
 	ctx := context.Background()
-	srv, err := New(Config{Dir: filepath.Join(t.TempDir(), "memory")})
+	svc, err := NewService(Config{Dir: filepath.Join(t.TempDir(), "memory")})
 	if err != nil {
-		t.Fatalf("New: %v", err)
+		t.Fatalf("NewService: %v", err)
+	}
+	srv, err := NewServer(svc)
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
 	}
 	cs, done := connectEmbedded(t, ctx, srv)
 	defer done()
