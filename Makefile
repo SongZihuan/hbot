@@ -1,11 +1,13 @@
 BIN_DIR := $(CURDIR)/.bin
 HBOT_BIN := $(BIN_DIR)/hbot
+INSTALL_DIR ?= $(HOME)/.local/bin
+INSTALL_BIN := $(INSTALL_DIR)/hbot
 MODULES := contract botcore telegram hbot
 
 .PHONY: all build build-hbot build-contract build-botcore build-telegram \
 	test test-contract test-botcore test-telegram test-hbot \
 	lint lint-contract lint-botcore lint-telegram lint-hbot \
-	check sync clean
+	check sync install uninstall clean
 
 all: build
 
@@ -57,6 +59,15 @@ check: lint test build
 sync:
 	go work sync
 	go mod download
+
+install: build-hbot
+	@mkdir -p "$(INSTALL_DIR)"
+	@tmp="$(INSTALL_BIN).tmp.$$$$"; \
+	install -m 0755 "$(HBOT_BIN)" "$$tmp" && mv -f "$$tmp" "$(INSTALL_BIN)"
+	@echo "Installed hbot to $(INSTALL_BIN)"
+
+uninstall:
+	rm -f "$(INSTALL_BIN)"
 
 clean:
 	rm -rf "$(BIN_DIR)" hbot/bin

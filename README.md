@@ -7,7 +7,7 @@
 ```mermaid
 flowchart TB
     subgraph Host["hbot（唯一宿主二进制与控制面底座）"]
-        CLI["薄 CLI 外壳（start / hook / vault / migrate）"]
+        CLI["薄 CLI 外壳（server / ops / version）"]
         Vault["vault（AES-256-GCM 凭据隔离）"]
         Manager["host（多 Bot 生命周期 / .lock / 轻状态包迁移）"]
     end
@@ -62,6 +62,28 @@ hbot/ (go.work)
 | 了解设计理念、双运行模式、伴生模块愿景与典型场景 | [VISION.md](./VISION.md) |
 | 了解四模块拓扑、Actor 双循环、Hooks/Routines 与 `depguard` 守卫 | [ARCHITECTURE.md](./ARCHITECTURE.md) |
 | 查阅项目统一核心术语与分层命名 | [GLOSSARY.md](./GLOSSARY.md) |
+
+## 常驻运行（macOS Mac mini / Linux）
+
+`hbot server` 对标 `hbots server`，提供 Unix 控制 Socket（`~/.hbot/control.sock`）、后台守护与用户级系统服务托管（macOS `launchd` / Linux `systemd`）：
+
+```bash
+# 编译并安装到 ~/.local/bin/hbot（支持 INSTALL_DIR=... 覆盖）
+# 建议先安装再执行 service install，让 launchd 指向稳定路径而非仓库 .bin/hbot
+make install
+
+# 后台守护方式
+hbot server start          # 后台启动并等待就绪（日志写入 ~/.hbot/server.log）
+hbot server status         # 通过 control.sock 查询运行状态
+hbot server logs -n 50 -f  # 查看 / 实时跟踪日志
+hbot server restart        # 平滑重启
+hbot server stop           # 优雅停止
+
+# 系统开机自启 / 崩溃自动拉起（User LaunchAgent）
+hbot server service install
+hbot server service start
+hbot server service status
+```
 
 ## 关联项目
 

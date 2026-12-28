@@ -34,7 +34,7 @@ contract/ （仅依赖 Go 标准库的零业务契约模块）
     - `notes`：`read(names)` 按名稳定读全文（如 `AGENTS.md`）+ `write`/`edit`/`append` 修改 + `search` 关键词召回 + `list`/`delete`；
     - `workboard`：活跃任务真相卡片（`create` / `update` / `complete` / `list`，持久化至 `workboard.json`）；
     - `clock`：当前时间与跨天自我唤醒（`now` / `schedule` / `cancel` / `list` + 单调持久化游标的 `clock.wakeup` Event）。
-- **唯一装配层与宿主二进制（`hbot/`）**：负责 `koanf/v2` 配置加载、按 `(bot_id, scope)` 在 `vault/` 中 AES-256-GCM 隔离保管并仅在 HTTP 传输层注入凭据、`host/` 多 Bot 生命周期与 `.lock` 防双开、轻状态包导出/导入迁移，以及薄 CLI 外壳（含 `hbot hook list/delete` 人工接管命令）。
+- **唯一装配层与宿主二进制（`hbot/`）**：负责 `koanf/v2` 配置加载、按 `(bot_id, scope)` 在 `vault/` 中 AES-256-GCM 隔离保管并仅在 HTTP 传输层注入凭据、`host/` 多 Bot 生命周期与 `.lock` 防双开、轻状态包导出/导入迁移，以及薄 CLI 外壳（含 `hbot ops hook list/delete` 人工接管命令）。
 
 ---
 
@@ -77,7 +77,7 @@ contract/ （仅依赖 Go 标准库的零业务契约模块）
    - `before_system`：醒来拼 `System` 时执行，非空结果贴在 `System` 末尾（不传入 `event.text`，最大化命中 Prompt Cache），典型挂载 `notes__read(names=["AGENTS.md"])`；
    - `before_wake`：第 1 步思考前执行，支持 `{{now}}`、`{{event.text}}`、`{{event.endpoint}}` 等安全 JSON 转义模板，典型挂载 `clock__now`、`workboard__list(active)` 或 `routine__*`；
    - `before_sleep`：模型 0 ToolCalls 试图休眠时执行；返回非空文本即**驳回休眠**并作为提示词压回时间线继续干活，全部为空才放行休眠（受 `MaxSleepRejects` 兜底）。
-   - **护栏**：单 Hook 独立超时与输出截断；`before_system`/`before_wake` 失败只记警告不卡死唤醒，`before_sleep` 失败不误驳回休眠；支持 `DisableSelfMount` 禁用模型自挂载，并提供 `hbot hook list/delete` 人工接管。
+   - **护栏**：单 Hook 独立超时与输出截断；`before_system`/`before_wake` 失败只记警告不卡死唤醒，`before_sleep` 失败不误驳回休眠；支持 `DisableSelfMount` 禁用模型自挂载，并提供 `hbot ops hook list/delete` 人工接管。
 2. **轻量声明式组合宏（`routines`）**：
    - 通过 `routines__define` 把跨端点多步 Tool 调用用 JSON 步骤清单封装为 0-Token 确定性组合工具 `routine__<name>`（支持 `{{input.*}}` / `{{steps.*}}` 引用、`on_error` 策略、递归深度上限 `4` 防套娃）。
    - 复杂分支、循环、带外密钥或人类审批流程直接交给外部 `hbots` `.star` 流水线。

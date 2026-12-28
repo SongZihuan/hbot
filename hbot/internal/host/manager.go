@@ -59,7 +59,7 @@ func (m *Manager) Register(id, dataDir string, inst *botcore.Instance) error {
 	return nil
 }
 
-// StartAll starts all registered bots concurrently.
+// StartAll connects and starts all registered bots concurrently.
 func (m *Manager) StartAll(ctx context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -68,6 +68,12 @@ func (m *Manager) StartAll(ctx context.Context) error {
 			continue
 		}
 		botCtx, cancel := context.WithCancel(ctx)
+		if b.instance != nil {
+			if err := b.instance.Start(botCtx); err != nil {
+				cancel()
+				return fmt.Errorf("host: start bot %q: %w", b.id, err)
+			}
+		}
 		b.cancel = cancel
 		b.done = make(chan error, 1)
 		inst := b.instance

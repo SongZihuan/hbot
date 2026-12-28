@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -57,9 +58,25 @@ func buildLLMConfig(v *vault.Vault, botID string, lc config.LLMConfig) (botcore.
 	}, nil
 }
 
+// RunOptions configures an embedded or daemonized host run.
+type RunOptions struct {
+	HomeDir    string
+	ConfigPath string
+	LogWriter  io.Writer
+	OnReady    func(botIDs []string)
+}
+
 // Run starts all configured bots and blocks until ctx is cancelled.
 func Run(ctx context.Context, homeOverride, configOverride string) error {
-	cfg, err := config.Load(homeOverride, configOverride)
+	return RunWithOptions(ctx, RunOptions{
+		HomeDir:    homeOverride,
+		ConfigPath: configOverride,
+	})
+}
+
+// RunWithOptions starts all configured bots with customizable log output and readiness hook.
+func RunWithOptions(ctx context.Context, opts RunOptions) error {
+	cfg, err := config.Load(opts.HomeDir, opts.ConfigPath)
 	if err != nil {
 		return err
 	}
@@ -67,7 +84,11 @@ func Run(ctx context.Context, homeOverride, configOverride string) error {
 	if err != nil {
 		return err
 	}
-	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	logOut := opts.LogWriter
+	if logOut == nil {
+		logOut = os.Stderr
+	}
+	logger := slog.New(slog.NewTextHandler(logOut, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	mgr := host.NewManager()
 
 	for _, bc := range cfg.Bots {
@@ -211,6 +232,9 @@ func Run(ctx context.Context, homeOverride, configOverride string) error {
 	if err := mgr.StartAll(ctx); err != nil {
 		_ = mgr.StopAll()
 		return err
+	}
+	if opts.OnReady != nil {
+		opts.OnReady(mgr.ListIDs())
 	}
 	<-ctx.Done()
 	return mgr.StopAll()
