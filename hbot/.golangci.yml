@@ -15,7 +15,7 @@ linters:
             - pkg: "github.com/SongZihuan/hbot/hbot/cmd"
               desc: "禁止依赖 cmd/"
 
-        # 规则 2：cmd 仅作为薄 CLI 外壳，禁止直接导入内核、契约或起步模块
+        # 规则 2：cmd 仅作为薄 CLI 外壳，禁止直接导入内核、契约、凭据或起步模块
         no_cmd_import_subsystems_or_kernel:
           files:
             - "**/cmd/**/*.go"
@@ -24,7 +24,40 @@ linters:
               desc: "cmd 仅作为薄 CLI 外壳，请通过 internal/ 调用"
             - pkg: "github.com/SongZihuan/hbot/contract"
               desc: "cmd 仅作为薄 CLI 外壳，请通过 internal/ 调用"
+            - pkg: "github.com/SongZihuan/hbot/secret"
+              desc: "cmd 仅作为薄 CLI 外壳，请通过 internal/ 调用"
             - pkg: "github.com/SongZihuan/hbot/telegram"
               desc: "cmd 仅作为薄 CLI 外壳，请通过 internal/ 调用"
+            - pkg: "github.com/SongZihuan/hbot/notes"
+              desc: "cmd 仅作为薄 CLI 外壳，请通过 internal/ 调用"
+            - pkg: "github.com/SongZihuan/hbot/workboard"
+              desc: "cmd 仅作为薄 CLI 外壳，请通过 internal/ 调用"
+            - pkg: "github.com/SongZihuan/hbot/clock"
+              desc: "cmd 仅作为薄 CLI 外壳，请通过 internal/ 调用"
+
+        # 规则 3：client 与 server 严格隔离，禁止互相引用
+        no_client_import_server_or_kernel:
+          files:
+            - "**/internal/client/**/*.go"
+          deny:
+            - pkg: "github.com/SongZihuan/hbot/hbot/internal/server"
+              desc: "client 禁止导入 server"
+            - pkg: "github.com/SongZihuan/hbot/botcore"
+              desc: "client 禁止导入 botcore"
+            - pkg: "github.com/SongZihuan/hbot/telegram"
+              desc: "client 禁止导入起步模块 telegram"
+            - pkg: "github.com/SongZihuan/hbot/notes"
+              desc: "client 禁止导入起步模块 notes"
+            - pkg: "github.com/SongZihuan/hbot/workboard"
+              desc: "client 禁止导入起步模块 workboard"
+            - pkg: "github.com/SongZihuan/hbot/clock"
+              desc: "client 禁止导入起步模块 clock"
+
+        no_server_import_client:
+          files:
+            - "**/internal/server/**/*.go"
+          deny:
+            - pkg: "github.com/SongZihuan/hbot/hbot/internal/client"
+              desc: "server 禁止导入 client"
   exclusions:
     generated: disable

@@ -9,10 +9,13 @@ HBot 是一个由多个独立 Go 模块组成的扁平 Go workspace（`go.work`�
 ## 1. 总体分层与模块拓扑
 
 ```text
-hbot/ （唯一宿主二进制与控制面底座：CLI / 配置 / vault 凭据隔离 / 多 Bot 调度 / 轻状态包迁移）
-  ├── 装配可替换起步 MCP 组件（经 net.Pipe 内嵌标准 MCP 传输，随时可换外部 MCP / hbots）
-  │     ├── telegram/              顶层平级官方模块：telegram.message.received Event + send_message Tool
-  │     └── internal/startermcp/   默认内嵌办公桌套件：notes / workboard / clock（可逐项关闭替换）
+hbot/ （唯一宿主二进制与控制面底座：cmd/hbot + internal/{localipc, server/*, client/*}）
+  ├── 装配顶层凭据模块 secret/（SQLite WAL 逐条 AES-256-GCM + AAD + X25519 信封 + HTTPAuthInjector）
+  ├── 装配可替换起步 MCP 组件（顶层平级独立模块，经 net.Pipe 内嵌标准 MCP 传输，随时可删换）
+  │     ├── telegram/              telegram.message.received Event + send_message Tool
+  │     ├── notes/                 Markdown 文档精确读改 + 关键词搜索
+  │     ├── workboard/             活跃任务真相卡片（workboard.json）
+  │     └── clock/                 当前时间与持久化闹钟（clock.wakeup Event）
   ├── 嵌入 botcore/（纯 Go 嵌入式单一主体微内核库，仅暴露根包）
   │     ├── internal/core/         核心引擎 Engine（Actor 双循环 / Inbox / Triage / Hooks / Routines / 预算护栏，零同级 internal 依赖）
   │     ├── internal/llm/          内置标准模型客户端（OpenAI / Anthropic 兼容，可替换）
@@ -28,13 +31,17 @@ contract/ （仅依赖 Go 标准库的零业务契约模块）
 
 - **契约层（`contract/`）**：定义 `Model`、`MemoryStore`（单一时间线、持久化 `inbox`、`hooks`、`routines`、游标）、`EmbeddedMCPServer`、`HTTPAuthInjector` 以及 SEP-3415 事件结构。仅依赖标准库，零业务依赖、零 `hbots` 概念。
 - **单 Bot 微内核（`botcore/`）**：对外**只暴露根包** `*botcore.Instance`（纯装配与门面）。彻底废除按聊天窗口割裂的 `SessionID`；`internal/core` 承担真正的微内核引擎 `Engine`，严格只依赖抽象端口（`contract.Model`、`contract.MemoryStore`、`core.MCPHub`、`core.EventTriage`），禁止导入 `internal/{llm,memory,mcp}`。
-- **官方起步 MCP 组件**：
-  - `telegram/`（顶层平级独立模块）：标准 MCP + SEP-3415 Events，事件游标使用全局递增 `update.ID` 保证跨重启不丢消息；删除不影响 `botcore` 与 `hbot` 完整性。
-  - `hbot/internal/startermcp/`（可逐项开关的内嵌办公桌套件）：
-    - `notes`：`read(names)` 按名稳定读全文（如 `AGENTS.md`）+ `write`/`edit`/`append` 修改 + `search` 关键词召回 + `list`/`delete`；
-    - `workboard`：活跃任务真相卡片（`create` / `update` / `complete` / `list`，持久化至 `workboard.json`）；
-    - `clock`：当前时间与跨天自我唤醒（`now` / `schedule` / `cancel` / `list` + 单调持久化游标的 `clock.wakeup` Event）。
-- **唯一装配层与宿主二进制（`hbot/`）**：负责 `koanf/v2` 配置加载、按 `(bot_id, scope)` 在 `vault/` 中 AES-256-GCM 隔离保管并仅在 HTTP 传输层注入凭据、`host/` 多 Bot 生命周期与 `.lock` 防双开、轻状态包导出/导入迁移，以及薄 CLI 外壳（含 `hbot ops hook list/delete` 人工接管命令）。
+- **官方起步 MCP 组件（4 个顶层平级独立模块，互不依赖，可逐项删除或替换）**：
+  - `telegram/`：标准 MCP + SEP-3415 Events，事件游标使用全局递增 `update.ID` 保证跨重启不丢消息；
+  - `notes/`：`read(names)` 按名稳定读全文（如 `AGENTS.md`）+ `write`/`edit`/`append` 修改 + `search` 关键词召回 + `list`/`delete`；
+  - `workboard/`：活跃任务真相卡片（`create` / `update` / `complete` / `list`，持久化至 `workboard.json`）；
+  - `clock/`：当前时间与跨天自我唤醒（`now` / `schedule` / `cancel` / `list` + 单调持久化游标的 `clock.wakeup` Event）。
+- **凭据隔离模块（`secret/`）**：独立顶层模块，使用 SQLite WAL 逐条 AES-256-GCM 加密（AAD 绑定 `owner+"\x00"+name`），提供 X25519 `Seal`/`SetSealed` 信封写入与 `HTTPAuthInjector` 传输边界注入；自身不碰密钥文件，由宿主注入（默认 `<home>/keys/secret.{master,private}` 或环境变量 `HBOT_SECRET_MASTER_KEY` / `HBOT_SECRET_PRIVATE_KEY`）。
+- **唯一装配层与宿主二进制（`hbot/`）**：内部对齐 `hbots` 分为 `localipc/`、`server/{config,bots,app,host,opsapi}`、`client/{config,ops}`（`server` 与 `client` 严禁互相引用），支持本机离线与远程 `/v1/ops/*` 双模式运维。
+  - `server/app`：有状态 `*app.App` 总装配控制器，支持单 Bot 启停/重启、在线 Hook 管理与轻状态包流式导出/导入；
+  - `server/bots`：`1..N` 多 Bot 调度（每 Bot `.lock` 防双开、单 Bot `Start`/`Stop`、`Statuses`）与流式轻状态包迁移；
+  - `server/opsapi`：默认关闭（配置 `server.ops_addr` 开启），提供一次性内存配对码、Admin Token（仅存 SHA-256 哈希）与 X25519 密文写密钥；
+  - `client/{config,ops}`：本地 `~/.hbot/client.yaml` 与远程 Ops HTTP Client（使用顶层 `secret.Seal` 封包）。
 
 ---
 
@@ -44,8 +51,8 @@ contract/ （仅依赖 Go 标准库的零业务契约模块）
 2. **纯双管标准 MCP（入：`Events`，出：`Tools`）**：不强依赖冷门的 MCP `Resources`。任何标准 MCP Server（含 `hbots /mcp`）均可零适配直连。
 3. **Tool 即 Hook + 模型可自编排**：内核提供 `hooks` 和 `routines` 两个元能力：
    - 任何外部 MCP Tool、内核组合宏 `routine__*` 或外部 `hbots` `.star` 流水线，既可由模型思考时主动调用，也可挂载到生命周期 Hook 上以 0-Token 确定性自动运行。
-4. **凭据与推理上下文物理隔离**：密钥仅在 `vault/` 构造的不透明 `HTTPAuthInjector`（HTTP `RoundTripper`）处注入，LLM SDK 初始化仅传占位 Key，推理上下文与日志永不见明文凭据。
-5. **零 `hbots` 耦合与可删除性测试**：`contract/`、`botcore/` 与 `hbot/` 核心包零 `hbots` 概念；删除 `telegram/` 或关闭 `startermcp` 均不影响微内核完整性。
+4. **凭据与推理上下文物理隔离**：密钥仅在顶层 `secret/` 构造的不透明 `HTTPAuthInjector`（HTTP `RoundTripper`）处注入，LLM SDK 初始化仅传占位 Key，推理上下文与日志永不见明文凭据；远程写入强制走 X25519 信封加密。
+5. **零 `hbots` 耦合与可删除性测试**：`contract/`、`botcore/` 与 `hbot/` 核心包零 `hbots` 概念；删除任意起步模块（`telegram/`、`notes/`、`workboard/`、`clock/`）均不影响微内核完整性。
 
 ---
 
@@ -111,7 +118,10 @@ contract/ （仅依赖 Go 标准库的零业务契约模块）
 | --- | --- | --- |
 | `contract/` | 除 Go 标准库与自身外的任何包 | 保持契约零依赖、零 `hbots` 概念 |
 | `botcore/internal/core/` | `botcore/internal/{llm,memory,mcp}` | 强制 `core.Engine` 仅依赖抽象端口，零同级实现依赖 |
-| `botcore/`（全部包） | `hbot/`、`telegram/`、配置/CLI 库、`os.Getenv` | 保证微内核可独立嵌入、零配置耦合 |
-| `telegram/` | `botcore/`、`hbot/`、配置/CLI 库、`os.Getenv` | 保证起步模块可随时删除或迁出独立仓库 |
-| `hbot/cmd/` | `botcore/`、`contract/`、`telegram/` | 强制 `cmd/` 为薄 CLI 外壳 |
+| `botcore/`（全部包） | `hbot/`、`secret/`、`telegram/`、`notes/`、`workboard/`、`clock/`、配置/CLI 库、`os.Getenv` | 保证微内核可独立嵌入、零配置耦合 |
+| `secret/` | `botcore/`、`hbot/`、`telegram/`、`notes/`、`workboard/`、`clock/`、配置/CLI 库、`os.Getenv` | 保证凭据模块独立可复用、不碰环境变量与密钥文件 |
+| `telegram/`、`notes/`、`workboard/`、`clock/` | `botcore/`、`hbot/`、`secret/`、彼此间互相导入、配置/CLI 库、`os.Getenv` | 保证起步模块横向隔离，可随时删除或迁出独立仓库 |
+| `hbot/cmd/` | `botcore/`、`contract/`、`secret/`、`telegram/`、`notes/`、`workboard/`、`clock/` | 强制 `cmd/` 为薄 CLI 外壳 |
+| `hbot/internal/client/` | `hbot/internal/server/`、`botcore/`、全部 4 个起步模块 | 严禁客户端反向引用服务端或内核 |
+| `hbot/internal/server/` | `hbot/internal/client/` | 严禁服务端反向引用客户端 |
 | `hbot/`（非 `cmd/`） | `hbot/cmd/` | 禁止业务/装配包反向导入 CLI 入口 |

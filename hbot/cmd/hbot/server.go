@@ -3,9 +3,10 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"time"
 
-	"github.com/SongZihuan/hbot/hbot/internal/app"
-	"github.com/SongZihuan/hbot/hbot/internal/serverhost"
+	"github.com/SongZihuan/hbot/hbot/internal/server/app"
+	"github.com/SongZihuan/hbot/hbot/internal/server/host"
 	"github.com/spf13/cobra"
 )
 
@@ -39,17 +40,17 @@ func newServerCmd(homeOverride, configOverride *string) *cobra.Command {
 		Short: "Start the hbot server (detached background daemon by default)",
 		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
-			dir, err := serverhost.ResolveHome(*homeOverride)
+			dir, err := host.ResolveHome(*homeOverride)
 			if err != nil {
 				return err
 			}
 			if foreground {
-				return serverhost.RunForeground(c.Context(), dir, *configOverride)
+				return host.RunForeground(c.Context(), dir, *configOverride)
 			}
-			if err := serverhost.Spawn(c.Context(), dir, *configOverride); err != nil {
+			if err := host.Spawn(c.Context(), dir, *configOverride); err != nil {
 				return err
 			}
-			_, err = fmt.Fprintf(c.OutOrStdout(), "started %s (logs: %s)\n", dir, serverhost.LogPath(dir))
+			_, err = fmt.Fprintf(c.OutOrStdout(), "started %s (logs: %s)\n", dir, host.LogPath(dir))
 			return err
 		},
 	}
@@ -60,11 +61,11 @@ func newServerCmd(homeOverride, configOverride *string) *cobra.Command {
 		Short: "Gracefully stop the running hbot server via control socket",
 		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
-			dir, err := serverhost.ResolveHome(*homeOverride)
+			dir, err := host.ResolveHome(*homeOverride)
 			if err != nil {
 				return err
 			}
-			if err := serverhost.Halt(c.Context(), dir); err != nil {
+			if err := host.Halt(c.Context(), dir); err != nil {
 				return err
 			}
 			_, err = fmt.Fprintln(c.OutOrStdout(), "stopped")
@@ -77,19 +78,19 @@ func newServerCmd(homeOverride, configOverride *string) *cobra.Command {
 		Short: "Restart the background hbot server",
 		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
-			dir, err := serverhost.ResolveHome(*homeOverride)
+			dir, err := host.ResolveHome(*homeOverride)
 			if err != nil {
 				return err
 			}
-			if st, err := serverhost.Probe(c.Context(), dir); err == nil && (st.State == "running" || st.State == "starting") {
-				if err := serverhost.Halt(c.Context(), dir); err != nil {
+			if st, err := host.Probe(c.Context(), dir); err == nil && (st.State == "running" || st.State == "starting") {
+				if err := host.Halt(c.Context(), dir); err != nil {
 					return err
 				}
 			}
-			if err := serverhost.Spawn(c.Context(), dir, *configOverride); err != nil {
+			if err := host.Spawn(c.Context(), dir, *configOverride); err != nil {
 				return err
 			}
-			_, err = fmt.Fprintf(c.OutOrStdout(), "restarted %s (logs: %s)\n", dir, serverhost.LogPath(dir))
+			_, err = fmt.Fprintf(c.OutOrStdout(), "restarted %s (logs: %s)\n", dir, host.LogPath(dir))
 			return err
 		},
 	}
@@ -99,17 +100,42 @@ func newServerCmd(homeOverride, configOverride *string) *cobra.Command {
 		Short: "Show server status from control socket",
 		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
-			dir, err := serverhost.ResolveHome(*homeOverride)
+			dir, err := host.ResolveHome(*homeOverride)
 			if err != nil {
 				return err
 			}
-			st, err := serverhost.Probe(c.Context(), dir)
+			st, err := host.Probe(c.Context(), dir)
 			if err != nil {
 				return err
 			}
 			return json.NewEncoder(c.OutOrStdout()).Encode(st)
 		},
 	}
+
+	var pairLabel string
+	var pairRevokeOld bool
+	pairCmd := &cobra.Command{
+		Use:   "pair",
+		Short: "Issue a one-time pairing code via local control socket",
+		Args:  cobra.NoArgs,
+		RunE: func(c *cobra.Command, _ []string) error {
+			dir, err := host.ResolveHome(*homeOverride)
+			if err != nil {
+				return err
+			}
+			res, err := host.Pair(c.Context(), dir, host.PairRequest{
+				Label:     pairLabel,
+				RevokeOld: pairRevokeOld,
+			})
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(c.OutOrStdout(), "pairing code (in-memory only, expires %s):\n%s\n", res.ExpiresAt.UTC().Format(time.RFC3339), res.Code)
+			return err
+		},
+	}
+	pairCmd.Flags().StringVar(&pairLabel, "label", "", "Optional label for the paired client token")
+	pairCmd.Flags().BoolVar(&pairRevokeOld, "revoke-old", false, "Revoke existing admin tokens when this code is redeemed")
 
 	validateCmd := &cobra.Command{
 		Use:   "validate",
@@ -132,11 +158,11 @@ func newServerCmd(homeOverride, configOverride *string) *cobra.Command {
 		Short: "View server daemon logs",
 		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
-			dir, err := serverhost.ResolveHome(*homeOverride)
+			dir, err := host.ResolveHome(*homeOverride)
 			if err != nil {
 				return err
 			}
-			return serverhost.TailLogs(c.Context(), dir, logLines, logFollow, c.OutOrStdout())
+			return host.TailLogs(c.Context(), dir, logLines, logFollow, c.OutOrStdout())
 		},
 	}
 	logsCmd.Flags().IntVarP(&logLines, "lines", "n", 50, "Number of trailing log lines to show")
@@ -155,11 +181,11 @@ func newServerCmd(homeOverride, configOverride *string) *cobra.Command {
 			Short: action + " user-level hbot-server service",
 			Args:  cobra.NoArgs,
 			RunE: func(c *cobra.Command, _ []string) error {
-				dir, err := serverhost.ResolveHome(*homeOverride)
+				dir, err := host.ResolveHome(*homeOverride)
 				if err != nil {
 					return err
 				}
-				out, err := serverhost.ControlService(dir, *configOverride, action)
+				out, err := host.ControlService(dir, *configOverride, action)
 				if err != nil {
 					return err
 				}
@@ -171,6 +197,6 @@ func newServerCmd(homeOverride, configOverride *string) *cobra.Command {
 		})
 	}
 
-	cmd.AddCommand(initCmd, startCmd, stopCmd, restartCmd, statusCmd, validateCmd, logsCmd, svcCmd)
+	cmd.AddCommand(initCmd, startCmd, stopCmd, restartCmd, statusCmd, pairCmd, validateCmd, logsCmd, svcCmd)
 	return cmd
 }

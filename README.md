@@ -8,8 +8,12 @@
 flowchart TB
     subgraph Host["hbot（唯一宿主二进制与控制面底座）"]
         CLI["薄 CLI 外壳（server / ops / version）"]
-        Vault["vault（AES-256-GCM 凭据隔离）"]
-        Manager["host（多 Bot 生命周期 / .lock / 轻状态包迁移）"]
+        Server["server（app / bots / config / host / opsapi）"]
+        Client["client（config / ops）"]
+    end
+
+    subgraph Sec["secret（顶层独立凭据模块）"]
+        Secret["SQLite WAL 逐条 AES-256-GCM / X25519 信封 / HTTPAuthInjector"]
     end
 
     subgraph Kernel["botcore（单一主体嵌入式微内核，仅暴露根包）"]
@@ -19,9 +23,11 @@ flowchart TB
         MCP["mcp（纯双管 MCP：Tools + SEP-3415 Events）"]
     end
 
-    subgraph Starter["可替换起步标准 MCP 组件"]
-        TG["telegram（顶层平级：收发消息）"]
-        Desk["startermcp（notes / workboard / clock）"]
+    subgraph Starter["可替换起步标准 MCP 组件（顶层平级模块）"]
+        TG["telegram（收发消息）"]
+        Notes["notes（Markdown 记忆）"]
+        WB["workboard（活跃任务板）"]
+        Clk["clock（时间与闹钟）"]
     end
 
     subgraph External["外部标准 MCP 端点（即插即用）"]
@@ -31,7 +37,9 @@ flowchart TB
 
     Host --> Kernel
     TG -.->|"net.Pipe 标准 MCP"| MCP
-    Desk -.->|"net.Pipe 标准 MCP"| MCP
+    Notes -.->|"net.Pipe 标准 MCP"| MCP
+    WB -.->|"net.Pipe 标准 MCP"| MCP
+    Clk -.->|"net.Pipe 标准 MCP"| MCP
     MCP <-->|"Events (入) / Tools (出)"| Hbots
     MCP <-->|"Events (入) / Tools (出)"| Others
 ```
@@ -43,16 +51,21 @@ flowchart TB
 - **Actor 双循环 + 可选小模型前台（`EventTriage`）**：事件采集并发常驻，单一主脑串行推进；支持 `interrupt`（宽限取消 + 诚实记账）、`inject`（步间注入）、`next_turn`、`passive`（积压批处理）与 `drop`。
 - **Tool 即 Hook + 模型自编排**：内核自带 3 个纯喂料/门禁 Hook 槽位（`before_system` / `before_wake` / `before_sleep`）与轻量声明式组合宏 `routines`（`routine__*`）；任何外部 MCP Tool 或 `hbots` `.star` 流水线均可主动调用或挂载。
 - **纯双管标准 MCP 与起步套件**：默认内嵌 `telegram`、`notes`（含按名稳定读改如 `AGENTS.md` + 关键词搜索）、`workboard`（活跃任务真相）与 `clock`（时间与跨天持久化闹钟），随时可关闭并替换为外部 MCP。
-- **凭据物理隔离**：`vault/` 按 `(bot_id, scope)` 加密保管密钥，仅在 HTTP `RoundTripper` 边界注入，推理上下文永不可见。
+- **凭据物理隔离**：顶层 `secret/` 按 `(bot_id, scope)` 在 SQLite WAL 中逐条 AES-256-GCM 加密保管密钥（AAD 绑定身份，支持 X25519 信封写入与外置主密钥），仅在 HTTP `RoundTripper` 边界注入，推理上下文永不可见。
+- **本机与远程双模式运维**：`hbot/internal/server/opsapi` 提供默认关闭的 `/v1/ops/*` 远程控制面（`server.ops_addr`）、一次性内存配对码（`hbot server pair` → `hbot ops pair`）与 Admin Token 鉴权；支持单 Bot 启停/重启、X25519 密文写密钥、Hook 接管、日志查看与轻状态包流式迁移。
 
-## 仓库结构（扁平 `go.work` 四模块）
+## 仓库结构（扁平 `go.work` 八模块）
 
 ```text
 hbot/ (go.work)
 ├── contract/     # 仅依赖 Go 标准库的极简公共契约模块
 ├── botcore/      # 纯 Go 单一主体微内核库（仅暴露根包，含 core / llm / memory / mcp）
+├── secret/       # 顶层独立加密凭据模块（SQLite WAL 逐条 AAD + X25519 信封 + HTTPAuthInjector）
 ├── telegram/     # 顶层平级官方起步模块（标准 MCP + Events，游标用真实 update.ID）
-└── hbot/         # 唯一宿主二进制（cmd/hbot + config / vault / host / startermcp / app）
+├── notes/        # 顶层平级官方起步模块（Markdown 笔记精确读改 + 关键词搜索）
+├── workboard/    # 顶层平级官方起步模块（活跃任务真相卡片）
+├── clock/        # 顶层平级官方起步模块（当前时间 + 持久化闹钟与 clock.wakeup 事件）
+└── hbot/         # 唯一宿主二进制（cmd/hbot + internal/{localipc, server/*, client/*}）
 ```
 
 ## 文档导航
@@ -60,7 +73,7 @@ hbot/ (go.work)
 | 我想…… | 看这份文档 |
 | --- | --- |
 | 了解设计理念、双运行模式、伴生模块愿景与典型场景 | [VISION.md](./VISION.md) |
-| 了解四模块拓扑、Actor 双循环、Hooks/Routines 与 `depguard` 守卫 | [ARCHITECTURE.md](./ARCHITECTURE.md) |
+| 了解八模块拓扑、Actor 双循环、Hooks/Routines 与 `depguard` 守卫 | [ARCHITECTURE.md](./ARCHITECTURE.md) |
 | 查阅项目统一核心术语与分层命名 | [GLOSSARY.md](./GLOSSARY.md) |
 
 ## 常驻运行（macOS Mac mini / Linux）

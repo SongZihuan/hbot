@@ -1,0 +1,198 @@
+package opsapi
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/SongZihuan/hbot/botcore"
+	"github.com/SongZihuan/hbot/hbot/internal/server/app"
+	"github.com/SongZihuan/hbot/secret"
+)
+
+type fakeController struct {
+	secrets *secret.Store
+	bots    []app.BotInfo
+	bundle  []byte
+}
+
+func (f *fakeController) Secrets() *secret.Store { return f.secrets }
+func (f *fakeController) ListBots() []app.BotInfo {
+	return f.bots
+}
+func (f *fakeController) StartBot(string) error   { return nil }
+func (f *fakeController) StopBot(string) error    { return nil }
+func (f *fakeController) RestartBot(string) error { return nil }
+func (f *fakeController) ListHooks(context.Context, string) ([]botcore.HookSpec, error) {
+	return []botcore.HookSpec{{ID: "h1", Slot: "before_wake", Tool: "clock__now"}}, nil
+}
+func (f *fakeController) DeleteHook(context.Context, string, string) error { return nil }
+func (f *fakeController) ExportBotBundle(_ string, w io.Writer) error {
+	_, err := w.Write(f.bundle)
+	return err
+}
+func (f *fakeController) ImportBotBundle(_ string, r io.Reader) error {
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
+	f.bundle = data
+	return nil
+}
+
+func TestOpsAPIPairSealedSecretBundleAndRevoke(t *testing.T) {
+	dir := t.TempDir()
+	mk := make([]byte, 32)
+	pk := make([]byte, 32)
+	_, _ = rand.Read(mk)
+	_, _ = rand.Read(pk)
+
+	secStore, err := secret.Open(secret.Config{
+		DBPath:     filepath.Join(dir, "secret.db"),
+		MasterKey:  mk,
+		PrivateKey: pk,
+	})
+	if err != nil {
+		t.Fatalf("open secret store: %v", err)
+	}
+	defer func() { _ = secStore.Close() }()
+
+	tokStore, err := OpenTokenStore(filepath.Join(dir, "ops_tokens.json"))
+	if err != nil {
+		t.Fatalf("open token store: %v", err)
+	}
+	pair := NewPairManager(tokStore)
+	ctrl := &fakeController{
+		secrets: secStore,
+		bots:    []app.BotInfo{{ID: "b1", Provider: "openai", Model: "gpt-4o-mini", State: "running"}},
+		bundle:  []byte("gz-bytes"),
+	}
+
+	srv := httptest.NewServer(NewHandler(Options{
+		Controller: ctrl,
+		Tokens:     tokStore,
+		Pair:       pair,
+		Version:    "test",
+		ReadLogs: func(_ context.Context, _ int, w io.Writer) error {
+			_, err := w.Write([]byte("line1\n"))
+			return err
+		},
+	}))
+	defer srv.Close()
+
+	// Unauthenticated status must fail with 401.
+	resp, err := http.Get(srv.URL + "/v1/ops/status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401, got %d", resp.StatusCode)
+	}
+
+	// Issue one-time pairing code and redeem.
+	issuedPair, err := pair.Issue(PairIssueRequest{Label: "laptop"})
+	if err != nil {
+		t.Fatalf("pair.Issue: %v", err)
+	}
+	body, _ := json.Marshal(PairRedeemRequest{Code: issuedPair.Code})
+	resp, err = http.Post(srv.URL+"/v1/ops/pair/exchange", "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var redeemed PairRedeemResponse
+	_ = json.NewDecoder(resp.Body).Decode(&redeemed)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.HasPrefix(redeemed.Token, tokenPrefix) {
+		t.Fatalf("unexpected pair redeem: status=%d resp=%+v", resp.StatusCode, redeemed)
+	}
+
+	// Reusing the pairing code must fail.
+	resp, _ = http.Post(srv.URL+"/v1/ops/pair/exchange", "application/json", bytes.NewReader(body))
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected reused code to fail 401, got %d", resp.StatusCode)
+	}
+
+	authReq := func(method, path string, r io.Reader) *http.Response {
+		req, _ := http.NewRequest(method, srv.URL+path, r)
+		req.Header.Set("Authorization", "Bearer "+redeemed.Token)
+		if r != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+
+	// Status includes seal_public_key and bots.
+	resp = authReq(http.MethodGet, "/v1/ops/status", nil)
+	var st StatusResponse
+	_ = json.NewDecoder(resp.Body).Decode(&st)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || len(st.Bots) != 1 || st.SealPublicKey == "" {
+		t.Fatalf("unexpected status: code=%d st=%+v", resp.StatusCode, st)
+	}
+
+	// Plaintext secret PUT must be rejected.
+	resp = authReq(http.MethodPut, "/v1/ops/bots/b1/secrets/llm", strings.NewReader(`{"algorithm":"plain","ciphertext":"sk-1"}`))
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for non-sealed secret, got %d", resp.StatusCode)
+	}
+
+	// Sealed envelope write must succeed and decrypt cleanly in store.
+	pubBytes, _ := base64.StdEncoding.DecodeString(st.SealPublicKey)
+	sealed, err := secret.Seal(pubBytes, "sk-remote-99")
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, _ := json.Marshal(map[string]string{
+		"algorithm":  secret.SealAlgorithm,
+		"ciphertext": base64.StdEncoding.EncodeToString(sealed),
+	})
+	resp = authReq(http.MethodPut, "/v1/ops/bots/b1/secrets/llm", bytes.NewReader(payload))
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for sealed put, got %d", resp.StatusCode)
+	}
+	got, err := secStore.Get("b1", "llm")
+	if err != nil || got != "sk-remote-99" {
+		t.Fatalf("expected sk-remote-99, got %q err=%v", got, err)
+	}
+
+	// Bundle export/import.
+	resp = authReq(http.MethodGet, "/v1/ops/bots/b1/bundle", nil)
+	expBytes, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if string(expBytes) != "gz-bytes" {
+		t.Fatalf("unexpected exported bundle: %q", string(expBytes))
+	}
+	resp = authReq(http.MethodPost, "/v1/ops/bots/b1/bundle", bytes.NewReader([]byte("new-gz")))
+	_ = resp.Body.Close()
+	if string(ctrl.bundle) != "new-gz" {
+		t.Fatalf("expected imported bundle 'new-gz', got %q", string(ctrl.bundle))
+	}
+
+	// Revoke token -> subsequent calls must return 401.
+	resp = authReq(http.MethodDelete, "/v1/ops/tokens/"+redeemed.TokenID, nil)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on revoke, got %d", resp.StatusCode)
+	}
+	resp = authReq(http.MethodGet, "/v1/ops/status", nil)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 after revoke, got %d", resp.StatusCode)
+	}
+}

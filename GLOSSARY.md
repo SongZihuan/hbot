@@ -5,9 +5,10 @@
 ## 概念分层
 
 ```text
-HBot（宿主二进制与控制面底座：hbot/cmd/hbot + hbot/internal/{config,vault,host,startermcp,app}）
-  │  加载配置、AES-256-GCM 隔离凭据、调度 1..N 个 Bot 生命周期、迁移轻状态包
-  ├── 装配可替换起步 MCP：telegram/（顶层独立）+ startermcp/（notes / workboard / clock）
+HBot（宿主二进制与控制面底座：hbot/cmd/hbot + hbot/internal/{localipc, server/*, client/*}）
+  │  加载配置、调度 1..N 个 Bot 生命周期、迁移轻状态包、提供本机与远程 /v1/ops/* 控制面
+  ├── 装配顶层凭据模块：secret/（SQLite WAL 逐条 AES-256-GCM + AAD + X25519 信封 + HTTPAuthInjector）
+  ├── 装配可替换起步 MCP（顶层独立）：telegram/、notes/、workboard/、clock/
   └── 按配置直连外部标准 MCP 端点（hbots /mcp、独立 IM MCP Server、SaaS MCP 等）
   ▼
 BotCore（*botcore.Instance，纯 Go 嵌入式单一主体微内核库，对外仅暴露根包）
@@ -25,9 +26,12 @@ Contract（github.com/.../hbot/contract：仅依赖 Go 标准库的极简契约�
 
 | 层级 | 中文名 | 英文 / 代码标识 | 职责与定义 |
 | :--- | :--- | :--- | :--- |
-| **装配宿主** | **应用装配层** | `App` (`hbot/internal/app`) | HBot 唯一总装配层：读取配置，实例化 `vault`、`host`、`botcore`、起步 MCP 与外部 MCP 端点传输层。 |
-| **控制面** | **宿主调度器** | `Host` (`hbot/internal/host`) | 管理 `1..N` 个 Bot 实例的启停、`.lock` 防双开与轻状态包导出/导入迁移。 |
-| **安全隔离** | **凭据隔离库** | `Vault` (`hbot/internal/vault`) | 按 `(bot_id, scope)` 以 AES-256-GCM 隔离保管凭据；仅通过 `HTTPAuthInjector` 在传输层注入，推理上下文不可见。 |
+| **装配宿主** | **应用装配层** | `App` (`hbot/internal/server/app`) | HBot 有状态总装配层：持有配置、`secret.Store`、`bots.Manager`，支持单 Bot 在线启停/重启与迁移。 |
+| **控制面** | **Bot 调度器** | `Bots` (`hbot/internal/server/bots`) | 管理 `1..N` 个 Bot 实例的单体/全量启停、`.lock` 防双开与流式轻状态包迁移。 |
+| **控制面** | **进程宿主** | `Host` (`hbot/internal/server/host`) | 管理常驻守护进程、`control.sock`（含 `/pair`）、可选 `ops_addr` HTTP 服务、日志与 `launchd`/`systemd` 托管。 |
+| **控制面** | **远程运维接口** | `OpsAPI` (`hbot/internal/server/opsapi`) | 提供 `/v1/ops/*` 远程控制面、一次性内存配对码与 SHA-256 哈希存储的 Admin Token 鉴权。 |
+| **客户端** | **远程运维客户端** | `OpsClient` (`hbot/internal/client/ops`) | 独立客户端包（禁引 `server/`），经 HTTP 与 `secret.Seal` 调用远程 `/v1/ops/*`。 |
+| **安全隔离** | **凭据模块** | `Secret` (`secret/`) | 顶层独立模块：SQLite WAL 逐条 AES-256-GCM（AAD 绑定 `(owner,name)`）、X25519 信封与 `HTTPAuthInjector`。 |
 | **内核门面** | **单 Bot 微内核** | `BotCore` (`botcore`, `*botcore.Instance`) | 对标 `botgate` 的纯 Go 嵌入式微内核库，对外仅暴露根包；内聚 `core`、`llm`、`memory`、`mcp`。 |
 | **内核核心** | **核心引擎** | `Core` (`botcore/internal/core`, `*core.Engine`) | 单一主体运行时引擎：Actor 双循环、持久化 `inbox` 消费与休眠门禁、`EventTriage`、`HookRunner`、`RoutineExecutor` 与预算控制；禁止依赖同级 `internal/*`。 |
 | **事件分流** | **分流端口** | `EventTriage` (`botcore/internal/core`) | 事件进入 `inbox` 时决定调度策略（`interrupt` / `inject` / `next_turn` / `passive` / `drop`）；默认极简，可选轻量小模型前台（`ModelTriage`）。 |
@@ -37,7 +41,9 @@ Contract（github.com/.../hbot/contract：仅依赖 Go 标准库的极简契约�
 | **状态存储** | **内核状态存储** | `Memory` (`botcore/internal/memory`) | 基于 `modernc.org/sqlite`（WAL）管理单一连续时间线、`timeline_summary`、`inbox`、`event_cursors`、`hooks` 与 `routines`。 |
 | **协议引擎** | **MCP 客户端引擎** | `MCP Engine` (`botcore/internal/mcp`) | 纯双管 MCP 客户端引擎（`embedded` / `stdio` / `http`），负责 `Tools` 热发现路由与 SEP-3415 `Events` 采集拦截。 |
 | **起步组件** | **Telegram 模块** | `Telegram` (`telegram/`) | 顶层平级官方起步模块，暴露 `telegram.message.received`（游标使用真实 `update.ID`）与 `send_message`；随时可删。 |
-| **起步组件** | **办公桌套件** | `StarterMCP` (`hbot/internal/startermcp`) | 默认内嵌、可逐项关闭替换的标准 MCP：`notes`（按名精确读改 + 搜索）、`workboard`（活跃任务卡片）、`clock`（时间与持久化游标 `clock.wakeup` 事件）。 |
+| **起步组件** | **笔记模块** | `Notes` (`notes/`) | 顶层平级官方起步模块，按名精确读改 Markdown 文档（如 `AGENTS.md`）并支持关键词搜索；随时可删。 |
+| **起步组件** | **任务板模块** | `Workboard` (`workboard/`) | 顶层平级官方起步模块，持久化管理活跃任务真相卡片（`workboard.json`）；随时可删。 |
+| **起步组件** | **时钟模块** | `Clock` (`clock/`) | 顶层平级官方起步模块，提供当前时间与持久化闹钟（单调游标 `clock.wakeup` 事件）；随时可删。 |
 | **迁移单元** | **轻状态包** | `Light State Bundle` (`~/.hbot/bots/<bot_id>/`) | 单 Bot 可迁移目录，含 `manifest.json`、`state.db`、`memory/`、`workboard.json`、`clock.json`（不含凭据明文）。 |
 
 ---

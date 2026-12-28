@@ -1,0 +1,75 @@
+package config
+
+import (
+	"encoding/hex"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestSaveDefaultAndLoad(t *testing.T) {
+	home := t.TempDir()
+	cfgPath := filepath.Join(home, DefaultConfigFileName)
+
+	if err := SaveDefault(home, cfgPath, false); err != nil {
+		t.Fatalf("SaveDefault: %v", err)
+	}
+	for _, p := range []string{
+		cfgPath,
+		filepath.Join(home, "keys", "secret.master"),
+		filepath.Join(home, "keys", "secret.private"),
+	} {
+		info, err := os.Stat(p)
+		if err != nil {
+			t.Fatalf("stat %s: %v", p, err)
+		}
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Fatalf("expected %s 0600, got %o", p, perm)
+		}
+	}
+
+	// Refuse overwrite without force.
+	if err := SaveDefault(home, cfgPath, false); err == nil {
+		t.Fatal("expected error overwriting existing config without force")
+	}
+
+	cfg, err := Load(home, cfgPath)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(cfg.Bots) != 1 || cfg.Bots[0].ID != "default" || cfg.Bots[0].LLM.Provider != "openai" {
+		t.Fatalf("unexpected cfg: %+v", cfg)
+	}
+	if cfg.Bots[0].LLM.SecretScope != "llm" || cfg.Bots[0].Telegram.SecretScope != "telegram" {
+		t.Fatalf("unexpected secret scopes: %+v", cfg.Bots[0])
+	}
+	if !cfg.Bots[0].Starter.NotesEnabled() || !cfg.Bots[0].Starter.WorkboardEnabled() || !cfg.Bots[0].Starter.ClockEnabled() {
+		t.Fatalf("expected starter MCPs enabled by default: %+v", cfg.Bots[0].Starter)
+	}
+	if len(cfg.Bots[0].Hooks) != 3 {
+		t.Fatalf("expected 3 default hooks, got %+v", cfg.Bots[0].Hooks)
+	}
+	if cfg.SecretDBPath() != filepath.Join(home, "data", "secret.db") {
+		t.Fatalf("unexpected SecretDBPath: %s", cfg.SecretDBPath())
+	}
+}
+
+func TestEnsureSecretKeysEnvOverride(t *testing.T) {
+	home := t.TempDir()
+	mk := make([]byte, secretKeySize)
+	pk := make([]byte, secretKeySize)
+	for i := range mk {
+		mk[i] = byte(i + 1)
+		pk[i] = byte(i + 101)
+	}
+	t.Setenv(EnvSecretMasterKey, hex.EncodeToString(mk))
+	t.Setenv(EnvSecretPrivateKey, hex.EncodeToString(pk))
+
+	gotM, gotP, err := EnsureSecretKeys(home)
+	if err != nil {
+		t.Fatalf("EnsureSecretKeys: %v", err)
+	}
+	if hex.EncodeToString(gotM) != hex.EncodeToString(mk) || hex.EncodeToString(gotP) != hex.EncodeToString(pk) {
+		t.Fatal("expected env override keys to be returned")
+	}
+}

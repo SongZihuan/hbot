@@ -4,19 +4,22 @@ go 1.27.5
 
 require (
 	github.com/SongZihuan/hbot/botcore v0.0.0
-	github.com/SongZihuan/hbot/contract v0.0.0
+	github.com/SongZihuan/hbot/clock v0.0.0
+	github.com/SongZihuan/hbot/notes v0.0.0
+	github.com/SongZihuan/hbot/secret v0.0.0
 	github.com/SongZihuan/hbot/telegram v0.0.0
+	github.com/SongZihuan/hbot/workboard v0.0.0
 	github.com/gofrs/flock v0.12.1
 	github.com/kardianos/service v1.3.0
 	github.com/knadh/koanf/parsers/yaml v1.1.1
 	github.com/knadh/koanf/providers/file v1.2.1
 	github.com/knadh/koanf/v2 v2.4.1
-	github.com/modelcontextprotocol/go-sdk v1.8.0
 	github.com/spf13/cobra v1.10.2
 	gopkg.in/yaml.v3 v3.0.1
 )
 
 require (
+	github.com/SongZihuan/hbot/contract v0.0.0 // indirect
 	github.com/anthropics/anthropic-sdk-go/v2 v2.27.0 // indirect
 	github.com/bahlo/generic-list-go v0.2.0 // indirect
 	github.com/buger/jsonparser v1.1.2 // indirect
@@ -35,6 +38,7 @@ require (
 	github.com/mattn/go-isatty v0.0.24 // indirect
 	github.com/mitchellh/copystructure v1.2.0 // indirect
 	github.com/mitchellh/reflectwalk v1.0.2 // indirect
+	github.com/modelcontextprotocol/go-sdk v1.8.0 // indirect
 	github.com/ncruces/go-strftime v1.1.0 // indirect
 	github.com/openai/openai-go/v4 v4.16.1 // indirect
 	github.com/pb33f/ordered-map/v2 v2.3.1 // indirect
@@ -70,3 +74,11 @@ replace github.com/SongZihuan/hbot/contract => ../contract
 replace github.com/SongZihuan/hbot/botcore => ../botcore
 
 replace github.com/SongZihuan/hbot/telegram => ../telegram
+
+replace github.com/SongZihuan/hbot/notes => ../notes
+
+replace github.com/SongZihuan/hbot/workboard => ../workboard
+
+replace github.com/SongZihuan/hbot/clock => ../clock
+
+replace github.com/SongZihuan/hbot/secret => ../secret

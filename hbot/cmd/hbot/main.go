@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/SongZihuan/hbot/hbot/internal/app"
+	"github.com/SongZihuan/hbot/hbot/internal/server/app"
 	"github.com/spf13/cobra"
 )
 

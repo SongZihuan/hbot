@@ -149,10 +149,10 @@ HBot 保持核心极简，将工作环境、企业资料与重型算力作为独
   - 确定扁平 `go.work` 四模块拓扑（`contract/`、`botcore/`、`telegram/`、`hbot/`）、MCP 一等公民能力协商规范与静态依赖守卫规则。
 - **Phase 2：单一主体微内核闭环（当前已实现）**
   - 完成 `contract/`、单一主体 `botcore/`（Actor 双循环、持久化 `inbox` + 休眠门禁、`EventTriage`、`hooks` + `routines`、唯一时间线与滚动压缩）及纯 Mock 测试；
-  - 完成顶层起步模块 `telegram/`（真实 `update.ID` 持久化游标）、默认内嵌办公桌套件 `startermcp/`（`notes` / `workboard` / `clock`）及宿主二进制 `hbot/`（含 `hook list/delete` 人工接管命令）。
+  - 完成顶层起步模块 `telegram/`（真实 `update.ID` 持久化游标）、`notes/`、`workboard/`、`clock/` 及宿主二进制 `hbot/`（含 `hook list/delete` 人工接管命令）。
 - **Phase 3：多 Bot 控制面与跨宿主机弹性迁移**
-  - 完善 `hbot/internal/host/` 的多 Bot（`N > 1`）生命周期管理、休眠回收与轻状态包导出/导入迁移（Mac mini ↔ 云服务器）；
-  - 完善 `hbot/internal/vault/` 对 OAuth 2.1 令牌轮换与多端点凭据隔离的支持；协同标准 MCP Events / Tasks 能力演进。
+  - 完善 `hbot/internal/server/bots/` 的多 Bot（`N > 1`）生命周期管理、休眠回收与轻状态包导出/导入迁移（Mac mini ↔ 云服务器）；
+  - 完善顶层 `secret/` 与 `hbot/internal/server/opsapi/` 对远程控制面、OAuth 2.1 令牌轮换与多端点凭据隔离的支持；协同标准 MCP Events / Tasks 能力演进。
 - **Phase 4：伴生生态与企业扩展**
   - 按标准 MCP + `io.modelcontextprotocol/events` 在独立仓库扩展飞书、钉钉、Slack 等 IM 与企业系统连接器；
   - 对接规划中的黑盒工作环境（含无头优先与按需单窗投送）、终端传输协议与 Local ACL、`BotDrive` 与 `BotDevs`。
