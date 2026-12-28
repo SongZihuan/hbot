@@ -18,6 +18,12 @@ coverage.*
 *.db
 *.db-wal
 *.db-shm
+*.sqlite
+
+# Keys & encrypted material
+*.key
+*.pem
+*.enc
 
 # Environment & local config
 .env
