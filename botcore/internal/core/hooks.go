@@ -80,17 +80,54 @@ func (r *HookRunner) List(ctx context.Context, slot HookSlot) ([]HookSpec, error
 	return r.state.ListHooks(ctx, slot)
 }
 
-// RunSlot 执行挂在 slot 上的全部 Hook，并返回受 maxTotalBytes 限制的合并输出。
-// 错误与超时不会中止唤醒，也不会误驳回休眠。
-func (r *HookRunner) RunSlot(ctx context.Context, slot HookSlot, vars map[string]any, call ToolCaller, maxTotalBytes int) string {
-	hooks, err := r.List(ctx, slot)
+// hookSlotInput 汇总一次槽位 Hook 执行所需的上下文，避免 RunSlot 参数超过上限。
+type hookSlotInput struct {
+	// Slot 是要执行的生命周期槽位。
+	Slot HookSlot
+	// Vars 是渲染 Hook 参数模板的变量。
+	Vars map[string]any
+	// Call 执行 Hook 绑定的工具；为空时 RunSlot 直接返回空输出。
+	Call ToolCaller
+	// MaxTotalBytes 限制该槽位全部 Hook 合并输出；<=0 时使用 defaultHookTotalMaxBytes。
+	MaxTotalBytes int
+}
+
+// hookRunInput 汇总执行单个 Hook 所需的上下文。
+type hookRunInput struct {
+	// Slot 决定失败时是否把错误文本注入上下文；before_sleep 失败时不注入，以免误驳回休眠。
+	Slot HookSlot
+	// Spec 是当前要执行的 Hook 定义。
+	Spec HookSpec
+	// Vars 是渲染参数模板的变量。
+	Vars map[string]any
+	// Call 执行 Hook 绑定的工具。
+	Call ToolCaller
+	// RemainBytes 是该槽位剩余可写入的输出字节数。
+	RemainBytes int
+}
+
+// hookRunResult 是单个 Hook 的执行结果。
+type hookRunResult struct {
+	// Text 是可注入本轮上下文的 Hook 输出；空字符串表示无输出。
+	Text string
+	// Used 是 Text 占用的字节数，用于扣减槽位剩余配额。
+	Used int
+	// Stop 为 true 表示槽位总输出已达上限，后续 Hook 应停止。
+	Stop bool
+}
+
+// RunSlot 执行挂在 in.Slot 上的全部 Hook，并返回受 in.MaxTotalBytes 限制的合并输出。
+// 错误与超时不会中止唤醒，也不会误驳回休眠。空字符串表示该槽位没有可注入文本。
+func (r *HookRunner) RunSlot(ctx context.Context, in hookSlotInput) string {
+	hooks, err := r.List(ctx, in.Slot)
 	if err != nil {
-		r.logger.Warn("core: list hooks failed", "slot", slot, "err", err)
+		r.logger.Warn("core: list hooks failed", "slot", in.Slot, "err", err)
 		return ""
 	}
-	if len(hooks) == 0 || call == nil {
+	if len(hooks) == 0 || in.Call == nil {
 		return ""
 	}
+	maxTotalBytes := in.MaxTotalBytes
 	if maxTotalBytes <= 0 {
 		maxTotalBytes = defaultHookTotalMaxBytes
 	}
@@ -101,12 +138,18 @@ func (r *HookRunner) RunSlot(ctx context.Context, slot HookSlot, vars map[string
 		if ctx.Err() != nil {
 			break
 		}
-		text, used, stop := r.runOneHook(ctx, slot, h, vars, call, maxTotalBytes-total)
-		if text != "" {
-			sections = append(sections, text)
-			total += used
+		out := r.runOneHook(ctx, hookRunInput{
+			Slot:        in.Slot,
+			Spec:        h,
+			Vars:        in.Vars,
+			Call:        in.Call,
+			RemainBytes: maxTotalBytes - total,
+		})
+		if out.Text != "" {
+			sections = append(sections, out.Text)
+			total += out.Used
 		}
-		if stop {
+		if out.Stop {
 			break
 		}
 	}
@@ -114,7 +157,8 @@ func (r *HookRunner) RunSlot(ctx context.Context, slot HookSlot, vars map[string
 }
 
 // runOneHook 执行单个 Hook，并把错误收敛为可注入文本，避免 Hook 失败中断唤醒。
-func (r *HookRunner) runOneHook(ctx context.Context, slot HookSlot, h HookSpec, vars map[string]any, call ToolCaller, remainBytes int) (string, int, bool) {
+func (r *HookRunner) runOneHook(ctx context.Context, in hookRunInput) hookRunResult {
+	h := in.Spec
 	timeout := time.Duration(h.TimeoutMs) * time.Millisecond
 	if timeout <= 0 {
 		timeout = defaultHookTimeoutMs * time.Millisecond
@@ -124,43 +168,43 @@ func (r *HookRunner) runOneHook(ctx context.Context, slot HookSlot, h HookSpec, 
 		maxBytes = defaultHookMaxBytes
 	}
 
-	args, err := RenderJSONTemplate(h.ArgsTemplate, vars)
+	args, err := RenderJSONTemplate(h.ArgsTemplate, in.Vars)
 	if err != nil {
-		r.logger.Warn("core: render hook args failed", "hook", h.ID, "slot", slot, "err", err)
-		if slot != HookBeforeSleep {
-			return "[hook " + h.ID + " error: " + err.Error() + "]", 0, false
+		r.logger.Warn("core: render hook args failed", "hook", h.ID, "slot", in.Slot, "err", err)
+		if in.Slot != HookBeforeSleep {
+			return hookRunResult{Text: "[hook " + h.ID + " error: " + err.Error() + "]"}
 		}
-		return "", 0, false
+		return hookRunResult{}
 	}
 
 	hookCtx, cancel := context.WithTimeout(ctx, timeout)
-	res, callErr := call(hookCtx, h.Tool, json.RawMessage(args))
+	res, callErr := in.Call(hookCtx, h.Tool, json.RawMessage(args))
 	cancel()
 
 	if callErr != nil {
-		r.logger.Warn("core: hook execution failed", "hook", h.ID, "slot", slot, "tool", h.Tool, "err", callErr)
-		if slot != HookBeforeSleep {
-			return "[hook " + h.ID + " error: " + callErr.Error() + "]", 0, false
+		r.logger.Warn("core: hook execution failed", "hook", h.ID, "slot", in.Slot, "tool", h.Tool, "err", callErr)
+		if in.Slot != HookBeforeSleep {
+			return hookRunResult{Text: "[hook " + h.ID + " error: " + callErr.Error() + "]"}
 		}
-		return "", 0, false
+		return hookRunResult{}
 	}
 	if res.IsError {
-		r.logger.Warn("core: hook tool returned error", "hook", h.ID, "slot", slot, "tool", h.Tool, "content", TruncateUTF8(res.Content, 256))
-		if slot != HookBeforeSleep {
-			return "[hook " + h.ID + " error: " + TruncateUTF8(strings.TrimSpace(res.Content), maxBytes) + "]", 0, false
+		r.logger.Warn("core: hook tool returned error", "hook", h.ID, "slot", in.Slot, "tool", h.Tool, "content", TruncateUTF8(res.Content, 256))
+		if in.Slot != HookBeforeSleep {
+			return hookRunResult{Text: "[hook " + h.ID + " error: " + TruncateUTF8(strings.TrimSpace(res.Content), maxBytes) + "]"}
 		}
-		return "", 0, false
+		return hookRunResult{}
 	}
 	text := strings.TrimSpace(res.Content)
 	if text == "" {
-		return "", 0, false
+		return hookRunResult{}
 	}
 	text = TruncateUTF8(text, maxBytes)
-	if len(text) > remainBytes {
-		if remainBytes > 0 {
-			return TruncateUTF8(text, remainBytes), remainBytes, true
+	if len(text) > in.RemainBytes {
+		if in.RemainBytes > 0 {
+			return hookRunResult{Text: TruncateUTF8(text, in.RemainBytes), Used: in.RemainBytes, Stop: true}
 		}
-		return "", 0, true
+		return hookRunResult{Stop: true}
 	}
-	return text, len(text), false
+	return hookRunResult{Text: text, Used: len(text)}
 }

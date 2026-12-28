@@ -7,7 +7,8 @@ import (
 )
 
 // handleSleepIntent 在模型不再调用工具时检查休眠门禁。
-func (s *wakeSession) handleSleepIntent(resp *ModelResponse) (bool, error) {
+// slept 为 true 表示休眠获批，本轮唤醒周期可以结束；为 false 表示应继续循环。
+func (s *wakeSession) handleSleepIntent(resp *ModelResponse) (slept bool, err error) {
 	// 模型生成期间若有新事件到达，立即继续循环。
 	if err := s.drainMidTurn(); err != nil {
 		s.failRemaining(err)
@@ -41,7 +42,12 @@ func (s *wakeSession) sleepGateReasons(resp *ModelResponse, remaining []int64) [
 			remaining,
 		))
 	}
-	if hookNote := s.e.hooks.RunSlot(s.turnCtx, HookBeforeSleep, sleepVars, s.hookCaller, defaultHookTotalMaxBytes); hookNote != "" {
+	if hookNote := s.e.hooks.RunSlot(s.turnCtx, hookSlotInput{
+		Slot:          HookBeforeSleep,
+		Vars:          sleepVars,
+		Call:          s.hookCaller,
+		MaxTotalBytes: defaultHookTotalMaxBytes,
+	}); hookNote != "" {
 		gateReasons = append(gateReasons, hookNote)
 	}
 	return gateReasons

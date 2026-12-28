@@ -162,7 +162,7 @@ func (e *Engine) Run(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return nil
 		}
-		if e.tryWakeBatch(ctx, false, "core: drain inbox failed", "core: wake cycle failed") {
+		if e.tryWakeBatch(ctx, wakeNormal) {
 			continue
 		}
 		if stop := e.waitForWake(ctx); stop {
@@ -198,24 +198,53 @@ func (e *Engine) startIngressLoop(ctx context.Context, ingressWG *sync.WaitGroup
 	}()
 }
 
-// tryWakeBatch 尝试取出一批未读事件并执行唤醒周期；有批次被处理时返回 true。
-func (e *Engine) tryWakeBatch(ctx context.Context, includePassiveOnly bool, drainErr, cycleErr string) bool {
-	batch, err := e.drainWakeBatch(ctx, includePassiveOnly)
+// wakeMode 决定主循环本轮如何消费未读 Inbox，避免用布尔开关做控制耦合。
+type wakeMode string
+
+const (
+	// wakeNormal 表示常规唤醒：存在主动事件，或被动积压已达 PassiveMaxBatch 时取出批次。
+	wakeNormal wakeMode = "normal"
+	// wakePassiveTimeout 表示被动等待超时后，强制取出仅含被动事件的批次。
+	wakePassiveTimeout wakeMode = "passive_timeout"
+)
+
+// tryWakeBatch 按 mode 尝试取出一批未读事件并执行唤醒周期。
+// handled 为 true 表示本轮取出了非空批次并已尝试执行唤醒周期（失败会记日志并短暂退避）；
+// 为 false 表示当前没有可立即处理的批次，主循环应进入等待。
+func (e *Engine) tryWakeBatch(ctx context.Context, mode wakeMode) (handled bool) {
+	batch, err := e.drainWakeBatch(ctx, mode)
 	if err != nil && ctx.Err() == nil {
-		e.logger.Error(drainErr, "err", err)
+		e.logger.Error(mode.drainErr(), "err", err)
 	}
 	if len(batch) == 0 {
 		return false
 	}
 	if err := e.runWakeCycle(ctx, batch); err != nil && ctx.Err() == nil {
-		e.logger.Error(cycleErr, "bot_id", e.cfg.BotID, "err", err)
+		e.logger.Error(mode.cycleErr(), "bot_id", e.cfg.BotID, "err", err)
 		sleepRetry(ctx, time.Second)
 	}
 	return true
 }
 
+// drainErr 返回该唤醒模式下列 Inbox 失败时的日志文案。
+func (m wakeMode) drainErr() string {
+	if m == wakePassiveTimeout {
+		return "core: drain passive inbox failed"
+	}
+	return "core: drain inbox failed"
+}
+
+// cycleErr 返回该唤醒模式唤醒周期失败时的日志文案。
+func (m wakeMode) cycleErr() string {
+	if m == wakePassiveTimeout {
+		return "core: passive wake cycle failed"
+	}
+	return "core: wake cycle failed"
+}
+
 // waitForWake 在没有可立即处理的批次时等待新事件、被动超时或取消。
-func (e *Engine) waitForWake(ctx context.Context) bool {
+// stop 为 true 表示 ctx 已取消，主循环应退出；为 false 表示应继续扫描 Inbox。
+func (e *Engine) waitForWake(ctx context.Context) (stop bool) {
 	passiveTimer, passiveCh := e.passiveWaitTimer()
 	select {
 	case <-ctx.Done():
@@ -229,7 +258,7 @@ func (e *Engine) waitForWake(ctx context.Context) bool {
 		}
 		return false
 	case <-passiveCh:
-		e.tryWakeBatch(ctx, true, "core: drain passive inbox failed", "core: passive wake cycle failed")
+		e.tryWakeBatch(ctx, wakePassiveTimeout)
 		return false
 	}
 }

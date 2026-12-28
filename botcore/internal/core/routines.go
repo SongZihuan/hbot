@@ -156,12 +156,18 @@ func (e *RoutineExecutor) Execute(ctx context.Context, qualifiedName string, raw
 	var stepTexts []string
 
 	for _, s := range spec.Steps {
-		text, value, stop := runRoutineStep(stepCtx, qualifiedName, s, input, stepValues, call)
-		if stop != nil {
-			return *stop, nil
+		out := runRoutineStep(stepCtx, routineStepInput{
+			QualifiedName: qualifiedName,
+			Step:          s,
+			Input:         input,
+			StepValues:    stepValues,
+			Call:          call,
+		})
+		if out.Abort != nil {
+			return *out.Abort, nil
 		}
-		stepValues[s.ID] = value
-		stepTexts = append(stepTexts, text)
+		stepValues[s.ID] = out.Value
+		stepTexts = append(stepTexts, out.Text)
 	}
 
 	finalVars := map[string]any{
@@ -180,46 +186,80 @@ func (e *RoutineExecutor) Execute(ctx context.Context, qualifiedName string, raw
 	}, nil
 }
 
+// routineStepInput 汇总执行 Routine 单步所需的上下文。
+type routineStepInput struct {
+	// QualifiedName 是当前 Routine 对模型可见的工具名，用于构造中止结果。
+	QualifiedName string
+	// Step 是当前要执行的步骤定义。
+	Step RoutineStep
+	// Input 是本次 Routine 调用的原始入参。
+	Input map[string]any
+	// StepValues 是此前各步的解析结果，供模板引用 {{steps.*}}。
+	StepValues map[string]any
+	// Call 执行该步骤绑定的底层工具。
+	Call ToolCaller
+}
+
+// routineStepResult 是 Routine 单步执行结果。
+type routineStepResult struct {
+	// Text 是写入 Routine 汇总输出的步骤文本。
+	Text string
+	// Value 是供后续步骤模板引用的解析值。
+	Value any
+	// Abort 非空时表示本 Routine 应立即以该结果结束。
+	Abort *ToolResult
+}
+
 // runRoutineStep 执行 Routine 的单步，并按 on_error 决定继续或中止。
-func runRoutineStep(stepCtx context.Context, qualifiedName string, s RoutineStep, input map[string]any, stepValues map[string]any, call ToolCaller) (string, any, *ToolResult) {
+func runRoutineStep(stepCtx context.Context, in routineStepInput) routineStepResult {
+	s := in.Step
 	if err := stepCtx.Err(); err != nil {
-		return "", nil, &ToolResult{
-			Name:    qualifiedName,
+		return routineStepResult{Abort: &ToolResult{
+			Name:    in.QualifiedName,
 			Content: fmt.Sprintf("routine cancelled before step %s: %v", s.ID, err),
 			IsError: true,
-		}
+		}}
 	}
 	vars := map[string]any{
-		"input": input,
-		"steps": stepValues,
+		"input": in.Input,
+		"steps": in.StepValues,
 	}
 	args, err := RenderJSONTemplate(s.Args, vars)
 	if err != nil {
 		if s.OnError == "continue" {
-			return fmt.Sprintf("[%s]\nerror: %v", s.ID, err), "error: " + err.Error(), nil
+			return routineStepResult{
+				Text:  fmt.Sprintf("[%s]\nerror: %v", s.ID, err),
+				Value: "error: " + err.Error(),
+			}
 		}
-		return "", nil, &ToolResult{
-			Name:    qualifiedName,
+		return routineStepResult{Abort: &ToolResult{
+			Name:    in.QualifiedName,
 			Content: fmt.Sprintf("routine step %s args error: %v", s.ID, err),
 			IsError: true,
-		}
+		}}
 	}
-	res, err := call(stepCtx, s.Tool, args)
+	res, err := in.Call(stepCtx, s.Tool, args)
 	if err != nil || res.IsError {
 		msg := res.Content
 		if err != nil {
 			msg = err.Error()
 		}
 		if s.OnError == "continue" {
-			return fmt.Sprintf("[%s]\nerror: %s", s.ID, msg), "error: " + msg, nil
+			return routineStepResult{
+				Text:  fmt.Sprintf("[%s]\nerror: %s", s.ID, msg),
+				Value: "error: " + msg,
+			}
 		}
-		return "", nil, &ToolResult{
-			Name:    qualifiedName,
+		return routineStepResult{Abort: &ToolResult{
+			Name:    in.QualifiedName,
 			Content: fmt.Sprintf("routine step %s (%s) failed: %s", s.ID, s.Tool, msg),
 			IsError: true,
-		}
+		}}
 	}
-	return fmt.Sprintf("[%s]\n%s", s.ID, res.Content), parseRoutineStepValue(res.Content), nil
+	return routineStepResult{
+		Text:  fmt.Sprintf("[%s]\n%s", s.ID, res.Content),
+		Value: parseRoutineStepValue(res.Content),
+	}
 }
 
 // parseRoutineStepValue 在步骤输出为 JSON 时解析为对象，便于后续模板引用。
