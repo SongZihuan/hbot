@@ -46,27 +46,71 @@ linters:
       min-complexity: 4
     depguard:
       rules:
-        # 规则 1：internal/core 禁止反向依赖同级 internal/*
-        no_core_import_peer_internals:
+        # 规则 1：六边形依赖方向——internal/engine 零内部依赖；四个适配器仅可向内依赖 internal/engine（mcp 另可依赖 contract），彼此零横向依赖
+        no_engine_peer_imports:
           files:
-            - "**/internal/core/**/*.go"
+            - "**/internal/engine/**/*.go"
           deny:
-            - pkg: "github.com/SongZihuan/hbot/botcore/internal/llm"
-              desc: "internal/core 必须处于底层，禁止依赖 internal/llm"
             - pkg: "github.com/SongZihuan/hbot/botcore/internal/state"
-              desc: "internal/core 必须处于底层，禁止依赖 internal/state"
+              desc: "internal/engine 禁止依赖 internal/state"
+            - pkg: "github.com/SongZihuan/hbot/botcore/internal/llm"
+              desc: "internal/engine 禁止依赖 internal/llm"
             - pkg: "github.com/SongZihuan/hbot/botcore/internal/mcp"
-              desc: "internal/core 必须处于底层，禁止依赖 internal/mcp"
+              desc: "internal/engine 禁止依赖 internal/mcp"
+            - pkg: "github.com/SongZihuan/hbot/botcore/internal/star"
+              desc: "internal/engine 禁止依赖 internal/star"
+            - pkg: "github.com/SongZihuan/hbot/contract"
+              desc: "internal/engine 禁止依赖 contract"
 
-        # 规则 1b：仅 internal/mcp 与 tests 可导入 contract（SEP-3415 线协议）
-        no_non_mcp_import_contract:
+        no_state_peer_imports:
           files:
-            - "**/internal/core/**/*.go"
-            - "**/internal/llm/**/*.go"
             - "**/internal/state/**/*.go"
           deny:
+            - pkg: "github.com/SongZihuan/hbot/botcore/internal/llm"
+              desc: "internal/state 禁止依赖 internal/llm"
+            - pkg: "github.com/SongZihuan/hbot/botcore/internal/mcp"
+              desc: "internal/state 禁止依赖 internal/mcp"
+            - pkg: "github.com/SongZihuan/hbot/botcore/internal/star"
+              desc: "internal/state 禁止依赖 internal/star"
             - pkg: "github.com/SongZihuan/hbot/contract"
-              desc: "仅 internal/mcp（与测试）允许导入 SEP-3415 线协议包 contract"
+              desc: "internal/state 禁止依赖 contract"
+
+        no_llm_peer_imports:
+          files:
+            - "**/internal/llm/**/*.go"
+          deny:
+            - pkg: "github.com/SongZihuan/hbot/botcore/internal/state"
+              desc: "internal/llm 禁止依赖 internal/state"
+            - pkg: "github.com/SongZihuan/hbot/botcore/internal/mcp"
+              desc: "internal/llm 禁止依赖 internal/mcp"
+            - pkg: "github.com/SongZihuan/hbot/botcore/internal/star"
+              desc: "internal/llm 禁止依赖 internal/star"
+            - pkg: "github.com/SongZihuan/hbot/contract"
+              desc: "internal/llm 禁止依赖 contract"
+
+        no_mcp_peer_imports:
+          files:
+            - "**/internal/mcp/**/*.go"
+          deny:
+            - pkg: "github.com/SongZihuan/hbot/botcore/internal/state"
+              desc: "internal/mcp 禁止依赖 internal/state"
+            - pkg: "github.com/SongZihuan/hbot/botcore/internal/llm"
+              desc: "internal/mcp 禁止依赖 internal/llm"
+            - pkg: "github.com/SongZihuan/hbot/botcore/internal/star"
+              desc: "internal/mcp 禁止依赖 internal/star"
+
+        no_star_peer_imports:
+          files:
+            - "**/internal/star/**/*.go"
+          deny:
+            - pkg: "github.com/SongZihuan/hbot/botcore/internal/state"
+              desc: "internal/star 禁止依赖 internal/state"
+            - pkg: "github.com/SongZihuan/hbot/botcore/internal/llm"
+              desc: "internal/star 禁止依赖 internal/llm"
+            - pkg: "github.com/SongZihuan/hbot/botcore/internal/mcp"
+              desc: "internal/star 禁止依赖 internal/mcp"
+            - pkg: "github.com/SongZihuan/hbot/contract"
+              desc: "internal/star 禁止依赖 contract"
 
         # 规则 2：禁止 botcore 导入平级起步模块、hbot 宿主以及配置加载/CLI 解析库
         no_peer_or_assembly_imports:

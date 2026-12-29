@@ -3,17 +3,45 @@ package mcpclient
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"slices"
 	"sync"
 	"time"
 
-	"github.com/SongZihuan/hbot/botcore/internal/core"
+	"github.com/SongZihuan/hbot/botcore/internal/engine"
 	"github.com/SongZihuan/hbot/contract"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+// ErrToolNotFound 表示请求的限定工具名不在注册表中。
+var ErrToolNotFound = errors.Join(engine.ErrNotFound, errors.New("mcp: tool not found"))
+
+// ToolBinding 把模型可见的限定工具名映射回端点与原始工具名。
+type ToolBinding struct {
+	// QualifiedName 是限定工具名。
+	QualifiedName string
+	// EndpointID 是所属 MCP 端点 ID。
+	EndpointID string
+	// OriginalName 是端点原始工具名。
+	OriginalName string
+	// Spec 是对外暴露的工具说明。
+	Spec engine.ToolSpec
+}
+
+// EmbeddedServer 是可选进程内 MCP 端点的最小消费端接口。
+type EmbeddedServer interface {
+	Name() string
+	ServeStream(ctx context.Context, rw io.ReadWriteCloser) error
+}
+
+// AuthInjector 在 HTTP 传输边界注入凭据。
+type AuthInjector interface {
+	RoundTripper(base http.RoundTripper) http.RoundTripper
+}
 
 // EndpointKind 标识 MCP 端点的连接方式。
 type EndpointKind string
@@ -42,20 +70,20 @@ type EndpointConfig struct {
 	// HTTPClient 可选，用于 HTTP 端点。
 	HTTPClient *http.Client
 	// AuthInjector 可选，在 HTTP 传输边界注入凭据。
-	AuthInjector core.HTTPAuthInjector
+	AuthInjector AuthInjector
 	// Embedded 是进程内 MCP Server。
-	Embedded core.EmbeddedMCPServer
+	Embedded EmbeddedServer
 }
 
-// HubOptions 配置 Hub。
+// HubOptions 配置 [Hub]。
 type HubOptions struct {
 	// Registry 可选；为空时 Hub 自建工具注册表。
-	Registry *core.CapabilityRegistry
-	// State 可选，用于恢复与推进事件 cursor。
-	State core.StateStore
-	// PollInterval 是 poll 空结果后的等待间隔。
+	Registry *CapabilityRegistry
+	// Cursors 可选，用于在启动 poll 前恢复事件游标。
+	Cursors engine.CursorReader
+	// PollInterval 是 poll 空结果后的等待间隔；<=0 时默认 2 秒。
 	PollInterval time.Duration
-	// PollWaitSec 是单次 events/poll 的长轮询等待秒数。
+	// PollWaitSec 是单次 events/poll 的长轮询等待秒数；<=0 时默认 10。
 	PollWaitSec int
 	// Logger 可选；为空时使用 slog.Default。
 	Logger *slog.Logger
@@ -70,12 +98,12 @@ type endpointHandle struct {
 
 // Hub 管理全部 MCP 端点会话、工具发现、ToolListChanged 热更新，以及 SEP-3415 事件轮询与拦截。
 //
-// 由 [NewHub] 构造，[Hub.Start] 后才建立连接。
+// 同时实现 [engine.EventSource] 与 [engine.Toolset]。由 [NewHub] 构造，[Hub.Start] 后才建立连接。
 type Hub struct {
 	opts     HubOptions
 	configs  []EndpointConfig
-	registry *core.CapabilityRegistry
-	events   chan core.IncomingEvent
+	registry *CapabilityRegistry
+	events   chan engine.Observation
 
 	mu      sync.RWMutex
 	handles map[string]*endpointHandle
@@ -90,7 +118,7 @@ type Hub struct {
 func NewHub(configs []EndpointConfig, opts HubOptions) *Hub {
 	reg := opts.Registry
 	if reg == nil {
-		reg = core.NewCapabilityRegistry()
+		reg = NewCapabilityRegistry()
 	}
 	if opts.PollInterval <= 0 {
 		opts.PollInterval = 2 * time.Second
@@ -106,7 +134,7 @@ func NewHub(configs []EndpointConfig, opts HubOptions) *Hub {
 		opts:     opts,
 		configs:  slices.Clone(configs),
 		registry: reg,
-		events:   make(chan core.IncomingEvent, 128),
+		events:   make(chan engine.Observation, 128),
 		handles:  make(map[string]*endpointHandle),
 	}
 }
@@ -127,22 +155,37 @@ func (h *Hub) Start(ctx context.Context) error {
 	return nil
 }
 
+// Run 持续从事件通道读取规范化观察并投递到 emit，实现 [engine.EventSource]。
+func (h *Hub) Run(ctx context.Context, emit engine.EventSink) error {
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case obs, ok := <-h.events:
+			if !ok {
+				return nil
+			}
+			if !emit(ctx, engine.Event{Kind: engine.EventExternal, Obs: obs}) {
+				return nil
+			}
+		}
+	}
+}
+
 // enqueueEvent 把 SEP-3415 信封规范化后送入 Hub 事件通道。
 func (h *Hub) enqueueEvent(ctx context.Context, endpointID string, env contract.EventEnvelope) {
 	text := string(env.Data)
 	var payload struct {
 		Text string `json:"text"`
 	}
-	if len(env.Data) > 0 && json.Unmarshal(env.Data, &payload) == nil {
-		if payload.Text != "" {
-			text = payload.Text
-		}
+	if len(env.Data) > 0 && json.Unmarshal(env.Data, &payload) == nil && payload.Text != "" {
+		text = payload.Text
 	}
 	ts := env.Timestamp
 	if ts.IsZero() {
 		ts = time.Now().UTC()
 	}
-	ev := core.IncomingEvent{
+	obs := engine.Observation{
 		EndpointID: endpointID,
 		EventID:    env.EventID,
 		EventName:  env.EventName,
@@ -152,13 +195,13 @@ func (h *Hub) enqueueEvent(ctx context.Context, endpointID string, env contract.
 		Timestamp:  ts,
 	}
 	select {
-	case h.events <- ev:
+	case h.events <- obs:
 	case <-ctx.Done():
 	}
 }
 
-// Events 返回汇聚全部端点的 SEP-3415 入站事件通道。
-func (h *Hub) Events() <-chan core.IncomingEvent {
+// Events 返回汇聚全部端点的 SEP-3415 入站观察通道。
+func (h *Hub) Events() <-chan engine.Observation {
 	return h.events
 }
 

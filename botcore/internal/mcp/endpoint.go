@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/SongZihuan/hbot/botcore/internal/core"
+	"github.com/SongZihuan/hbot/botcore/internal/engine"
 	"github.com/SongZihuan/hbot/contract"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -18,7 +18,7 @@ import (
 // connectEndpoint 连接单个 MCP 端点，完成工具刷新并启动事件监视。
 func (h *Hub) connectEndpoint(ctx context.Context, cfg EndpointConfig) error {
 	if strings.TrimSpace(cfg.ID) == "" {
-		return fmt.Errorf("%w: endpoint ID is required", core.ErrInvalidConfig)
+		return fmt.Errorf("%w: endpoint ID is required", engine.ErrInvalidConfig)
 	}
 	epID := cfg.ID
 
@@ -80,7 +80,7 @@ func (h *Hub) connectEndpoint(ctx context.Context, cfg EndpointConfig) error {
 	if err := h.refreshTools(ctx, epID, cs); err != nil {
 		return fmt.Errorf("initial list tools: %w", err)
 	}
-	prefix := strings.TrimSuffix(core.QualifyToolName(epID, "x"), "x")
+	prefix := strings.TrimSuffix(QualifyToolName(epID, "x"), "x")
 	toolNames := make([]string, 0)
 	for _, spec := range h.registry.ToolSpecs() {
 		if strings.HasPrefix(spec.Name, prefix) {
@@ -99,12 +99,12 @@ func (h *Hub) connectEndpoint(ctx context.Context, cfg EndpointConfig) error {
 
 // buildTransport 按 [EndpointConfig.Kind] 构造 embedded、stdio 或 HTTP 传输。
 //
-// HTTP 端点若配置了 AuthInjector，会在 RoundTripper 边界注入凭据。
+// HTTP 端点若配置了 [AuthInjector]，会在 RoundTripper 边界注入凭据。
 func (h *Hub) buildTransport(ctx context.Context, cfg EndpointConfig) (mcp.Transport, error) {
 	switch cfg.Kind {
 	case EndpointEmbedded:
 		if cfg.Embedded == nil {
-			return nil, fmt.Errorf("%w: embedded server is nil", core.ErrInvalidConfig)
+			return nil, fmt.Errorf("%w: embedded server is nil", engine.ErrInvalidConfig)
 		}
 		c1, c2 := net.Pipe()
 		h.wg.Add(1)
@@ -118,13 +118,13 @@ func (h *Hub) buildTransport(ctx context.Context, cfg EndpointConfig) (mcp.Trans
 		return &mcp.IOTransport{Reader: c2, Writer: c2}, nil
 	case EndpointStdio:
 		if strings.TrimSpace(cfg.Command) == "" {
-			return nil, fmt.Errorf("%w: stdio command is required", core.ErrInvalidConfig)
+			return nil, fmt.Errorf("%w: stdio command is required", engine.ErrInvalidConfig)
 		}
 		cmd := exec.CommandContext(ctx, cfg.Command, cfg.Args...)
 		return &mcp.CommandTransport{Command: cmd}, nil
 	case EndpointHTTP:
 		if strings.TrimSpace(cfg.URL) == "" {
-			return nil, fmt.Errorf("%w: http url is required", core.ErrInvalidConfig)
+			return nil, fmt.Errorf("%w: http url is required", engine.ErrInvalidConfig)
 		}
 		hc := cloneHTTPClient(cfg.HTTPClient)
 		if cfg.AuthInjector != nil {
@@ -139,11 +139,11 @@ func (h *Hub) buildTransport(ctx context.Context, cfg EndpointConfig) (mcp.Trans
 			HTTPClient: hc,
 		}, nil
 	default:
-		return nil, fmt.Errorf("%w: unknown endpoint kind %q", core.ErrInvalidConfig, cfg.Kind)
+		return nil, fmt.Errorf("%w: unknown endpoint kind %q", engine.ErrInvalidConfig, cfg.Kind)
 	}
 }
 
-// cloneHTTPClient 复制 HTTP 客户端并在需要时挂上凭据注入 RoundTripper。
+// cloneHTTPClient 复制 HTTP 客户端，避免修改调用方传入的共享实例。
 func cloneHTTPClient(src *http.Client) *http.Client {
 	if src == nil {
 		return &http.Client{}
@@ -158,7 +158,6 @@ func cloneHTTPClient(src *http.Client) *http.Client {
 func (h *Hub) watchEvents(ctx context.Context, endpointID string, cs *mcp.ClientSession) {
 	listRes, err := CallEventsList(ctx, cs, contract.EventListParams{})
 	if err != nil {
-		// 对不支持 SEP-3415 的标准 MCP Server 做降级处理。
 		h.opts.Logger.Debug("mcp: endpoint does not advertise SEP-3415 events/list", "endpoint", endpointID, "err", err)
 		return
 	}
@@ -200,8 +199,8 @@ func supportsPoll(modes []contract.EventDeliveryMode) bool {
 // pollEventLoop 按 cursor 长轮询单个事件流，失败后按间隔重试。
 func (h *Hub) pollEventLoop(ctx context.Context, endpointID string, cs *mcp.ClientSession, eventName string) {
 	cursor := ""
-	if h.opts.State != nil {
-		if saved, err := h.opts.State.GetEventCursor(ctx, endpointID, eventName); err == nil {
+	if h.opts.Cursors != nil {
+		if saved, err := h.opts.Cursors.GetEventCursor(ctx, endpointID, eventName); err == nil {
 			cursor = saved
 		}
 	}

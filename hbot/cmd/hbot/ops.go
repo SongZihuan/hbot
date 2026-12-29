@@ -311,61 +311,6 @@ func newOpsCmd(homeOverride, configOverride *string) *cobra.Command {
 		},
 	)
 
-	hookCmd := &cobra.Command{Use: "hook", Short: "Inspect or remove persisted bot lifecycle hooks"}
-	hookCmd.AddCommand(
-		&cobra.Command{
-			Use:   "list <bot_id>",
-			Short: "List mounted lifecycle hooks for a bot",
-			Args:  cobra.ExactArgs(1),
-			RunE: func(c *cobra.Command, args []string) error {
-				cli, remote, err := resolveRemote()
-				if err != nil {
-					return err
-				}
-				if remote {
-					hooks, err := cli.ListHooks(c.Context(), args[0])
-					if err != nil {
-						return err
-					}
-					for _, h := range hooks {
-						_, _ = fmt.Fprintf(c.OutOrStdout(), "%s\t%s\t%s\torder=%d\n", h.ID, h.Slot, h.Tool, h.Order)
-					}
-					return nil
-				}
-				hooks, err := app.HookList(c.Context(), *homeOverride, *configOverride, args[0])
-				if err != nil {
-					return err
-				}
-				for _, h := range hooks {
-					_, _ = fmt.Fprintf(c.OutOrStdout(), "%s\t%s\t%s\torder=%d\n", h.ID, h.Slot, h.Tool, h.Order)
-				}
-				return nil
-			},
-		},
-		&cobra.Command{
-			Use:   "delete <bot_id> <hook_id>",
-			Short: "Remove a mounted lifecycle hook for a bot",
-			Args:  cobra.ExactArgs(2),
-			RunE: func(c *cobra.Command, args []string) error {
-				cli, remote, err := resolveRemote()
-				if err != nil {
-					return err
-				}
-				if remote {
-					if err := cli.DeleteHook(c.Context(), args[0], args[1]); err != nil {
-						return err
-					}
-				} else {
-					if err := app.HookDelete(c.Context(), *homeOverride, *configOverride, args[0], args[1]); err != nil {
-						return err
-					}
-				}
-				_, err = fmt.Fprintf(c.OutOrStdout(), "deleted hook %s for %s\n", args[1], args[0])
-				return err
-			},
-		},
-	)
-
 	tokenCmd := &cobra.Command{Use: "token", Short: "Manage remote Ops admin tokens"}
 	tokenCmd.AddCommand(
 		&cobra.Command{
@@ -425,6 +370,6 @@ func newOpsCmd(homeOverride, configOverride *string) *cobra.Command {
 		},
 	)
 
-	cmd.AddCommand(pairCmd, statusCmd, logsCmd, botCmd, hookCmd, secretCmd, migrateCmd, tokenCmd)
+	cmd.AddCommand(pairCmd, statusCmd, logsCmd, botCmd, secretCmd, migrateCmd, tokenCmd)
 	return cmd
 }

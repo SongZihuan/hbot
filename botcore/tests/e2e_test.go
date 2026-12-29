@@ -63,14 +63,6 @@ func newMockMCPServer(t *testing.T, name, eventName string) *mockMCPServer {
 			Content: []mcp.Content{&mcp.TextContent{Text: "sent:" + args.Text}},
 		}, nil, nil
 	})
-	mcp.AddTool(m.srv, &mcp.Tool{
-		Name:        "wake_note",
-		Description: "provide wake context note",
-	}, func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
-		return &mcp.CallToolResult{
-			Content: []mcp.Content{&mcp.TextContent{Text: "WAKE_HOOK_CONTEXT_OK"}},
-		}, nil, nil
-	})
 
 	if err := mcp.AddReceivingCustomMethod(m.srv, contract.MethodEventsList,
 		func(_ context.Context, _ *mcp.ServerSession, _ *listParams) (*listResult, error) {
@@ -160,13 +152,13 @@ func extractInboxIDs(text string) []int64 {
 }
 
 type e2eLLMServer struct {
-	srv          *httptest.Server
-	mu           sync.Mutex
-	seenHistory  []string
-	sawWakeHook  bool
-	calledFirst  bool
-	sawCrossEp   bool
-	stepInSecond bool
+	srv            *httptest.Server
+	mu             sync.Mutex
+	seenHistory    []string
+	sawStarNote    bool
+	sawDynamicTool bool
+	calledStep     int
+	sawCrossEp     bool
 }
 
 func newE2ELLMServer(t *testing.T) *e2eLLMServer {
@@ -182,6 +174,11 @@ func newE2ELLMServer(t *testing.T) *e2eLLMServer {
 				Role    string `json:"role"`
 				Content string `json:"content"`
 			} `json:"messages"`
+			Tools []struct {
+				Function struct {
+					Name string `json:"name"`
+				} `json:"function"`
+			} `json:"tools"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -191,18 +188,27 @@ func newE2ELLMServer(t *testing.T) *e2eLLMServer {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 
+		for _, tool := range req.Tools {
+			if tool.Function.Name == "im__status" {
+				m.sawDynamicTool = true
+			}
+		}
+
 		var resp any
 		if len(req.Messages) > 0 {
+			for _, msg := range req.Messages {
+				if strings.Contains(msg.Content, "STAR_POLICY_CONTEXT_OK") {
+					m.sawStarNote = true
+				}
+			}
 			last := req.Messages[len(req.Messages)-1]
 			if last.Role == "user" {
 				m.seenHistory = append(m.seenHistory, last.Content)
-				if strings.Contains(last.Content, "WAKE_HOOK_CONTEXT_OK") {
-					m.sawWakeHook = true
-				}
 				ids := extractInboxIDs(last.Content)
 				rawIDs, _ := json.Marshal(map[string]any{"event_ids": ids})
-				if !m.calledFirst {
-					m.calledFirst = true
+				m.calledStep++
+				switch m.calledStep {
+				case 1:
 					resp = map[string]any{
 						"id":      "chatcmpl-1",
 						"object":  "chat.completion",
@@ -230,19 +236,18 @@ func newE2ELLMServer(t *testing.T) *e2eLLMServer {
 						}},
 						"usage": map[string]any{"prompt_tokens": 6, "completion_tokens": 6, "total_tokens": 12},
 					}
-				} else if !m.stepInSecond {
-					// 重启后第二次唤醒来自另一个端点（"work"），
-					// 单一主体时间线仍必须能看到先前 "im" 端点的事件。
-					m.stepInSecond = true
-					for _, msg := range req.Messages {
-						if strings.Contains(msg.Content, "first ping") {
-							m.sawCrossEp = true
+				default:
+					if strings.Contains(last.Content, "do you remember im?") {
+						for _, msg := range req.Messages {
+							if strings.Contains(msg.Content, "first ping") {
+								m.sawCrossEp = true
+							}
 						}
 					}
 					resp = map[string]any{
-						"id":      "chatcmpl-2",
+						"id":      "chatcmpl-ack",
 						"object":  "chat.completion",
-						"created": 2,
+						"created": m.calledStep,
 						"model":   "test-model",
 						"choices": []map[string]any{{
 							"index":         0,
@@ -252,7 +257,7 @@ func newE2ELLMServer(t *testing.T) *e2eLLMServer {
 								"content": "",
 								"tool_calls": []map[string]any{
 									{
-										"id":       "m2",
+										"id":       "m-" + strconv.Itoa(m.calledStep),
 										"type":     "function",
 										"function": map[string]any{"name": "inbox__mark_read", "arguments": string(rawIDs)},
 									},
@@ -287,7 +292,33 @@ func newE2ELLMServer(t *testing.T) *e2eLLMServer {
 	return m
 }
 
-func TestBotCoreE2ESingleMindRestartHooksAndDynamicTools(t *testing.T) {
+const e2eStarProgram = `def on_event(state, event):
+    kind = event["kind"]
+    if kind == "external":
+        if not state["thinking"] and state["active_actions"] == 0:
+            return [
+                {"kind": "note", "text": "STAR_POLICY_CONTEXT_OK"},
+                {"kind": "think"},
+            ]
+        return []
+    if kind == "think_done":
+        calls = event["tool_calls"]
+        if len(calls) > 0:
+            return [
+                {"kind": "act", "call_id": tc["id"], "tool": tc["name"], "args": tc["arguments"]}
+                for tc in calls
+            ]
+        return [{"kind": "compact"}]
+    if kind == "action_done" or kind == "action_failed":
+        if state["active_actions"] == 0 and not state["thinking"]:
+            return [{"kind": "think"}]
+    if kind == "internal" and event["name"] == "kick":
+        if not state["thinking"] and state["active_actions"] == 0 and len(state["unread_ids"]) > 0:
+            return [{"kind": "think"}]
+    return []
+`
+
+func TestBotCoreE2ESingleMindRestartStarAndDynamicTools(t *testing.T) {
 	dir := t.TempDir()
 	imMock := newMockMCPServer(t, "im", "msg.received")
 	workMock := newMockMCPServer(t, "work", "task.updated")
@@ -302,15 +333,6 @@ func TestBotCoreE2ESingleMindRestartHooksAndDynamicTools(t *testing.T) {
 		WireMode:   "chat_completions",
 		HTTPClient: model.srv.Client(),
 	}
-	defaultHooks := []botcore.HookSpec{
-		{
-			ID:           "wake_im_note",
-			Slot:         botcore.HookBeforeWake,
-			Tool:         "im__wake_note",
-			ArgsTemplate: json.RawMessage(`{}`),
-			Order:        1,
-		},
-	}
 
 	ctx1, cancel1 := context.WithCancel(context.Background())
 	inst1, err := botcore.New(botcore.Config{
@@ -319,11 +341,11 @@ func TestBotCoreE2ESingleMindRestartHooksAndDynamicTools(t *testing.T) {
 		SystemPrompt: "test",
 		PollInterval: 30 * time.Millisecond,
 		PollWaitSec:  1,
-		DefaultHooks: defaultHooks,
 		LLM:          llmCfg,
 	},
 		botcore.WithEmbeddedMCP("im", imMock),
 		botcore.WithEmbeddedMCP("work", workMock),
+		botcore.WithProgram(e2eStarProgram),
 	)
 	if err != nil {
 		t.Fatalf("botcore.New 1: %v", err)
@@ -342,18 +364,29 @@ func TestBotCoreE2ESingleMindRestartHooksAndDynamicTools(t *testing.T) {
 		t.Fatalf("expected reply 'hello back', got %v", got)
 	}
 
-	// 动态注册工具后 ListTools 应即时更新。
-	baseTools := len(inst1.ListTools())
+	// 动态注册工具后，通过真实 MCP 事件触发下次思考，黑盒验证新工具出现在模型请求 tools 中。
 	mcp.AddTool(imMock.srv, &mcp.Tool{Name: "status", Description: "status"},
 		func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "ok"}}}, nil, nil
 		})
-	deadline = time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) && len(inst1.ListTools()) <= baseTools {
+	time.Sleep(150 * time.Millisecond)
+	imMock.push("evt-dyn", "msg.received", "2", "check tools")
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		model.mu.Lock()
+		sawDyn := model.sawDynamicTool
+		n := len(model.seenHistory)
+		model.mu.Unlock()
+		if sawDyn && n >= 2 {
+			break
+		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	if len(inst1.ListTools()) != baseTools+1 {
-		t.Fatalf("expected %d tools after dynamic add, got %d", baseTools+1, len(inst1.ListTools()))
+	model.mu.Lock()
+	sawDyn := model.sawDynamicTool
+	model.mu.Unlock()
+	if !sawDyn {
+		t.Fatal("expected dynamically added tool im__status in LLM request tools")
 	}
 
 	cancel1()
@@ -364,7 +397,8 @@ func TestBotCoreE2ESingleMindRestartHooksAndDynamicTools(t *testing.T) {
 		t.Fatalf("inst1.Close: %v", err)
 	}
 
-	// 在同一 DataDir 上重启实例；重放 evt-1（去重），并从另一个端点（"work"）推送 evt-2。
+	// 在同一 DataDir 上重启实例；经真实 MCP 通道重放 evt-1（新游标，去重），并从另一个端点推送 evt-2。
+	imMock.push("evt-1", "msg.received", "3", "first ping")
 	workMock.push("evt-2", "task.updated", "1", "do you remember im?")
 	ctx2, cancel2 := context.WithCancel(context.Background())
 	inst2, err := botcore.New(botcore.Config{
@@ -373,11 +407,11 @@ func TestBotCoreE2ESingleMindRestartHooksAndDynamicTools(t *testing.T) {
 		SystemPrompt: "test",
 		PollInterval: 30 * time.Millisecond,
 		PollWaitSec:  1,
-		DefaultHooks: defaultHooks,
 		LLM:          llmCfg,
 	},
 		botcore.WithEmbeddedMCP("im", imMock),
 		botcore.WithEmbeddedMCP("work", workMock),
+		botcore.WithProgram(e2eStarProgram),
 	)
 	if err != nil {
 		t.Fatalf("botcore.New 2: %v", err)
@@ -385,23 +419,12 @@ func TestBotCoreE2ESingleMindRestartHooksAndDynamicTools(t *testing.T) {
 	runErr2 := make(chan error, 1)
 	go func() { runErr2 <- inst2.Run(ctx2) }()
 
-	// 显式重放 evt-1；SQLite Inbox 去重必须忽略它。
-	if err := inst2.HandleEvent(ctx2, botcore.IncomingEvent{
-		EndpointID: "im",
-		EventID:    "evt-1",
-		EventName:  "msg.received",
-		Cursor:     "1",
-		Text:       "first ping",
-	}); err != nil {
-		t.Fatalf("replay evt-1: %v", err)
-	}
-
 	deadline = time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		model.mu.Lock()
 		n := len(model.seenHistory)
 		model.mu.Unlock()
-		if n >= 2 {
+		if n >= 3 {
 			break
 		}
 		time.Sleep(25 * time.Millisecond)
@@ -416,15 +439,16 @@ func TestBotCoreE2ESingleMindRestartHooksAndDynamicTools(t *testing.T) {
 
 	model.mu.Lock()
 	defer model.mu.Unlock()
-	if !model.sawWakeHook {
-		t.Fatal("expected before_wake hook output WAKE_HOOK_CONTEXT_OK")
+	if !model.sawStarNote {
+		t.Fatal("expected Starlark policy note STAR_POLICY_CONTEXT_OK")
 	}
 	if !model.sawCrossEp {
 		t.Fatalf("expected single-mind timeline continuity across endpoints (im -> work), history=%v", model.seenHistory)
 	}
-	if len(model.seenHistory) != 2 ||
+	if len(model.seenHistory) != 3 ||
 		!strings.Contains(model.seenHistory[0], "first ping") ||
-		!strings.Contains(model.seenHistory[1], "do you remember im?") {
+		!strings.Contains(model.seenHistory[1], "check tools") ||
+		!strings.Contains(model.seenHistory[2], "do you remember im?") {
 		t.Fatalf("unexpected seenHistory: %v", model.seenHistory)
 	}
 }

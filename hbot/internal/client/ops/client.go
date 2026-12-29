@@ -67,14 +67,6 @@ type PairResult struct {
 	RevokedOldTokens int       `json:"revoked_old_tokens,omitempty"`
 }
 
-// HookSpec mirrors a persisted lifecycle hook summary.
-type HookSpec struct {
-	ID    string `json:"id"`
-	Slot  string `json:"slot"`
-	Tool  string `json:"tool"`
-	Order int    `json:"order"`
-}
-
 // Client talks to a remote HBot /v1/ops/* control plane.
 type Client struct {
 	baseURL string
@@ -185,22 +177,6 @@ func (c *Client) ListSecrets(ctx context.Context, botID string) ([]string, error
 // DeleteSecret deletes a stored secret scope for botID.
 func (c *Client) DeleteSecret(ctx context.Context, botID, scope string) error {
 	path := "/v1/ops/bots/" + url.PathEscape(botID) + "/secrets/" + url.PathEscape(scope)
-	return c.doJSON(ctx, http.MethodDelete, path, true, nil, nil)
-}
-
-// ListHooks lists persisted lifecycle hooks for botID.
-func (c *Client) ListHooks(ctx context.Context, botID string) ([]HookSpec, error) {
-	var resp struct {
-		Hooks []HookSpec `json:"hooks"`
-	}
-	path := "/v1/ops/bots/" + url.PathEscape(botID) + "/hooks"
-	err := c.doJSON(ctx, http.MethodGet, path, true, nil, &resp)
-	return resp.Hooks, err
-}
-
-// DeleteHook deletes a persisted lifecycle hook for botID.
-func (c *Client) DeleteHook(ctx context.Context, botID, hookID string) error {
-	path := "/v1/ops/bots/" + url.PathEscape(botID) + "/hooks/" + url.PathEscape(hookID)
 	return c.doJSON(ctx, http.MethodDelete, path, true, nil, nil)
 }
 

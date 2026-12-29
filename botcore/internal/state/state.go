@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SongZihuan/hbot/botcore/internal/core"
+	"github.com/SongZihuan/hbot/botcore/internal/engine"
 	_ "modernc.org/sqlite"
 )
 
@@ -20,27 +20,35 @@ const (
 	manifestFileName = "manifest.json"
 	// stateDBFileName 是轻状态包 SQLite 数据库文件名。
 	stateDBFileName = "state.db"
-	// memoryDirName 是给 notes 模块存放 Markdown 笔记的目录名，本包只负责创建。
+	// memoryDirName 是供外部笔记模块存放 Markdown 的目录名，本包只负责创建。
 	memoryDirName = "memory"
-	// schemaVersion 是当前 state.db 的 schema 版本。
-	schemaVersion = 2
+	// schemaVersion 是当前 state.db 的 schema 版本（v3 新增 programs 表）。
+	schemaVersion = 3
 )
 
 // Manifest 描述不含凭据的 Bot 轻状态包。
 type Manifest struct {
-	BotID         string    `json:"bot_id"`
-	SchemaVersion int       `json:"schema_version"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	// BotID 是所属 Bot 标识。
+	BotID string `json:"bot_id"`
+	// SchemaVersion 是 state.db schema 版本。
+	SchemaVersion int `json:"schema_version"`
+	// CreatedAt 是首次创建时间。
+	CreatedAt time.Time `json:"created_at"`
+	// UpdatedAt 是最近更新时间。
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
-// SQLiteStore 基于 state.db（WAL 模式）实现 [core.StateStore]。
+// SQLiteStore 基于 state.db（WAL 模式）持久化单个 Bot 的运行期状态。
 //
-// <dataDir>/memory/ 下的 Markdown 文件由 notes 起步 MCP Server 管理，本类型不读写其中内容。
+// 同时实现 [engine.Store]、[engine.CursorReader] 与 [engine.ProgramStore]。
+// <dataDir>/memory/ 下的 Markdown 文件由外部笔记模块管理，本类型不读写其中内容。
 type SQLiteStore struct {
-	botID   string
+	// botID 是当前 Bot 标识。
+	botID string
+	// dataDir 是轻状态包目录路径。
 	dataDir string
-	db      *sql.DB
+	// db 是底层 SQLite 连接句柄。
+	db *sql.DB
 }
 
 // Open 打开（或初始化/迁移）dataDir 下单一主体 Bot 的轻状态包。
@@ -50,10 +58,10 @@ type SQLiteStore struct {
 //   - dataDir：轻状态包目录；会创建 memory/、manifest.json 与 state.db。
 func Open(botID, dataDir string) (*SQLiteStore, error) {
 	if strings.TrimSpace(botID) == "" {
-		return nil, fmt.Errorf("%w: botID is required", core.ErrInvalidConfig)
+		return nil, fmt.Errorf("%w: state botID is required", engine.ErrInvalidConfig)
 	}
 	if strings.TrimSpace(dataDir) == "" {
-		return nil, fmt.Errorf("%w: dataDir is required", core.ErrInvalidConfig)
+		return nil, fmt.Errorf("%w: state dataDir is required", engine.ErrInvalidConfig)
 	}
 	memDir := filepath.Join(dataDir, memoryDirName)
 	if err := os.MkdirAll(memDir, 0o700); err != nil {
@@ -70,11 +78,7 @@ func Open(botID, dataDir string) (*SQLiteStore, error) {
 	}
 	db.SetMaxOpenConns(1)
 
-	s := &SQLiteStore{
-		botID:   botID,
-		dataDir: dataDir,
-		db:      db,
-	}
+	s := &SQLiteStore{botID: botID, dataDir: dataDir, db: db}
 	if err := s.initSchema(context.Background()); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -91,12 +95,7 @@ func ensureManifest(botID, dataDir string) error {
 		return fmt.Errorf("state: stat manifest: %w", err)
 	}
 	now := time.Now().UTC()
-	m := Manifest{
-		BotID:         botID,
-		SchemaVersion: schemaVersion,
-		CreatedAt:     now,
-		UpdatedAt:     now,
-	}
+	m := Manifest{BotID: botID, SchemaVersion: schemaVersion, CreatedAt: now, UpdatedAt: now}
 	raw, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
 		return fmt.Errorf("state: marshal manifest: %w", err)
@@ -107,7 +106,7 @@ func ensureManifest(botID, dataDir string) error {
 	return nil
 }
 
-// initSchema 设置 WAL 并在需要时创建时间线、Inbox、cursor、Hook 与 Routine 表。
+// initSchema 设置 WAL 并以幂等方式创建/升级所需表结构。
 func (s *SQLiteStore) initSchema(ctx context.Context) error {
 	pragmas := []string{
 		`PRAGMA journal_mode=WAL`,
@@ -170,22 +169,10 @@ func (s *SQLiteStore) initSchema(ctx context.Context) error {
 			updated_at TEXT NOT NULL,
 			PRIMARY KEY (endpoint_id, event_name)
 		)`,
-		`CREATE TABLE IF NOT EXISTS hooks (
-			id TEXT PRIMARY KEY,
-			slot TEXT NOT NULL,
-			tool TEXT NOT NULL,
-			args_template TEXT NOT NULL DEFAULT '{}',
-			sort_order INTEGER NOT NULL DEFAULT 0,
-			timeout_ms INTEGER NOT NULL DEFAULT 0,
-			max_bytes INTEGER NOT NULL DEFAULT 0,
-			updated_at TEXT NOT NULL
-		)`,
-		`CREATE TABLE IF NOT EXISTS routines (
+		`CREATE TABLE IF NOT EXISTS programs (
 			name TEXT PRIMARY KEY,
-			description TEXT NOT NULL DEFAULT '',
-			input_schema TEXT NOT NULL DEFAULT '{}',
-			steps_json TEXT NOT NULL DEFAULT '[]',
-			output_template TEXT NOT NULL DEFAULT '',
+			source TEXT NOT NULL,
+			version INTEGER NOT NULL DEFAULT 1,
 			updated_at TEXT NOT NULL
 		)`,
 		fmt.Sprintf(`PRAGMA user_version=%d`, schemaVersion),

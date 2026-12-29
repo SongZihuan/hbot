@@ -13,7 +13,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SongZihuan/hbot/botcore"
 	"github.com/SongZihuan/hbot/hbot/internal/server/app"
 	"github.com/SongZihuan/hbot/secret"
 )
@@ -31,10 +30,6 @@ func (f *fakeController) ListBots() []app.BotInfo {
 func (f *fakeController) StartBot(string) error   { return nil }
 func (f *fakeController) StopBot(string) error    { return nil }
 func (f *fakeController) RestartBot(string) error { return nil }
-func (f *fakeController) ListHooks(context.Context, string) ([]botcore.HookSpec, error) {
-	return []botcore.HookSpec{{ID: "h1", Slot: "before_wake", Tool: "clock__now"}}, nil
-}
-func (f *fakeController) DeleteHook(context.Context, string, string) error { return nil }
 func (f *fakeController) ExportBotBundle(_ string, w io.Writer) error {
 	_, err := w.Write(f.bundle)
 	return err

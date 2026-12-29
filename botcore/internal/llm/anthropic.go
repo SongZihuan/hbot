@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/SongZihuan/hbot/botcore/internal/core"
+	"github.com/SongZihuan/hbot/botcore/internal/engine"
 	"github.com/anthropics/anthropic-sdk-go/v2"
 	"github.com/anthropics/anthropic-sdk-go/v2/option"
 )
@@ -14,7 +14,7 @@ import (
 // defaultAnthropicMaxTokens 是 Anthropic 未配置 MaxTokens 时的默认上限。
 const defaultAnthropicMaxTokens = 4096
 
-// AnthropicAdapter 把 github.com/anthropics/anthropic-sdk-go/v2 封装为 [core.Model]。
+// AnthropicAdapter 把 github.com/anthropics/anthropic-sdk-go/v2 封装为 [engine.Model]。
 type AnthropicAdapter struct {
 	client    anthropic.Client
 	model     string
@@ -26,12 +26,12 @@ type AnthropicAdapter struct {
 // Model 必填；MaxTokens <=0 时使用 [defaultAnthropicMaxTokens]。
 func NewAnthropic(cfg Config) (*AnthropicAdapter, error) {
 	if strings.TrimSpace(cfg.Model) == "" {
-		return nil, fmt.Errorf("%w: anthropic model is required", core.ErrInvalidConfig)
+		return nil, fmt.Errorf("%w: anthropic model is required", engine.ErrInvalidConfig)
 	}
 	hc := cloneHTTPClient(cfg.HTTPClient, cfg.AuthInjector)
 	opts := []option.RequestOption{
 		option.WithHTTPClient(hc),
-		// 占位 API Key；真实鉴权头由 HTTPAuthInjector 注入。
+		// 占位 API Key；真实鉴权头由 AuthInjector 注入。
 		option.WithAPIKey("vault-injected"),
 	}
 	if strings.TrimSpace(cfg.BaseURL) != "" {
@@ -49,13 +49,13 @@ func NewAnthropic(cfg Config) (*AnthropicAdapter, error) {
 }
 
 // Generate 调用原生 Anthropic Messages API。
-func (a *AnthropicAdapter) Generate(ctx context.Context, req core.ModelRequest) (*core.ModelResponse, error) {
+func (a *AnthropicAdapter) Generate(ctx context.Context, req engine.ThinkRequest) (*engine.ThinkResponse, error) {
 	maxTok := req.MaxTokens
 	if maxTok <= 0 {
 		maxTok = a.maxTokens
 	}
 
-	msgs := anthropicMessages(req.Messages)
+	msgs := anthropicMessages(sanitizeMessages(req.Messages))
 
 	params := anthropic.MessageNewParams{
 		Model:     anthropic.Model(a.model),
@@ -72,21 +72,21 @@ func (a *AnthropicAdapter) Generate(ctx context.Context, req core.ModelRequest) 
 		return nil, fmt.Errorf("llm/anthropic messages: %w", err)
 	}
 
-	out := &core.ModelResponse{
-		Usage: core.Usage{
+	out := &engine.ThinkResponse{
+		Usage: engine.Usage{
 			InputTokens:  int(resp.Usage.InputTokens),
 			OutputTokens: int(resp.Usage.OutputTokens),
 			TotalTokens:  int(resp.Usage.InputTokens + resp.Usage.OutputTokens),
 		},
-		StopReason: core.StopReasonEndTurn,
+		StopReason: engine.StopReasonEndTurn,
 	}
 	out.Content, out.ToolCalls = parseAnthropicContent(resp.Content)
 	out.StopReason = anthropicStopReason(string(resp.StopReason))
 	return out, nil
 }
 
-// anthropicMessages 把时间线消息转成 Anthropic Messages 请求。
-func anthropicMessages(messages []core.Message) []anthropic.MessageParam {
+// anthropicMessages 把对话消息转成 Anthropic Messages 请求。
+func anthropicMessages(messages []engine.Message) []anthropic.MessageParam {
 	msgs := make([]anthropic.MessageParam, 0, len(messages))
 	for _, m := range messages {
 		if converted, ok := anthropicMessage(m); ok {
@@ -96,18 +96,18 @@ func anthropicMessages(messages []core.Message) []anthropic.MessageParam {
 	return msgs
 }
 
-// anthropicMessage 转换单条时间线消息；无法映射时返回 false。
-func anthropicMessage(m core.Message) (anthropic.MessageParam, bool) {
+// anthropicMessage 转换单条对话消息；无法映射时返回 false。
+func anthropicMessage(m engine.Message) (anthropic.MessageParam, bool) {
 	switch m.Role {
-	case core.RoleUser:
+	case engine.RoleUser:
 		return anthropic.NewUserMessage(anthropic.NewTextBlock(m.Content)), true
-	case core.RoleAssistant:
+	case engine.RoleAssistant:
 		blocks := anthropicAssistantBlocks(m)
 		if len(blocks) == 0 {
 			return anthropic.MessageParam{}, false
 		}
 		return anthropic.NewAssistantMessage(blocks...), true
-	case core.RoleTool:
+	case engine.RoleTool:
 		if m.ToolResult == nil {
 			return anthropic.MessageParam{}, false
 		}
@@ -120,7 +120,7 @@ func anthropicMessage(m core.Message) (anthropic.MessageParam, bool) {
 }
 
 // anthropicAssistantBlocks 把助手文本与 tool_calls 转成 Anthropic content blocks。
-func anthropicAssistantBlocks(m core.Message) []anthropic.ContentBlockParamUnion {
+func anthropicAssistantBlocks(m engine.Message) []anthropic.ContentBlockParamUnion {
 	blocks := make([]anthropic.ContentBlockParamUnion, 0, len(m.ToolCalls)+1)
 	if m.Content != "" {
 		blocks = append(blocks, anthropic.NewTextBlock(m.Content))
@@ -135,8 +135,8 @@ func anthropicAssistantBlocks(m core.Message) []anthropic.ContentBlockParamUnion
 	return blocks
 }
 
-// anthropicTools 把内核工具说明转成 Anthropic tools 列表。
-func anthropicTools(tools []core.ToolSpec) []anthropic.ToolUnionParam {
+// anthropicTools 把工具说明转成 Anthropic tools 列表。
+func anthropicTools(tools []engine.ToolSpec) []anthropic.ToolUnionParam {
 	if len(tools) == 0 {
 		return nil
 	}
@@ -148,7 +148,7 @@ func anthropicTools(tools []core.ToolSpec) []anthropic.ToolUnionParam {
 }
 
 // anthropicTool 转换单个工具，并补齐 required 字段。
-func anthropicTool(t core.ToolSpec) anthropic.ToolUnionParam {
+func anthropicTool(t engine.ToolSpec) anthropic.ToolUnionParam {
 	schemaMap := decodeSchemaMap(t.InputSchema)
 	schema := anthropic.ToolInputSchemaParam{
 		Properties: schemaMap["properties"],
@@ -168,9 +168,9 @@ func anthropicTool(t core.ToolSpec) anthropic.ToolUnionParam {
 }
 
 // parseAnthropicContent 从 Anthropic 响应中拆出文本与工具调用。
-func parseAnthropicContent(blocks []anthropic.ContentBlockUnion) (string, []core.ToolCall) {
+func parseAnthropicContent(blocks []anthropic.ContentBlockUnion) (string, []engine.ToolCall) {
 	var texts []string
-	var calls []core.ToolCall
+	var calls []engine.ToolCall
 	for _, block := range blocks {
 		switch block.Type {
 		case "text":
@@ -178,7 +178,7 @@ func parseAnthropicContent(blocks []anthropic.ContentBlockUnion) (string, []core
 				texts = append(texts, block.Text)
 			}
 		case "tool_use":
-			calls = append(calls, core.ToolCall{
+			calls = append(calls, engine.ToolCall{
 				ID:        block.ID,
 				Name:      block.Name,
 				Arguments: normalizeJSONRaw(string(block.Input)),
@@ -188,16 +188,16 @@ func parseAnthropicContent(blocks []anthropic.ContentBlockUnion) (string, []core
 	return strings.Join(texts, "\n"), calls
 }
 
-// anthropicStopReason 把 Anthropic stop_reason 映射为内核 StopReason。
-func anthropicStopReason(reason string) core.StopReason {
+// anthropicStopReason 把 Anthropic stop_reason 映射为 [engine.StopReason]。
+func anthropicStopReason(reason string) engine.StopReason {
 	switch reason {
 	case "tool_use":
-		return core.StopReasonToolUse
+		return engine.StopReasonToolUse
 	case "max_tokens":
-		return core.StopReasonMaxTokens
+		return engine.StopReasonMaxTokens
 	case "stop_sequence":
-		return core.StopReasonStopSequence
+		return engine.StopReasonStopSequence
 	default:
-		return core.StopReasonEndTurn
+		return engine.StopReasonEndTurn
 	}
 }

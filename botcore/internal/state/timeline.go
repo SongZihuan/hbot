@@ -8,12 +8,11 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/SongZihuan/hbot/botcore/internal/core"
-	_ "modernc.org/sqlite"
+	"github.com/SongZihuan/hbot/botcore/internal/engine"
 )
 
-// AppendTimeline 追加一条时间线消息并返回自增 ID。
-func (s *SQLiteStore) AppendTimeline(ctx context.Context, msg core.Message) (int64, error) {
+// AppendTimeline 追加一条时间线记录并返回自增 ID。
+func (s *SQLiteStore) AppendTimeline(ctx context.Context, msg engine.Message) (int64, error) {
 	var tcJSON, trJSON []byte
 	var err error
 	if len(msg.ToolCalls) > 0 {
@@ -35,7 +34,7 @@ func (s *SQLiteStore) AppendTimeline(ctx context.Context, msg core.Message) (int
 	res, err := s.db.ExecContext(ctx,
 		`INSERT INTO timeline (role, content, tool_calls_json, tool_result_json, compacted, created_at)
 		 VALUES (?, ?, ?, ?, 0, ?)`,
-		string(msg.Role), msg.Content, string(tcJSON), string(trJSON), ts.UTC().Format(time.RFC3339Nano),
+		msg.Role, msg.Content, string(tcJSON), string(trJSON), ts.UTC().Format(time.RFC3339Nano),
 	)
 	if err != nil {
 		return 0, fmt.Errorf("state: append timeline: %w", err)
@@ -47,8 +46,8 @@ func (s *SQLiteStore) AppendTimeline(ctx context.Context, msg core.Message) (int
 	return id, nil
 }
 
-// ListActiveTimeline 返回尚未压缩的时间线消息。
-func (s *SQLiteStore) ListActiveTimeline(ctx context.Context, limit int) ([]core.Message, error) {
+// ListActiveTimeline 返回尚未压缩的时间线记录。
+func (s *SQLiteStore) ListActiveTimeline(ctx context.Context, limit int) ([]engine.Message, error) {
 	var rows *sql.Rows
 	var err error
 	if limit > 0 {
@@ -70,25 +69,21 @@ func (s *SQLiteStore) ListActiveTimeline(ctx context.Context, limit int) ([]core
 	}
 	defer func() { _ = rows.Close() }()
 
-	var out []core.Message
+	var out []engine.Message
 	for rows.Next() {
 		var id int64
 		var role, content, tcJSON, trJSON, createdStr string
 		if err := rows.Scan(&id, &role, &content, &tcJSON, &trJSON, &createdStr); err != nil {
 			return nil, fmt.Errorf("state: scan timeline: %w", err)
 		}
-		m := core.Message{
-			ID:      id,
-			Role:    core.Role(role),
-			Content: content,
-		}
+		m := engine.Message{ID: id, Role: engine.Role(role), Content: content}
 		if tcJSON != "" {
 			if err := json.Unmarshal([]byte(tcJSON), &m.ToolCalls); err != nil {
 				return nil, fmt.Errorf("state: unmarshal tool_calls: %w", err)
 			}
 		}
 		if trJSON != "" {
-			var tr core.ToolResult
+			var tr engine.ToolResult
 			if err := json.Unmarshal([]byte(trJSON), &tr); err != nil {
 				return nil, fmt.Errorf("state: unmarshal tool_result: %w", err)
 			}
@@ -105,8 +100,8 @@ func (s *SQLiteStore) ListActiveTimeline(ctx context.Context, limit int) ([]core
 	return out, nil
 }
 
-// CompactTimeline 标记已压缩消息并写入滚动摘要。
-func (s *SQLiteStore) CompactTimeline(ctx context.Context, upToID int64, summary core.TimelineSummary) error {
+// CompactTimeline 标记已压缩记录并写入滚动摘要。
+func (s *SQLiteStore) CompactTimeline(ctx context.Context, upToID int64, summary engine.TimelineSummary) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("state: begin compact tx: %w", err)
@@ -147,8 +142,8 @@ func (s *SQLiteStore) CompactTimeline(ctx context.Context, upToID int64, summary
 // 返回值：
 //   - 已有摘要：返回摘要对象。
 //   - 尚无摘要：返回 nil, nil。
-func (s *SQLiteStore) LoadSummary(ctx context.Context) (*core.TimelineSummary, error) {
-	var sum core.TimelineSummary
+func (s *SQLiteStore) LoadSummary(ctx context.Context) (*engine.TimelineSummary, error) {
+	var sum engine.TimelineSummary
 	var updatedStr string
 	err := s.db.QueryRowContext(ctx,
 		`SELECT summary, compacted_up_to, step_count, updated_at FROM timeline_summary WHERE id = 1`,

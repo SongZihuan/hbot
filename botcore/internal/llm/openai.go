@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/SongZihuan/hbot/botcore/internal/core"
+	"github.com/SongZihuan/hbot/botcore/internal/engine"
 	"github.com/openai/openai-go/v4"
 	"github.com/openai/openai-go/v4/option"
 	"github.com/openai/openai-go/v4/packages/param"
@@ -21,7 +21,7 @@ const (
 	WireModeResponses = "responses"
 )
 
-// OpenAIAdapter 把 github.com/openai/openai-go/v4 封装为 [core.Model]。
+// OpenAIAdapter 把 github.com/openai/openai-go/v4 封装为 [engine.Model]。
 //
 // 默认走兼容面最广的 Chat Completions，也可通过 [Config.WireMode] 使用 Responses API。
 type OpenAIAdapter struct {
@@ -36,20 +36,20 @@ type OpenAIAdapter struct {
 // Model 必填；WireMode 为空时默认 [WireModeChatCompletions]。
 func NewOpenAI(cfg Config) (*OpenAIAdapter, error) {
 	if strings.TrimSpace(cfg.Model) == "" {
-		return nil, fmt.Errorf("%w: openai model is required", core.ErrInvalidConfig)
+		return nil, fmt.Errorf("%w: openai model is required", engine.ErrInvalidConfig)
 	}
 	wireMode := strings.ToLower(strings.TrimSpace(cfg.WireMode))
 	if wireMode == "" {
 		wireMode = WireModeChatCompletions
 	}
 	if wireMode != WireModeChatCompletions && wireMode != WireModeResponses {
-		return nil, fmt.Errorf("%w: unsupported openai wire_mode %q", core.ErrInvalidConfig, cfg.WireMode)
+		return nil, fmt.Errorf("%w: unsupported openai wire_mode %q", engine.ErrUnsupported, cfg.WireMode)
 	}
 
 	hc := cloneHTTPClient(cfg.HTTPClient, cfg.AuthInjector)
 	opts := []option.RequestOption{
 		option.WithHTTPClient(hc),
-		// 占位 Key：真实鉴权由 HTTPAuthInjector 在 RoundTripper 边界注入，避免 SDK 因缺少环境变量失败。
+		// 占位 Key：真实鉴权由 AuthInjector 在 RoundTripper 边界注入，避免 SDK 因缺少环境变量失败。
 		option.WithAPIKey("vault-injected"),
 	}
 	if baseURL := strings.TrimSpace(cfg.BaseURL); baseURL != "" {
@@ -67,20 +67,21 @@ func NewOpenAI(cfg Config) (*OpenAIAdapter, error) {
 }
 
 // Generate 按 [OpenAIAdapter] 的 WireMode 分发到 Chat Completions 或 Responses API。
-func (a *OpenAIAdapter) Generate(ctx context.Context, req core.ModelRequest) (*core.ModelResponse, error) {
+func (a *OpenAIAdapter) Generate(ctx context.Context, req engine.ThinkRequest) (*engine.ThinkResponse, error) {
 	if a.wireMode == WireModeResponses {
 		return a.generateResponses(ctx, req)
 	}
 	return a.generateChatCompletions(ctx, req)
 }
 
-// generateChatCompletions 把内核请求转成 Chat Completions 调用并映射回统一响应。
-func (a *OpenAIAdapter) generateChatCompletions(ctx context.Context, req core.ModelRequest) (*core.ModelResponse, error) {
-	msgs := make([]openai.ChatCompletionMessageParamUnion, 0, len(req.Messages)+1)
+// generateChatCompletions 把请求转成 Chat Completions 调用并映射回统一响应。
+func (a *OpenAIAdapter) generateChatCompletions(ctx context.Context, req engine.ThinkRequest) (*engine.ThinkResponse, error) {
+	clean := sanitizeMessages(req.Messages)
+	msgs := make([]openai.ChatCompletionMessageParamUnion, 0, len(clean)+1)
 	if strings.TrimSpace(req.System) != "" {
 		msgs = append(msgs, openai.SystemMessage(req.System))
 	}
-	for _, m := range req.Messages {
+	for _, m := range clean {
 		if converted, ok := chatCompletionMessage(m); ok {
 			msgs = append(msgs, converted)
 		}
@@ -112,13 +113,13 @@ func (a *OpenAIAdapter) generateChatCompletions(ctx context.Context, req core.Mo
 	if err != nil {
 		return nil, formatOpenAIError("llm/openai chat completions", err)
 	}
-	out := &core.ModelResponse{
-		Usage: core.Usage{
+	out := &engine.ThinkResponse{
+		Usage: engine.Usage{
 			InputTokens:  int(resp.Usage.PromptTokens),
 			OutputTokens: int(resp.Usage.CompletionTokens),
 			TotalTokens:  int(resp.Usage.TotalTokens),
 		},
-		StopReason: core.StopReasonEndTurn,
+		StopReason: engine.StopReasonEndTurn,
 	}
 	if len(resp.Choices) > 0 {
 		applyChatChoice(out, resp.Choices[0])
@@ -126,16 +127,16 @@ func (a *OpenAIAdapter) generateChatCompletions(ctx context.Context, req core.Mo
 	return out, nil
 }
 
-// chatCompletionMessage 把一条时间线消息转成 Chat Completions 消息。
-func chatCompletionMessage(m core.Message) (openai.ChatCompletionMessageParamUnion, bool) {
+// chatCompletionMessage 把一条对话消息转成 Chat Completions 消息。
+func chatCompletionMessage(m engine.Message) (openai.ChatCompletionMessageParamUnion, bool) {
 	switch m.Role {
-	case core.RoleSystem:
+	case engine.RoleSystem:
 		return openai.SystemMessage(m.Content), true
-	case core.RoleUser:
+	case engine.RoleUser:
 		return openai.UserMessage(m.Content), true
-	case core.RoleAssistant:
+	case engine.RoleAssistant:
 		return chatAssistantMessage(m), true
-	case core.RoleTool:
+	case engine.RoleTool:
 		if m.ToolResult == nil {
 			return openai.ChatCompletionMessageParamUnion{}, false
 		}
@@ -146,7 +147,7 @@ func chatCompletionMessage(m core.Message) (openai.ChatCompletionMessageParamUni
 }
 
 // chatAssistantMessage 构造带或不带 tool_calls 的助手消息。
-func chatAssistantMessage(m core.Message) openai.ChatCompletionMessageParamUnion {
+func chatAssistantMessage(m engine.Message) openai.ChatCompletionMessageParamUnion {
 	if len(m.ToolCalls) == 0 {
 		return openai.AssistantMessage(m.Content)
 	}
@@ -169,11 +170,11 @@ func chatAssistantMessage(m core.Message) openai.ChatCompletionMessageParamUnion
 }
 
 // applyChatChoice 把 Chat Completions 的首个 choice 写回统一响应。
-func applyChatChoice(out *core.ModelResponse, ch openai.ChatCompletionChoice) {
+func applyChatChoice(out *engine.ThinkResponse, ch openai.ChatCompletionChoice) {
 	out.Content = ch.Message.Content
 	for _, tc := range ch.Message.ToolCalls {
 		fn := tc.Function
-		out.ToolCalls = append(out.ToolCalls, core.ToolCall{
+		out.ToolCalls = append(out.ToolCalls, engine.ToolCall{
 			ID:        tc.ID,
 			Name:      fn.Name,
 			Arguments: normalizeJSONRaw(fn.Arguments),
@@ -181,16 +182,17 @@ func applyChatChoice(out *core.ModelResponse, ch openai.ChatCompletionChoice) {
 	}
 	switch ch.FinishReason {
 	case "tool_calls":
-		out.StopReason = core.StopReasonToolUse
+		out.StopReason = engine.StopReasonToolUse
 	case "length":
-		out.StopReason = core.StopReasonMaxTokens
+		out.StopReason = engine.StopReasonMaxTokens
 	}
 }
 
-// generateResponses 把内核请求转成 Responses API 调用并映射回统一响应。
-func (a *OpenAIAdapter) generateResponses(ctx context.Context, req core.ModelRequest) (*core.ModelResponse, error) {
-	items := make(responses.ResponseInputParam, 0, len(req.Messages))
-	for _, m := range req.Messages {
+// generateResponses 把请求转成 Responses API 调用并映射回统一响应。
+func (a *OpenAIAdapter) generateResponses(ctx context.Context, req engine.ThinkRequest) (*engine.ThinkResponse, error) {
+	clean := sanitizeMessages(req.Messages)
+	items := make(responses.ResponseInputParam, 0, len(clean))
+	for _, m := range clean {
 		items = append(items, responsesInputItems(m)...)
 	}
 
@@ -221,32 +223,32 @@ func (a *OpenAIAdapter) generateResponses(ctx context.Context, req core.ModelReq
 	if err != nil {
 		return nil, formatOpenAIError("llm/openai responses", err)
 	}
-	out := &core.ModelResponse{
+	out := &engine.ThinkResponse{
 		Content: resp.OutputText(),
-		Usage: core.Usage{
+		Usage: engine.Usage{
 			InputTokens:  int(resp.Usage.InputTokens),
 			OutputTokens: int(resp.Usage.OutputTokens),
 			TotalTokens:  int(resp.Usage.TotalTokens),
 		},
-		StopReason: core.StopReasonEndTurn,
+		StopReason: engine.StopReasonEndTurn,
 	}
 	out.ToolCalls = responsesToolCalls(resp.Output)
 	if len(out.ToolCalls) > 0 {
-		out.StopReason = core.StopReasonToolUse
+		out.StopReason = engine.StopReasonToolUse
 	}
 	return out, nil
 }
 
-// responsesInputItems 把一条时间线消息转成 Responses 输入项。
-func responsesInputItems(m core.Message) []responses.ResponseInputItemUnionParam {
+// responsesInputItems 把一条对话消息转成 Responses 输入项。
+func responsesInputItems(m engine.Message) []responses.ResponseInputItemUnionParam {
 	switch m.Role {
-	case core.RoleUser:
+	case engine.RoleUser:
 		return []responses.ResponseInputItemUnionParam{
 			responses.ResponseInputItemParamOfMessage(m.Content, responses.EasyInputMessageRoleUser),
 		}
-	case core.RoleAssistant:
+	case engine.RoleAssistant:
 		return responsesAssistantItems(m)
-	case core.RoleTool:
+	case engine.RoleTool:
 		return responsesToolResultItems(m)
 	default:
 		return nil
@@ -254,7 +256,7 @@ func responsesInputItems(m core.Message) []responses.ResponseInputItemUnionParam
 }
 
 // responsesAssistantItems 把助手文本与 tool_calls 展开为 Responses 输入项。
-func responsesAssistantItems(m core.Message) []responses.ResponseInputItemUnionParam {
+func responsesAssistantItems(m engine.Message) []responses.ResponseInputItemUnionParam {
 	var items []responses.ResponseInputItemUnionParam
 	if m.Content != "" {
 		items = append(items, responses.ResponseInputItemParamOfMessage(m.Content, responses.EasyInputMessageRoleAssistant))
@@ -266,7 +268,7 @@ func responsesAssistantItems(m core.Message) []responses.ResponseInputItemUnionP
 }
 
 // responsesToolResultItems 把工具结果转成 Responses function_call_output。
-func responsesToolResultItems(m core.Message) []responses.ResponseInputItemUnionParam {
+func responsesToolResultItems(m engine.Message) []responses.ResponseInputItemUnionParam {
 	if m.ToolResult == nil {
 		return nil
 	}
@@ -278,13 +280,13 @@ func responsesToolResultItems(m core.Message) []responses.ResponseInputItemUnion
 }
 
 // responsesToolCalls 从 Responses 输出中提取函数调用。
-func responsesToolCalls(output []responses.ResponseOutputItemUnion) []core.ToolCall {
-	var calls []core.ToolCall
+func responsesToolCalls(output []responses.ResponseOutputItemUnion) []engine.ToolCall {
+	var calls []engine.ToolCall
 	for _, item := range output {
 		if item.Type != "function_call" {
 			continue
 		}
-		calls = append(calls, core.ToolCall{
+		calls = append(calls, engine.ToolCall{
 			ID:        item.CallID,
 			Name:      item.Name,
 			Arguments: normalizeJSONRaw(responsesCallArgs(item)),

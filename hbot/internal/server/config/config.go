@@ -51,9 +51,7 @@ type BotConfig struct {
 	PollInterval     string           `koanf:"poll_interval" yaml:"poll_interval,omitempty"`
 	DisableSelfMount bool             `koanf:"disable_self_mount" yaml:"disable_self_mount,omitempty"`
 	LLM              LLMConfig        `koanf:"llm" yaml:"llm"`
-	TriageLLM        *LLMConfig       `koanf:"triage_llm" yaml:"triage_llm,omitempty"`
 	Starter          StarterMCPConfig `koanf:"starter" yaml:"starter,omitempty"`
-	Hooks            []HookConfig     `koanf:"hooks" yaml:"hooks,omitempty"`
 	Telegram         TelegramConfig   `koanf:"telegram" yaml:"telegram,omitempty"`
 	Endpoints        []EndpointConfig `koanf:"endpoints" yaml:"endpoints,omitempty"`
 }
@@ -81,17 +79,6 @@ func (s StarterMCPConfig) WorkboardEnabled() bool { return boolDefaultTrue(s.Wor
 
 // ClockEnabled reports whether the embedded clock MCP server should be mounted.
 func (s StarterMCPConfig) ClockEnabled() bool { return boolDefaultTrue(s.Clock) }
-
-// HookConfig configures a default lifecycle hook seeded into the bot's state bundle.
-type HookConfig struct {
-	ID        string         `koanf:"id" yaml:"id"`
-	Slot      string         `koanf:"slot" yaml:"slot"`
-	Tool      string         `koanf:"tool" yaml:"tool"`
-	Args      map[string]any `koanf:"args" yaml:"args,omitempty"`
-	Order     int            `koanf:"order" yaml:"order,omitempty"`
-	TimeoutMs int            `koanf:"timeout_ms" yaml:"timeout_ms,omitempty"`
-	MaxBytes  int            `koanf:"max_bytes" yaml:"max_bytes,omitempty"`
-}
 
 // LLMConfig describes the model communication endpoint for a bot.
 // Credentials live exclusively in secret.db under SecretScope.
@@ -173,29 +160,6 @@ func DefaultConfig(homeDir string) Config {
 					Model:       "gpt-4o-mini",
 					WireMode:    "chat_completions",
 					SecretScope: "llm",
-				},
-				Hooks: []HookConfig{
-					{
-						ID:    "load_agents_md",
-						Slot:  "before_system",
-						Tool:  "notes__read",
-						Args:  map[string]any{"names": []string{"AGENTS.md"}},
-						Order: 10,
-					},
-					{
-						ID:    "wake_clock",
-						Slot:  "before_wake",
-						Tool:  "clock__now",
-						Args:  map[string]any{},
-						Order: 10,
-					},
-					{
-						ID:    "wake_workboard",
-						Slot:  "before_wake",
-						Tool:  "workboard__list",
-						Args:  map[string]any{"status": "active"},
-						Order: 20,
-					},
 				},
 				Telegram: TelegramConfig{
 					Enabled:     false,
@@ -323,15 +287,6 @@ func validateLLM(label string, llm *LLMConfig) error {
 	return nil
 }
 
-func validHookSlot(slot string) bool {
-	switch slot {
-	case "before_system", "before_wake", "before_sleep":
-		return true
-	default:
-		return false
-	}
-}
-
 // Validate checks structural invariants and fills safe defaults.
 func (c *Config) Validate() error {
 	if strings.TrimSpace(c.HomeDir) == "" {
@@ -366,24 +321,6 @@ func (c *Config) Validate() error {
 		}
 		if err := validateLLM(fmt.Sprintf("bots[%s].llm", b.ID), &b.LLM); err != nil {
 			return err
-		}
-		if b.TriageLLM != nil {
-			if err := validateLLM(fmt.Sprintf("bots[%s].triage_llm", b.ID), b.TriageLLM); err != nil {
-				return err
-			}
-		}
-		for j := range b.Hooks {
-			h := &b.Hooks[j]
-			h.ID = strings.TrimSpace(h.ID)
-			if h.ID == "" {
-				return fmt.Errorf("config: bots[%s].hooks[%d].id is required", b.ID, j)
-			}
-			if !validHookSlot(h.Slot) {
-				return fmt.Errorf("config: bots[%s].hooks[%s].slot invalid: %q", b.ID, h.ID, h.Slot)
-			}
-			if strings.TrimSpace(h.Tool) == "" {
-				return fmt.Errorf("config: bots[%s].hooks[%s].tool is required", b.ID, h.ID)
-			}
 		}
 		if strings.TrimSpace(b.Telegram.SecretScope) == "" {
 			b.Telegram.SecretScope = "telegram"

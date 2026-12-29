@@ -3,12 +3,14 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/SongZihuan/hbot/botcore/internal/core"
+	"github.com/SongZihuan/hbot/botcore/internal/engine"
 )
 
 type testInjector struct {
@@ -82,10 +84,10 @@ func TestOpenAIChatCompletionsAdapter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewModel: %v", err)
 	}
-	resp, err := m.Generate(context.Background(), core.ModelRequest{
+	resp, err := m.Generate(context.Background(), engine.ThinkRequest{
 		System:   "sys",
-		Messages: []core.Message{{Role: core.RoleUser, Content: "hi"}},
-		Tools:    []core.ToolSpec{{Name: "echo", Description: "echo", InputSchema: json.RawMessage(`{"type":"object","properties":{"text":{"type":"string"}}}`)}},
+		Messages: []engine.Message{{Role: engine.RoleUser, Content: "hi"}},
+		Tools:    []engine.ToolSpec{{Name: "echo", Description: "echo", InputSchema: json.RawMessage(`{"type":"object","properties":{"text":{"type":"string"}}}`)}},
 	})
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
@@ -122,13 +124,13 @@ func TestOpenAIResponsesAdapter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewModel: %v", err)
 	}
-	resp, err := m.Generate(context.Background(), core.ModelRequest{
-		Messages: []core.Message{{Role: core.RoleUser, Content: "go"}},
+	resp, err := m.Generate(context.Background(), engine.ThinkRequest{
+		Messages: []engine.Message{{Role: engine.RoleUser, Content: "go"}},
 	})
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
-	if len(resp.ToolCalls) != 1 || resp.ToolCalls[0].ID != "call_9" || resp.StopReason != core.StopReasonToolUse {
+	if len(resp.ToolCalls) != 1 || resp.ToolCalls[0].ID != "call_9" || resp.StopReason != engine.StopReasonToolUse {
 		t.Fatalf("unexpected responses output: %+v", resp)
 	}
 }
@@ -161,9 +163,9 @@ func TestAnthropicAdapter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewModel: %v", err)
 	}
-	resp, err := m.Generate(context.Background(), core.ModelRequest{
+	resp, err := m.Generate(context.Background(), engine.ThinkRequest{
 		System:   "sys",
-		Messages: []core.Message{{Role: core.RoleUser, Content: "hi"}},
+		Messages: []engine.Message{{Role: engine.RoleUser, Content: "hi"}},
 	})
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
@@ -237,7 +239,6 @@ func TestDecodeSchemaMapSanitizesForOpenAI(t *testing.T) {
 	if _, ok := meta["properties"].(map[string]any); !ok {
 		t.Fatalf("expected nested meta.properties map, got %v", meta)
 	}
-	// 缺少 properties 的空对象 Schema 会补上 properties:{}。
 	empty := decodeSchemaMap(json.RawMessage(`{"type":"object","additionalProperties":false}`))
 	if _, ok := empty["properties"].(map[string]any); !ok {
 		t.Fatalf("expected empty object to have properties map, got %v", empty)
@@ -257,10 +258,103 @@ func TestOpenAIErrorIncludesBody(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewModel: %v", err)
 	}
-	_, err = m.Generate(context.Background(), core.ModelRequest{
-		Messages: []core.Message{{Role: core.RoleUser, Content: "hi"}},
+	_, err = m.Generate(context.Background(), engine.ThinkRequest{
+		Messages: []engine.Message{{Role: engine.RoleUser, Content: "hi"}},
 	})
 	if err == nil || !strings.Contains(err.Error(), "invalid schema for tool foo") {
 		t.Fatalf("expected error body surfaced, got %v", err)
+	}
+}
+
+type stubModel struct {
+	fn func(ctx context.Context, req engine.ThinkRequest) (*engine.ThinkResponse, error)
+}
+
+func (s stubModel) Generate(ctx context.Context, req engine.ThinkRequest) (*engine.ThinkResponse, error) {
+	return s.fn(ctx, req)
+}
+
+func TestWithGuardLimitsAndRetries(t *testing.T) {
+	now := time.Unix(1000, 0)
+	attempts := 0
+	base := stubModel{fn: func(_ context.Context, _ engine.ThinkRequest) (*engine.ThinkResponse, error) {
+		attempts++
+		if attempts == 1 {
+			return nil, errors.New("transient")
+		}
+		return &engine.ThinkResponse{Content: "ok", Usage: engine.Usage{TotalTokens: 60}}, nil
+	}}
+	gm := WithGuard(base, GuardConfig{
+		MaxCallsPerWindow:  2,
+		MaxTokensPerWindow: 50,
+		Window:             time.Minute,
+		MaxRetries:         1,
+		RetryDelay:         time.Millisecond,
+		Now:                func() time.Time { return now },
+	})
+
+	// 第一次调用经 1 次重试后成功，并记录 60 tokens（超出 50 窗口上限）。
+	resp, err := gm.Generate(context.Background(), engine.ThinkRequest{})
+	if err != nil || resp.Content != "ok" || attempts != 2 {
+		t.Fatalf("expected retry success, got resp=%+v err=%v attempts=%d", resp, err, attempts)
+	}
+	// 第二次调用在同一窗口内因 Token 超限被拒绝。
+	if _, err := gm.Generate(context.Background(), engine.ThinkRequest{}); !errors.Is(err, engine.ErrBudgetExceeded) {
+		t.Fatalf("expected ErrBudgetExceeded for token window, got %v", err)
+	}
+	// 推进窗口后恢复可用，再测调用次数限制。
+	now = now.Add(2 * time.Minute)
+	if _, err := gm.Generate(context.Background(), engine.ThinkRequest{}); err != nil {
+		t.Fatalf("expected window reset success, got %v", err)
+	}
+	// 再次调用应触发 Token 超限或调用上限（此处 60 >= 50）。
+	if _, err := gm.Generate(context.Background(), engine.ThinkRequest{}); !errors.Is(err, engine.ErrBudgetExceeded) {
+		t.Fatalf("expected ErrBudgetExceeded after reset, got %v", err)
+	}
+}
+
+func TestWithGuardCallLimit(t *testing.T) {
+	now := time.Unix(2000, 0)
+	base := stubModel{fn: func(_ context.Context, _ engine.ThinkRequest) (*engine.ThinkResponse, error) {
+		return &engine.ThinkResponse{Content: "ok"}, nil
+	}}
+	gm := WithGuard(base, GuardConfig{
+		MaxCallsPerWindow: 2,
+		Window:            time.Minute,
+		Now:               func() time.Time { return now },
+	})
+	for i := 0; i < 2; i++ {
+		if _, err := gm.Generate(context.Background(), engine.ThinkRequest{}); err != nil {
+			t.Fatalf("call %d unexpected err: %v", i, err)
+		}
+	}
+	if _, err := gm.Generate(context.Background(), engine.ThinkRequest{}); !errors.Is(err, engine.ErrBudgetExceeded) {
+		t.Fatalf("expected call limit ErrBudgetExceeded, got %v", err)
+	}
+}
+
+func TestSanitizeMessagesRepairsToolBlocks(t *testing.T) {
+	msgs := []engine.Message{
+		{Role: engine.RoleTool, ToolResult: &engine.ToolResult{ToolCallID: "orphan", Name: "x", Content: "drop"}},
+		{Role: engine.RoleAssistant, ToolCalls: []engine.ToolCall{{ID: "c1", Name: "a"}, {ID: "c2", Name: "b"}}},
+		{Role: engine.RoleUser, Content: "interleaved"},
+		{Role: engine.RoleTool, ToolResult: &engine.ToolResult{ToolCallID: "c2", Name: "b", Content: "b-ok"}},
+		{Role: engine.RoleTool, ToolResult: &engine.ToolResult{ToolCallID: "c1", Name: "a", Content: "a-ok"}},
+	}
+	got := sanitizeMessages(msgs)
+	if len(got) != 4 {
+		t.Fatalf("expected 4 repaired messages, got %d: %+v", len(got), got)
+	}
+	if got[0].Role != engine.RoleAssistant {
+		t.Fatalf("expected assistant first, got %+v", got[0])
+	}
+	if got[1].Role != engine.RoleTool || got[1].ToolResult.ToolCallID != "c1" {
+		t.Fatalf("expected c1 reply second, got %+v", got[1])
+	}
+	if got[2].Role != engine.RoleTool || got[2].ToolResult.ToolCallID != "c2" {
+		t.Fatalf("expected c2 reply third, got %+v", got[2])
+	}
+	if got[3].Role != engine.RoleUser || got[3].Content != "interleaved" {
+		t.Fatalf("expected interleaved user last, got %+v", got[3])
 	}
 }

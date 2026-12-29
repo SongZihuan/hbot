@@ -46,9 +46,6 @@ func TestSaveDefaultAndLoad(t *testing.T) {
 	if !cfg.Bots[0].Starter.NotesEnabled() || !cfg.Bots[0].Starter.WorkboardEnabled() || !cfg.Bots[0].Starter.ClockEnabled() {
 		t.Fatalf("expected starter MCPs enabled by default: %+v", cfg.Bots[0].Starter)
 	}
-	if len(cfg.Bots[0].Hooks) != 3 {
-		t.Fatalf("expected 3 default hooks, got %+v", cfg.Bots[0].Hooks)
-	}
 	if cfg.SecretDBPath() != filepath.Join(home, "data", "secret.db") {
 		t.Fatalf("unexpected SecretDBPath: %s", cfg.SecretDBPath())
 	}

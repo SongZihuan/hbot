@@ -2,11 +2,53 @@ package botcore
 
 import (
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
-
-	"github.com/SongZihuan/hbot/botcore/internal/core"
 )
+
+// EndpointConfig 描述一个外部或嵌入式 MCP 端点。
+//
+// Kind 决定其余字段哪些必填：
+//   - [EndpointHTTP]：必须提供 URL。
+//   - [EndpointStdio]：必须提供 Command。
+//   - [EndpointEmbedded]：必须提供 Embedded。
+type EndpointConfig struct {
+	// ID 是端点标识，也是工具限定名前缀。
+	ID string
+	// Kind 指定 embedded、stdio 或 http 连接方式。
+	Kind EndpointKind
+	// URL 是 HTTP 端点地址；Kind 为 http 时必填。
+	URL string
+	// Command 是 stdio 端点命令；Kind 为 stdio 时必填。
+	Command string
+	// Args 是 stdio 命令参数。
+	Args []string
+	// HTTPClient 可选，用于 HTTP 端点。
+	HTTPClient *http.Client
+	// AuthInjector 可选，在 HTTP 传输边界注入凭据。
+	AuthInjector HTTPAuthInjector
+	// Embedded 是进程内 MCP Server；Kind 为 embedded 时必填。
+	Embedded EmbeddedMCPServer
+}
+
+// LLMConfig 配置内置模型通信适配器。
+type LLMConfig struct {
+	// Provider 选择 openai 或 anthropic。
+	Provider string
+	// Model 是提供方模型名；必填。
+	Model string
+	// BaseURL 可选，覆盖默认 API 地址。
+	BaseURL string
+	// WireMode 仅对 openai 有效，可选 chat_completions 或 responses。
+	WireMode string
+	// MaxTokens 限制单次生成 Token；<=0 时由适配器使用各自默认值。
+	MaxTokens int
+	// AuthInjector 可选，在 HTTP 传输边界注入凭据。
+	AuthInjector HTTPAuthInjector
+	// HTTPClient 可选，自定义 HTTP 客户端。
+	HTTPClient *http.Client
+}
 
 // Config 配置单个嵌入式单一主体 [Instance]。
 type Config struct {
@@ -14,75 +56,49 @@ type Config struct {
 	BotID string
 	// DataDir 是该 Bot 的轻状态包目录；必填。
 	DataDir string
-	// SystemPrompt 是用户侧系统提示，会拼在内核协议提示之后。
+	// SystemPrompt 是宿主侧系统提示。
 	SystemPrompt string
-	// MaxSteps 限制单次唤醒周期的推理步数；<=0 时默认为 32。
+	// ProgramSource 是初始 Starlark 编排程序源码；为空时使用内置默认策略。
+	ProgramSource string
+	// ActionTimeout 是单个动作协程的最大执行时间；<=0 时默认 2 分钟。
+	ActionTimeout time.Duration
+	// MaxSteps 映射为模型层带外调用窗口限制；<=0 表示不限制。
 	MaxSteps int
-	// MaxTokens 限制单次唤醒周期累计 Token；<=0 表示不限制。
+	// MaxTokens 映射为模型层带外 Token 窗口限制；<=0 表示不限制。
 	MaxTokens int
-	// TimelineLimit 是组装上下文时读取的活跃时间线条数；<=0 时默认为 40。
+	// TimelineLimit 是组装上下文时读取的活跃时间线条数；<=0 时默认 40。
 	TimelineLimit int
-	// HistoryLimit 是 [Config.TimelineLimit] 的废弃别名，仅在 TimelineLimit 未设置时生效。
-	//
-	// Deprecated: 请改用 TimelineLimit。
-	HistoryLimit int
-	// CompactThreshold 是触发滚动压缩的活跃时间线条数；<=0 时默认为 50。
+	// CompactThreshold 是触发滚动压缩的活跃时间线条数；<=0 时默认 50。
 	CompactThreshold int
-	// TurnTimeout 是单次唤醒周期的总超时；<=0 时默认为 5 分钟。
-	TurnTimeout time.Duration
-	// PollInterval 是 MCP 事件 poll 空结果后的等待间隔；<=0 时默认为 2 秒。
+	// PollInterval 是 MCP 事件 poll 空结果后的等待间隔；<=0 时默认 2 秒。
 	PollInterval time.Duration
-	// PollWaitSec 是单次 events/poll 的长轮询等待秒数；<=0 时默认为 10。
+	// PollWaitSec 是单次 events/poll 的长轮询等待秒数；<=0 时默认 10。
 	PollWaitSec int
-	// MaxToolOutputBytes 截断单次工具输出；<=0 时默认为 16384。
+	// MaxToolOutputBytes 截断单次工具输出；<=0 时默认 16384。
 	MaxToolOutputBytes int
-	// MaxInboxAttempts 是未读事件失败重试上限；<=0 时默认为 3。
+	// MaxInboxAttempts 是未读事件失败重试上限；<=0 时默认 3。
 	MaxInboxAttempts int
-	// MaxSleepRejects 是休眠门禁连续驳回上限；<=0 时默认为 2。
-	MaxSleepRejects int
-	// InterruptGrace 是 interrupt 后留给进行中工具的宽限期；<=0 时默认为 1500ms。
-	InterruptGrace time.Duration
-	// PassiveMaxBatch 是被动事件积压唤醒阈值；<=0 时默认为 20。
-	PassiveMaxBatch int
-	// PassiveMaxWait 是被动事件最长等待时间；<=0 时默认为 10 分钟。
-	PassiveMaxWait time.Duration
-	// DisableSelfMount 为 true 时禁止模型自行挂载 Hook 或定义 Routine。
+	// DisableSelfMount 为 true 时禁止模型自行替换编排程序。
 	DisableSelfMount bool
-	// DefaultHooks 是启动时写入的默认 Hook。
-	DefaultHooks []HookSpec
-	// DefaultRoutines 是启动时写入的默认 Routine。
-	DefaultRoutines []RoutineSpec
 	// LLM 配置主推理模型。
 	LLM LLMConfig
-	// TriageLLM 可选，配置分流小模型；为空则使用默认分流。
-	TriageLLM *LLMConfig
 }
 
-// Validate 检查必填字段并填充安全默认值。
+// Validate 检查必填字段并填充默认值。
 //
-// BotID 与 DataDir 为空时返回错误；其余数值字段在 <=0 时写入文档约定的默认值。
+// BotID 或 DataDir 为空时返回 [ErrInvalidConfig]；其余数值字段在 <=0 时写入安全默认值。
 func (c *Config) Validate() error {
 	if strings.TrimSpace(c.BotID) == "" {
-		return fmt.Errorf("%w: bot ID is required", core.ErrInvalidConfig)
+		return fmt.Errorf("%w: bot ID is required", ErrInvalidConfig)
 	}
 	if strings.TrimSpace(c.DataDir) == "" {
-		return fmt.Errorf("%w: data dir is required", core.ErrInvalidConfig)
-	}
-	if c.MaxSteps <= 0 {
-		c.MaxSteps = 32
+		return fmt.Errorf("%w: data dir is required", ErrInvalidConfig)
 	}
 	if c.TimelineLimit <= 0 {
-		if c.HistoryLimit > 0 {
-			c.TimelineLimit = c.HistoryLimit
-		} else {
-			c.TimelineLimit = 40
-		}
+		c.TimelineLimit = 40
 	}
 	if c.CompactThreshold <= 0 {
 		c.CompactThreshold = 50
-	}
-	if c.TurnTimeout <= 0 {
-		c.TurnTimeout = defaultTurnTimeout()
 	}
 	if c.PollInterval <= 0 {
 		c.PollInterval = 2 * time.Second
@@ -96,17 +112,8 @@ func (c *Config) Validate() error {
 	if c.MaxInboxAttempts <= 0 {
 		c.MaxInboxAttempts = 3
 	}
-	if c.MaxSleepRejects <= 0 {
-		c.MaxSleepRejects = 2
-	}
-	if c.InterruptGrace <= 0 {
-		c.InterruptGrace = 1500 * time.Millisecond
-	}
-	if c.PassiveMaxBatch <= 0 {
-		c.PassiveMaxBatch = 20
-	}
-	if c.PassiveMaxWait <= 0 {
-		c.PassiveMaxWait = 10 * time.Minute
+	if c.ActionTimeout <= 0 {
+		c.ActionTimeout = 2 * time.Minute
 	}
 	return nil
 }
