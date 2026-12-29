@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SongZihuan/hbot/botcore"
 	"github.com/SongZihuan/hbot/hbot/internal/server/app"
 	"github.com/SongZihuan/hbot/secret"
 )
@@ -29,8 +28,6 @@ type Controller interface {
 	StartBot(id string) error
 	StopBot(id string) error
 	RestartBot(id string) error
-	ListHooks(ctx context.Context, botID string) ([]botcore.HookSpec, error)
-	DeleteHook(ctx context.Context, botID, hookID string) error
 	ExportBotBundle(botID string, w io.Writer) error
 	ImportBotBundle(botID string, r io.Reader) error
 }
@@ -227,24 +224,6 @@ func NewHandler(opts Options) http.Handler {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"bot_id": botID, "scope": scope, "deleted": true})
-	})
-
-	authed.HandleFunc("GET /v1/ops/bots/{id}/hooks", func(w http.ResponseWriter, r *http.Request) {
-		hooks, err := opts.Controller.ListHooks(r.Context(), r.PathValue("id"))
-		if err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"hooks": hooks})
-	})
-	authed.HandleFunc("DELETE /v1/ops/bots/{id}/hooks/{hook_id}", func(w http.ResponseWriter, r *http.Request) {
-		botID := r.PathValue("id")
-		hookID := r.PathValue("hook_id")
-		if err := opts.Controller.DeleteHook(r.Context(), botID, hookID); err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"bot_id": botID, "hook_id": hookID, "deleted": true})
 	})
 
 	authed.HandleFunc("GET /v1/ops/bots/{id}/bundle", func(w http.ResponseWriter, r *http.Request) {

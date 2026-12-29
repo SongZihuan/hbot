@@ -7,6 +7,7 @@ require (
 	github.com/anthropics/anthropic-sdk-go/v2 v2.27.0
 	github.com/modelcontextprotocol/go-sdk v1.8.0
 	github.com/openai/openai-go/v4 v4.16.1
+	go.starlark.net v0.0.0-20261221180255-43101ead1d42
 	modernc.org/sqlite v1.64.0
 )
 

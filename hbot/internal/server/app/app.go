@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -145,14 +144,6 @@ func (a *App) buildBotInstance(bc config.BotConfig) (*botcore.Instance, error) {
 	if err != nil {
 		return nil, fmt.Errorf("app: bot %q llm credential (%s): %w", bc.ID, bc.LLM.SecretScope, err)
 	}
-	var triageCfg *botcore.LLMConfig
-	if bc.TriageLLM != nil {
-		tc, err := buildLLMConfig(a.secrets, bc.ID, *bc.TriageLLM)
-		if err != nil {
-			return nil, fmt.Errorf("app: bot %q triage llm credential (%s): %w", bc.ID, bc.TriageLLM.SecretScope, err)
-		}
-		triageCfg = &tc
-	}
 	pollInterval := 2 * time.Second
 	if bc.PollInterval != "" {
 		if d, err := time.ParseDuration(bc.PollInterval); err == nil {
@@ -238,25 +229,6 @@ func (a *App) buildBotInstance(bc config.BotConfig) (*botcore.Instance, error) {
 		opts = append(opts, botcore.WithEmbeddedMCP("telegram", tgSrv))
 	}
 
-	defaultHooks := make([]botcore.HookSpec, 0, len(bc.Hooks))
-	for _, hc := range bc.Hooks {
-		argsRaw := json.RawMessage(`{}`)
-		if len(hc.Args) > 0 {
-			if raw, err := json.Marshal(hc.Args); err == nil {
-				argsRaw = raw
-			}
-		}
-		defaultHooks = append(defaultHooks, botcore.HookSpec{
-			ID:           hc.ID,
-			Slot:         botcore.HookSlot(hc.Slot),
-			Tool:         hc.Tool,
-			ArgsTemplate: argsRaw,
-			Order:        hc.Order,
-			TimeoutMs:    hc.TimeoutMs,
-			MaxBytes:     hc.MaxBytes,
-		})
-	}
-
 	inst, err := botcore.New(botcore.Config{
 		BotID:            bc.ID,
 		DataDir:          botDir,
@@ -267,9 +239,7 @@ func (a *App) buildBotInstance(bc config.BotConfig) (*botcore.Instance, error) {
 		CompactThreshold: bc.CompactThreshold,
 		PollInterval:     pollInterval,
 		DisableSelfMount: bc.DisableSelfMount,
-		DefaultHooks:     defaultHooks,
 		LLM:              llmCfg,
-		TriageLLM:        triageCfg,
 	}, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("app: create bot %q: %w", bc.ID, err)
@@ -278,7 +248,6 @@ func (a *App) buildBotInstance(bc config.BotConfig) (*botcore.Instance, error) {
 		"bot_id", bc.ID,
 		"provider", llmCfg.Provider,
 		"model", llmCfg.Model,
-		"triage_enabled", triageCfg != nil,
 		"notes", bc.Starter.NotesEnabled(),
 		"workboard", bc.Starter.WorkboardEnabled(),
 		"clock", bc.Starter.ClockEnabled(),
@@ -429,22 +398,6 @@ func (a *App) RestartBot(id string) error {
 	return a.StartBot(id)
 }
 
-// ListHooks lists persisted lifecycle hooks for botID.
-func (a *App) ListHooks(ctx context.Context, botID string) ([]botcore.HookSpec, error) {
-	if _, err := a.lookupBotConfig(botID); err != nil {
-		return nil, err
-	}
-	return botcore.ListSavedHooks(ctx, botID, a.cfg.BotDir(botID))
-}
-
-// DeleteHook deletes a persisted lifecycle hook for botID.
-func (a *App) DeleteHook(ctx context.Context, botID, hookID string) error {
-	if _, err := a.lookupBotConfig(botID); err != nil {
-		return err
-	}
-	return botcore.DeleteSavedHook(ctx, botID, a.cfg.BotDir(botID), hookID)
-}
-
 // ExportBotBundle streams a bot's light state bundle to w. If the bot is running,
 // it is stopped briefly for SQLite consistency and restarted afterwards.
 func (a *App) ExportBotBundle(botID string, w io.Writer) error {
@@ -510,26 +463,6 @@ func RunWithOptions(ctx context.Context, opts RunOptions) error {
 	}
 	<-ctx.Done()
 	return a.Stop()
-}
-
-// HookList lists persisted lifecycle hooks for botID offline.
-func HookList(ctx context.Context, homeOverride, configOverride, botID string) ([]botcore.HookSpec, error) {
-	homeDir, _, err := config.ResolvePaths(homeOverride, configOverride)
-	if err != nil {
-		return nil, err
-	}
-	botDir := (&config.Config{HomeDir: homeDir}).BotDir(botID)
-	return botcore.ListSavedHooks(ctx, botID, botDir)
-}
-
-// HookDelete deletes a persisted lifecycle hook by ID for botID offline.
-func HookDelete(ctx context.Context, homeOverride, configOverride, botID, hookID string) error {
-	homeDir, _, err := config.ResolvePaths(homeOverride, configOverride)
-	if err != nil {
-		return err
-	}
-	botDir := (&config.Config{HomeDir: homeDir}).BotDir(botID)
-	return botcore.DeleteSavedHook(ctx, botID, botDir, hookID)
 }
 
 // SecretSet stores a credential in secret.db for (botID, scope).

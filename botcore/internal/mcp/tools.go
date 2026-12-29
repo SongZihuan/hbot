@@ -6,13 +6,13 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/SongZihuan/hbot/botcore/internal/core"
+	"github.com/SongZihuan/hbot/botcore/internal/engine"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // refreshTools 分页拉取端点工具并替换注册表中该端点的条目。
 func (h *Hub) refreshTools(ctx context.Context, endpointID string, cs *mcp.ClientSession) error {
-	var specs []core.ToolSpec
+	var specs []engine.ToolSpec
 	cursor := ""
 	for {
 		res, err := cs.ListTools(ctx, &mcp.ListToolsParams{Cursor: cursor})
@@ -26,7 +26,7 @@ func (h *Hub) refreshTools(ctx context.Context, endpointID string, cs *mcp.Clien
 					schema = raw
 				}
 			}
-			specs = append(specs, core.ToolSpec{
+			specs = append(specs, engine.ToolSpec{
 				Name:        t.Name,
 				Description: t.Description,
 				InputSchema: schema,
@@ -41,30 +41,40 @@ func (h *Hub) refreshTools(ctx context.Context, endpointID string, cs *mcp.Clien
 	return nil
 }
 
-// ListTools 返回跨端点发现的全部限定工具。
-func (h *Hub) ListTools() []core.ToolSpec {
+// ListTools 返回跨端点发现的全部限定工具，实现 [engine.Toolset]。
+func (h *Hub) ListTools() []engine.ToolSpec {
 	return h.registry.ToolSpecs()
+}
+
+// Call 在所属 MCP 端点上执行一次工具调用，实现 [engine.Toolset]。
+func (h *Hub) Call(ctx context.Context, call engine.ToolCall) (engine.ToolResult, error) {
+	res, err := h.CallTool(ctx, call.Name, call.Arguments)
+	if err != nil {
+		return engine.ToolResult{}, err
+	}
+	res.ToolCallID = call.ID
+	return res, nil
 }
 
 // CallTool 在所属 MCP 端点上调用限定名工具。
 //
 // 入参 JSON 非法时返回 IsError 结果，而不是 error，避免把协议错误直接抛给模型循环。
-func (h *Hub) CallTool(ctx context.Context, qualifiedName string, args []byte) (core.ToolResult, error) {
+func (h *Hub) CallTool(ctx context.Context, qualifiedName string, args []byte) (engine.ToolResult, error) {
 	binding, err := h.registry.Resolve(qualifiedName)
 	if err != nil {
-		return core.ToolResult{}, err
+		return engine.ToolResult{}, err
 	}
 	h.mu.RLock()
 	handle, ok := h.handles[binding.EndpointID]
 	h.mu.RUnlock()
 	if !ok {
-		return core.ToolResult{}, fmt.Errorf("%w: endpoint %s not connected", core.ErrNotFound, binding.EndpointID)
+		return engine.ToolResult{}, fmt.Errorf("%w: endpoint %s not connected", engine.ErrNotFound, binding.EndpointID)
 	}
 
 	var parsedArgs any = map[string]any{}
 	if len(args) > 0 {
 		if err := json.Unmarshal(args, &parsedArgs); err != nil {
-			return core.ToolResult{
+			return engine.ToolResult{
 				Name:    qualifiedName,
 				Content: fmt.Sprintf("invalid tool arguments JSON: %v", err),
 				IsError: true,
@@ -77,9 +87,9 @@ func (h *Hub) CallTool(ctx context.Context, qualifiedName string, args []byte) (
 		Arguments: parsedArgs,
 	})
 	if err != nil {
-		return core.ToolResult{}, err
+		return engine.ToolResult{}, err
 	}
-	return core.ToolResult{
+	return engine.ToolResult{
 		Name:    qualifiedName,
 		Content: extractToolText(res),
 		IsError: res.IsError,

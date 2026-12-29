@@ -7,8 +7,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/SongZihuan/hbot/botcore/internal/core"
-	_ "modernc.org/sqlite"
+	"github.com/SongZihuan/hbot/botcore/internal/engine"
 )
 
 // GetEventCursor 读取指定端点事件流已保存的 cursor。
@@ -32,12 +31,12 @@ func (s *SQLiteStore) GetEventCursor(ctx context.Context, endpointID, eventName 
 }
 
 // SaveEventCursor 保存指定端点事件流的最新 cursor。
-func (s *SQLiteStore) SaveEventCursor(ctx context.Context, cursor core.EventCursor) error {
+func (s *SQLiteStore) SaveEventCursor(ctx context.Context, cursor engine.CursorRecord) error {
 	return upsertCursorExec(ctx, s.db, cursor)
 }
 
 // upsertCursorTx 在事务中写入或更新事件 cursor。
-func upsertCursorTx(ctx context.Context, tx *sql.Tx, cursor core.EventCursor) error {
+func upsertCursorTx(ctx context.Context, tx *sql.Tx, cursor engine.CursorRecord) error {
 	ts := cursor.UpdatedAt
 	if ts.IsZero() {
 		ts = time.Now().UTC()
@@ -57,7 +56,7 @@ func upsertCursorTx(ctx context.Context, tx *sql.Tx, cursor core.EventCursor) er
 }
 
 // upsertCursorExec 在非事务连接上写入或更新事件 cursor。
-func upsertCursorExec(ctx context.Context, db *sql.DB, cursor core.EventCursor) error {
+func upsertCursorExec(ctx context.Context, db *sql.DB, cursor engine.CursorRecord) error {
 	ts := cursor.UpdatedAt
 	if ts.IsZero() {
 		ts = time.Now().UTC()

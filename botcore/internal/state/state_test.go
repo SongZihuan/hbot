@@ -7,10 +7,10 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/SongZihuan/hbot/botcore/internal/core"
+	"github.com/SongZihuan/hbot/botcore/internal/engine"
 )
 
-func TestSQLiteStoreV2Persistence(t *testing.T) {
+func TestSQLiteStoreV3Persistence(t *testing.T) {
 	dir := t.TempDir()
 	ctx := context.Background()
 
@@ -22,22 +22,22 @@ func TestSQLiteStoreV2Persistence(t *testing.T) {
 		t.Fatalf("manifest missing: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, memoryDirName)); err != nil {
-		t.Fatalf("缺少 memory 目录: %v", err)
+		t.Fatalf("memory dir missing: %v", err)
 	}
 
 	// 时间线追加与压缩。
-	id1, err := s.AppendTimeline(ctx, core.Message{Role: core.RoleUser, Content: "msg-1"})
+	id1, err := s.AppendTimeline(ctx, engine.Message{Role: engine.RoleUser, Content: "msg-1"})
 	if err != nil {
 		t.Fatalf("AppendTimeline 1: %v", err)
 	}
-	id2, err := s.AppendTimeline(ctx, core.Message{Role: core.RoleAssistant, Content: "msg-2"})
+	id2, err := s.AppendTimeline(ctx, engine.Message{Role: engine.RoleAssistant, Content: "msg-2"})
 	if err != nil {
 		t.Fatalf("AppendTimeline 2: %v", err)
 	}
 	if id2 <= id1 {
 		t.Fatalf("expected increasing timeline IDs, got %d then %d", id1, id2)
 	}
-	if err := s.CompactTimeline(ctx, id1, core.TimelineSummary{
+	if err := s.CompactTimeline(ctx, id1, engine.TimelineSummary{
 		Summary:       "compacted msg-1",
 		CompactedUpTo: id1,
 		StepCount:     1,
@@ -46,7 +46,7 @@ func TestSQLiteStoreV2Persistence(t *testing.T) {
 	}
 
 	// Inbox 原子入队、去重并推进 cursor。
-	inboxID1, newly, err := s.EnqueueInbox(ctx, core.InboxEvent{
+	inboxID1, newly, err := s.EnqueueInbox(ctx, engine.InboxRecord{
 		EndpointID: "tg",
 		EventID:    "evt-1",
 		EventName:  "telegram.message.received",
@@ -57,8 +57,7 @@ func TestSQLiteStoreV2Persistence(t *testing.T) {
 	if err != nil || !newly || inboxID1 <= 0 {
 		t.Fatalf("expected new inbox event, got id=%d newly=%v err=%v", inboxID1, newly, err)
 	}
-	// 重复事件仍会推进 cursor。
-	inboxIDDup, newlyDup, err := s.EnqueueInbox(ctx, core.InboxEvent{
+	inboxIDDup, newlyDup, err := s.EnqueueInbox(ctx, engine.InboxRecord{
 		EndpointID: "tg",
 		EventID:    "evt-1",
 		EventName:  "telegram.message.received",
@@ -74,7 +73,7 @@ func TestSQLiteStoreV2Persistence(t *testing.T) {
 	}
 
 	// 失败次数达到 maxAttempts 后转为 dead。
-	inboxID2, newly2, err := s.EnqueueInbox(ctx, core.InboxEvent{
+	inboxID2, newly2, err := s.EnqueueInbox(ctx, engine.InboxRecord{
 		EndpointID: "tg",
 		EventID:    "evt-2",
 		EventName:  "telegram.message.received",
@@ -87,14 +86,14 @@ func TestSQLiteStoreV2Persistence(t *testing.T) {
 	if err := s.RecordInboxFailure(ctx, []int64{inboxID2}, "err-1", 2); err != nil {
 		t.Fatalf("RecordInboxFailure 1: %v", err)
 	}
-	unread, err := s.ListInbox(ctx, core.InboxUnread, 10)
+	unread, err := s.ListInbox(ctx, engine.InboxUnread, 10)
 	if err != nil || len(unread) != 2 {
 		t.Fatalf("expected 2 unread after 1 failure, got %+v err=%v", unread, err)
 	}
 	if err := s.RecordInboxFailure(ctx, []int64{inboxID2}, "err-2", 2); err != nil {
 		t.Fatalf("RecordInboxFailure 2: %v", err)
 	}
-	dead, err := s.ListInbox(ctx, core.InboxDead, 10)
+	dead, err := s.ListInbox(ctx, engine.InboxDead, 10)
 	if err != nil || len(dead) != 1 || dead[0].ID != inboxID2 || dead[0].LastError != "err-2" {
 		t.Fatalf("expected inboxID2 dead, got %+v err=%v", dead, err)
 	}
@@ -102,39 +101,21 @@ func TestSQLiteStoreV2Persistence(t *testing.T) {
 		t.Fatalf("MarkInboxRead: %v", err)
 	}
 
-	// Hook 与 Routine。
-	if err := s.PutHook(ctx, core.HookSpec{
-		ID:           "h2",
-		Slot:         core.HookBeforeWake,
-		Tool:         "clock__now",
-		ArgsTemplate: json.RawMessage(`{}`),
-		Order:        20,
-	}); err != nil {
-		t.Fatalf("PutHook h2: %v", err)
+	// Starlark 程序读写与版本递增。
+	ver1, err := s.PutProgram(ctx, "main", "def on_event(s, e): return []")
+	if err != nil || ver1 != 1 {
+		t.Fatalf("PutProgram v1: ver=%d err=%v", ver1, err)
 	}
-	if err := s.PutHook(ctx, core.HookSpec{
-		ID:           "h1",
-		Slot:         core.HookBeforeWake,
-		Tool:         "workboard__list",
-		ArgsTemplate: json.RawMessage(`{"status":"active"}`),
-		Order:        10,
-	}); err != nil {
-		t.Fatalf("PutHook h1: %v", err)
-	}
-	if err := s.PutRoutine(ctx, core.RoutineSpec{
-		Name:           "brief",
-		Description:    "wake brief",
-		Steps:          []core.RoutineStep{{ID: "t", Tool: "clock__now", Args: json.RawMessage(`{}`)}},
-		OutputTemplate: "{{steps.t}}",
-	}); err != nil {
-		t.Fatalf("PutRoutine: %v", err)
+	ver2, err := s.PutProgram(ctx, "main", "def on_event(s, e): return [{'kind': 'think'}]")
+	if err != nil || ver2 != 2 {
+		t.Fatalf("PutProgram v2: ver=%d err=%v", ver2, err)
 	}
 
 	if err := s.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
 
-	// 重新打开并确认全部数据已持久化。
+	// 重新打开确认全部持久化。
 	s2, err := Open("bot-1", dir)
 	if err != nil {
 		t.Fatalf("Reopen: %v", err)
@@ -149,30 +130,19 @@ func TestSQLiteStoreV2Persistence(t *testing.T) {
 	if err != nil || sum == nil || sum.Summary != "compacted msg-1" || sum.CompactedUpTo != id1 {
 		t.Fatalf("unexpected summary: %+v err=%v", sum, err)
 	}
-	readItems, err := s2.ListInbox(ctx, core.InboxRead, 10)
+	readItems, err := s2.ListInbox(ctx, engine.InboxRead, 10)
 	if err != nil || len(readItems) != 1 || readItems[0].ID != inboxID1 {
 		t.Fatalf("unexpected read inbox: %+v err=%v", readItems, err)
 	}
-	hooks, err := s2.ListHooks(ctx, core.HookBeforeWake)
-	if err != nil || len(hooks) != 2 || hooks[0].ID != "h1" || hooks[1].ID != "h2" {
-		t.Fatalf("unexpected hooks: %+v err=%v", hooks, err)
+	prog, err := s2.GetProgram(ctx, "main")
+	if err != nil || prog == nil || prog.Version != 2 || prog.Source != "def on_event(s, e): return [{'kind': 'think'}]" {
+		t.Fatalf("unexpected program: %+v err=%v", prog, err)
 	}
-	if err := s2.DeleteHook(ctx, "h1"); err != nil {
-		t.Fatalf("DeleteHook: %v", err)
+	if err := s2.DeleteProgram(ctx, "main"); err != nil {
+		t.Fatalf("DeleteProgram: %v", err)
 	}
-	hooks, _ = s2.ListHooks(ctx, "")
-	if len(hooks) != 1 || hooks[0].ID != "h2" {
-		t.Fatalf("unexpected hooks after delete: %+v", hooks)
-	}
-	routines, err := s2.ListRoutines(ctx)
-	if err != nil || len(routines) != 1 || routines[0].Name != "brief" {
-		t.Fatalf("unexpected routines: %+v err=%v", routines, err)
-	}
-	if err := s2.DeleteRoutine(ctx, "brief"); err != nil {
-		t.Fatalf("DeleteRoutine: %v", err)
-	}
-	routines, _ = s2.ListRoutines(ctx)
-	if len(routines) != 0 {
-		t.Fatalf("expected 0 routines after delete, got %+v", routines)
+	prog, err = s2.GetProgram(ctx, "main")
+	if err != nil || prog != nil {
+		t.Fatalf("expected nil program after delete, got %+v err=%v", prog, err)
 	}
 }
