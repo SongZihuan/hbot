@@ -81,7 +81,12 @@ func newOpsCmd(homeOverride, configOverride *string) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := clientcfg.Save(path, clientcfg.Config{OpsURL: urlStr, OpsToken: res.Token}); err != nil {
+			cfg, err := clientcfg.Load(path)
+			if err != nil {
+				return err
+			}
+			cfg.OpsURL, cfg.OpsToken = urlStr, res.Token
+			if err := clientcfg.Save(path, cfg); err != nil {
 				return err
 			}
 			_, err = fmt.Fprintf(c.OutOrStdout(), "paired with %s (token %s saved to %s)\n", urlStr, res.TokenID, path)
