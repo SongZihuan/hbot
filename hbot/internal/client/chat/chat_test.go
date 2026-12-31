@@ -117,6 +117,24 @@ func TestSendSplitsLongAndMultilineText(t *testing.T) {
 	}
 }
 
+func TestTailKeepsBlankLinesWithSameTimestamp(t *testing.T) {
+	fake := startFake(t)
+	fake.timeOnly = true
+	fake.seed("hbot", "alice", "", "")
+	fake.seed("hbot", "alice", "", "")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	var out bytes.Buffer
+	opt := Options{Addr: fake.addr(), User: "alice", To: "hbot", Out: &out}
+	if err := Tail(ctx, opt); err != nil {
+		t.Fatalf("Tail: %v", err)
+	}
+	if strings.Count(out.String(), "<hbot> \n") != 2 {
+		t.Fatalf("same-timestamp blank lines collapsed: %q", out.String())
+	}
+}
+
 func TestWaitPrintsBlankReplyLine(t *testing.T) {
 	fake := startFake(t)
 	fake.replyBlank = true
@@ -296,6 +314,7 @@ type fakeIRC struct {
 	repeatLive        int
 	replyBlank        bool
 	noHistory         bool
+	timeOnly          bool
 }
 
 type histLine struct {
@@ -469,6 +488,10 @@ func (s *fakeIRC) replay(conn net.Conn, nick, rest string) {
 	items := s.page(nick, rest)
 	_, _ = fmt.Fprintf(conn, ":fake.local BATCH +h1 chathistory %s\r\n", nick)
 	for _, item := range items {
+		if s.timeOnly {
+			_, _ = fmt.Fprintf(conn, "@batch=h1;time=2026-01-01T00:00:00.000Z :%s!u@fake PRIVMSG %s :%s\r\n", item.from, item.target, item.text)
+			continue
+		}
 		_, _ = fmt.Fprintf(conn, "@batch=h1;msgid=%s :%s!u@fake PRIVMSG %s :%s\r\n", item.msgid, item.from, item.target, item.text)
 	}
 	_, _ = fmt.Fprintf(conn, ":fake.local BATCH -h1\r\n")
