@@ -21,8 +21,10 @@ type deferScheduleInput struct {
 	Reason string
 }
 
-// deferCancelFunc 在推迟标记失败时撤回已安排的定时唤醒，避免同一事项产生重复待办。
-type deferCancelFunc func(ctx context.Context, todoID string)
+// deferCancelFunc 在推迟标记失败时尽力撤回已安排的定时唤醒，避免同一事项产生重复待办。
+//
+// 返回值表示是否确认撤回成功；撤回工具缺失、调用失败或闹钟已触发时返回 false。
+type deferCancelFunc func(ctx context.Context, todoID string) bool
 
 // deferScheduleFunc 在 cron 并入引擎前，把待办安全调度到外部定时组件。
 //
@@ -238,10 +240,14 @@ func (s *todoService) callDefer(ctx context.Context, call ToolCall) ToolResult {
 	})
 	if err != nil {
 		// 闹钟已安排但待办仍为 pending，撤回闹钟，避免到点后又生成一条重复待办。
+		cancelled := false
 		if s.cancelDeferFn != nil {
-			s.cancelDeferFn(ctx, item.ID)
+			cancelled = s.cancelDeferFn(ctx, item.ID)
 		}
-		return toolErrResult(call, fmt.Sprintf("defer mark failed (todo remains pending, scheduled wakeup cancelled): %v", err))
+		if cancelled {
+			return toolErrResult(call, fmt.Sprintf("defer mark failed (todo remains pending, scheduled wakeup cancelled): %v", err))
+		}
+		return toolErrResult(call, fmt.Sprintf("defer mark failed (todo remains pending; scheduled wakeup could not be confirmed cancelled and may still fire, do not schedule another wakeup for this todo): %v", err))
 	}
 	return toolJSONResult(call, resolved)
 }
