@@ -134,7 +134,7 @@ func (e *Engine) runStep(ctx context.Context, pending []TodoItem, reminded map[s
 	e.emitSystemPrompt(req.System)
 	e.emitRoundMessages(req.Messages)
 	started := time.Now()
-	resp, err := e.model.Generate(ctx, req)
+	resp, err := e.model.Generate(ContextWithRoundID(ctx, e.currentRound()), req)
 	if err != nil {
 		return fmt.Errorf("model generate: %w", err)
 	}
@@ -145,6 +145,7 @@ func (e *Engine) runStep(ctx context.Context, pending []TodoItem, reminded map[s
 	if err := e.timeline.commitThink(ctx, pending, resp.Content, resp.ToolCalls); err != nil {
 		return fmt.Errorf("commit think: %w", err)
 	}
+	e.commitRoundMessages(req.Messages)
 	if len(resp.ToolCalls) == 0 {
 		return nil
 	}
@@ -200,17 +201,22 @@ func (e *Engine) runToolCalls(ctx context.Context, calls []ToolCall) error {
 		var res ToolResult
 		e.emitToolCall(tc)
 		toolStarted := time.Now()
-		if urgentTriggered || hasUrgentSignal(urgentCh) {
+		skipped := urgentTriggered || hasUrgentSignal(urgentCh)
+		if skipped {
 			urgentTriggered = true
 			res = skippedToolResult(tc)
 		} else {
+			e.emitToolStart(tc)
 			out := e.executeTool(ctx, tc, urgentCh)
 			res = out.result
 			if out.urgent {
 				urgentTriggered = true
 			}
+			e.emitToolDone(tc, res, toolStarted)
 		}
-		e.emitToolDone(tc, res, toolStarted)
+		if skipped {
+			e.emitToolResult(tc, res)
+		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}

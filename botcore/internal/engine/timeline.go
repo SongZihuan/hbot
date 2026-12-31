@@ -61,8 +61,10 @@ type timelineManager struct {
 	lastPendingKey string
 	// lastSystem 是最近一次已写入事件日志的系统提示词全文。
 	lastSystem string
-	// lastLoggedMsgID 是最近一次 round_messages 已覆盖的最大时间线消息编号。
+	// lastLoggedMsgID 是最近一次成功落盘的 round_messages 已覆盖的最大时间线消息编号。
 	lastLoggedMsgID int64
+	// lastEphemeral 是最近一次成功落盘时 ID 为 0 的临时消息指纹。
+	lastEphemeral string
 	// events 是可选的结构化运行事件槽。
 	events EventSink
 }
