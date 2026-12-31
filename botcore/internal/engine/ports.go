@@ -92,3 +92,15 @@ type JobStore interface {
 	CompleteJob(ctx context.Context, in JobCompleteInput) (job Job, newlyNotified bool, err error)
 	InterruptRunningJobs(ctx context.Context, now time.Time) (jobs []Job, newlyNotified int, err error)
 }
+
+// CronStore 定义持久化定时唤醒表端口。
+//
+// [CronStore.FireDueCrons] 必须在同一事务内将到点条目标记为 [CronFired] 并写入统一待办队列，
+// 避免中途进程退出导致到点事件丢失或重复产生待办。
+type CronStore interface {
+	ScheduleCron(ctx context.Context, in CronScheduleInput) (CronEntry, error)
+	CancelCron(ctx context.Context, id string) (cancelled bool, err error)
+	CancelCronsByTodo(ctx context.Context, todoID string) (cancelled int, err error)
+	ListCrons(ctx context.Context, status CronStatus) ([]CronEntry, error)
+	FireDueCrons(ctx context.Context, now time.Time) (CronFireResult, error)
+}

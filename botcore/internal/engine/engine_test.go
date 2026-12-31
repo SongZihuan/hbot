@@ -329,7 +329,6 @@ func TestSyncLoopKeepsWakingBlocksWhenEmptyAndWakesOnEvent(t *testing.T) {
 	var calls atomic.Int32
 	var sawMemSnap atomic.Bool
 	var sawWokenEvent atomic.Bool
-	var clockScheduled atomic.Int32
 
 	model := funcModel{fn: func(_ context.Context, req ThinkRequest) (*ThinkResponse, error) {
 		if strings.Contains(req.System, "Always verify facts.") {
@@ -362,14 +361,6 @@ func TestSyncLoopKeepsWakingBlocksWhenEmptyAndWakesOnEvent(t *testing.T) {
 		}
 	}}
 
-	clockTS := funcToolset{
-		specs: []ToolSpec{{Name: toolClockSchedule}},
-		fn: func(_ context.Context, c ToolCall) (ToolResult, error) {
-			clockScheduled.Add(1)
-			return ToolResult{ToolCallID: c.ID, Name: c.Name, Content: `{"id":"alarm-1"}`}, nil
-		},
-	}
-
 	obsCh := make(chan Observation, 1)
 	src := EventSourceFunc(func(ctx context.Context, emit ObservationSink) error {
 		for {
@@ -389,7 +380,6 @@ func TestSyncLoopKeepsWakingBlocksWhenEmptyAndWakesOnEvent(t *testing.T) {
 		Memory:   st,
 		Sources:  map[string]EventSource{"src": src},
 		Model:    model,
-		Toolsets: map[string]Toolset{"clock": clockTS},
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -425,8 +415,9 @@ func TestSyncLoopKeepsWakingBlocksWhenEmptyAndWakesOnEvent(t *testing.T) {
 	if !sawMemSnap.Load() {
 		t.Fatal("expected AGENTS.md snapshot injected")
 	}
-	if clockScheduled.Load() != 1 {
-		t.Fatalf("expected clock__schedule called once, got %d", clockScheduled.Load())
+	crons, err := eng.cron.store.ListCrons(context.Background(), CronPending)
+	if err != nil || len(crons) != 1 || crons[0].ID != deferCronID(t3.ID) || crons[0].TodoID != t3.ID {
+		t.Fatalf("expected deferred cron entry for %s, got %+v err=%v", t3.ID, crons, err)
 	}
 	if g, _ := st.GetTodo(context.Background(), "T1"); g.Status != TodoDone {
 		t.Fatalf("expected T1 done, got %+v", g)

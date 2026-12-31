@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/SongZihuan/hbot/botcore"
-	"github.com/SongZihuan/hbot/clock"
 	"github.com/SongZihuan/hbot/hbot/internal/server/bots"
 	"github.com/SongZihuan/hbot/hbot/internal/server/config"
 	"github.com/SongZihuan/hbot/secret"
@@ -154,18 +153,6 @@ func (a *App) buildBotInstance(bc config.BotConfig) (*botcore.Instance, error) {
 	}
 	botDir := a.cfg.BotDir(bc.ID)
 
-	if bc.Starter.ClockEnabled() {
-		clockSvc, err := clock.NewService(clock.Config{Path: filepath.Join(botDir, "clock.json")})
-		if err != nil {
-			return nil, fmt.Errorf("app: bot %q init clock: %w", bc.ID, err)
-		}
-		clockSrv, err := clock.NewServer(clockSvc)
-		if err != nil {
-			return nil, fmt.Errorf("app: bot %q init clock mcp: %w", bc.ID, err)
-		}
-		opts = append(opts, botcore.WithEmbeddedMCP("clock", clockSrv))
-	}
-
 	for _, ep := range bc.Endpoints {
 		epCfg := botcore.EndpointConfig{
 			ID:      ep.ID,
@@ -223,7 +210,6 @@ func (a *App) buildBotInstance(bc config.BotConfig) (*botcore.Instance, error) {
 		"bot_id", bc.ID,
 		"provider", llmCfg.Provider,
 		"model", llmCfg.Model,
-		"clock", bc.Starter.ClockEnabled(),
 		"telegram", bc.Telegram.Enabled,
 		"endpoints", len(bc.Endpoints),
 	)

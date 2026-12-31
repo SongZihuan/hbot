@@ -23,8 +23,8 @@ const (
 	stateDBFileName = "state.db"
 	// memoryDirName 是长期记忆 Markdown 文档目录名。
 	memoryDirName = "memory"
-	// schemaVersion 是当前 state.db 的 schema 版本（v5 新增 background_jobs 后台任务表）。
-	schemaVersion = 5
+	// schemaVersion 是当前 state.db 的 schema 版本（v6 新增 cron_jobs 表并自动迁移旧版 clock.json）。
+	schemaVersion = 6
 )
 
 // Manifest 描述不含凭据的 Bot 轻状态包。
@@ -41,7 +41,7 @@ type Manifest struct {
 
 // Store 统一持久化单个 Bot 的轻状态包（SQLite WAL + memory/ Markdown）。
 //
-// 同时实现 [engine.Store]、[engine.TimelineStore]、[engine.TodoStore]、[engine.JobStore]、[engine.CursorReader] 与 [engine.MemoryStore]。
+// 同时实现 [engine.Store]、[engine.TimelineStore]、[engine.TodoStore]、[engine.JobStore]、[engine.CronStore]、[engine.CursorReader] 与 [engine.MemoryStore]。
 type Store struct {
 	// botID 是当前 Bot 标识。
 	botID string
@@ -151,6 +151,11 @@ func (s *Store) initSchema(ctx context.Context) error {
 			return err
 		}
 	}
+	if ver < 6 {
+		if err := s.migrateLegacyClockTx(ctx, tx); err != nil {
+			return err
+		}
+	}
 	if _, err := tx.ExecContext(ctx, fmt.Sprintf(`PRAGMA user_version=%d`, schemaVersion)); err != nil {
 		return fmt.Errorf("store: set user_version: %w", err)
 	}
@@ -160,7 +165,7 @@ func (s *Store) initSchema(ctx context.Context) error {
 	return nil
 }
 
-// createSchemaTablesTx 在事务中幂等创建 v4 所需的全部表与索引。
+// createSchemaTablesTx 在事务中幂等创建 v6 所需的全部表与索引。
 func createSchemaTablesTx(ctx context.Context, tx *sql.Tx) error {
 	stmts := []string{
 		`CREATE TABLE IF NOT EXISTS timeline (
@@ -220,6 +225,22 @@ func createSchemaTablesTx(ctx context.Context, tx *sql.Tx) error {
 			notice_forwarded INTEGER NOT NULL DEFAULT 0
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_background_jobs_status ON background_jobs(status, seq)`,
+		`CREATE TABLE IF NOT EXISTS cron_jobs (
+			seq INTEGER PRIMARY KEY AUTOINCREMENT,
+			id TEXT NOT NULL,
+			fire_at TEXT NOT NULL,
+			reason TEXT NOT NULL DEFAULT '',
+			payload TEXT NOT NULL DEFAULT '',
+			todo_id TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL DEFAULT 'pending',
+			fired_at TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL,
+			notice_forwarded INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_cron_jobs_pending_id ON cron_jobs(id) WHERE status = 'pending'`,
+		`CREATE INDEX IF NOT EXISTS idx_cron_jobs_due ON cron_jobs(status, fire_at, seq)`,
+		`CREATE INDEX IF NOT EXISTS idx_cron_jobs_todo ON cron_jobs(todo_id) WHERE status = 'pending' AND todo_id != ''`,
 	}
 	for _, stmt := range stmts {
 		if _, err := tx.ExecContext(ctx, stmt); err != nil {

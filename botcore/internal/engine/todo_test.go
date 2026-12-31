@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestTodoServiceLifecycleAndTools(t *testing.T) {
@@ -77,6 +78,43 @@ func TestTodoServiceLifecycleAndTools(t *testing.T) {
 	}
 }
 
+type failingCronStore struct {
+	*memCronStore
+	schedErr  error
+	cancelErr error
+	cancelled bool
+}
+
+func (f *failingCronStore) ScheduleCron(ctx context.Context, in CronScheduleInput) (CronEntry, error) {
+	if f.schedErr != nil {
+		return CronEntry{}, f.schedErr
+	}
+	return f.memCronStore.ScheduleCron(ctx, in)
+}
+
+func (f *failingCronStore) CancelCron(ctx context.Context, id string) (bool, error) {
+	if f.cancelErr != nil {
+		return false, f.cancelErr
+	}
+	ok, err := f.memCronStore.CancelCron(ctx, id)
+	if ok {
+		f.cancelled = true
+	}
+	return ok, err
+}
+
+type failingResolveTodoStore struct {
+	*memStore
+	resolveErr error
+}
+
+func (f *failingResolveTodoStore) ResolveTodo(ctx context.Context, in TodoResolveInput) (TodoItem, error) {
+	if f.resolveErr != nil && in.Status == TodoDeferred {
+		return TodoItem{}, f.resolveErr
+	}
+	return f.memStore.ResolveTodo(ctx, in)
+}
+
 func TestTodoDeferSafety(t *testing.T) {
 	ctx := context.Background()
 	st := newMemStore()
@@ -99,9 +137,10 @@ func TestTodoDeferSafety(t *testing.T) {
 	}
 
 	// 缺少 after 与 at 时报错并保留 pending。
-	svc.setDeferScheduler(func(_ context.Context, _ deferScheduleInput) (string, error) {
-		return "alarm-1", nil
-	}, nil)
+	baseCron := newMemCronStore(st)
+	fc := &failingCronStore{memCronStore: baseCron}
+	cronMgr := newCronManager(fc, time.Minute, 5*time.Millisecond, nil)
+	svc.setCron(cronMgr)
 	res, _ = svc.Call(ctx, ToolCall{
 		ID: "d2", Name: ToolTodoDefer,
 		Arguments: json.RawMessage(`{"id":"` + item.ID + `"}`),
@@ -111,26 +150,43 @@ func TestTodoDeferSafety(t *testing.T) {
 	}
 
 	// 调度器失败时报错并保留 pending。
-	svc.setDeferScheduler(func(_ context.Context, _ deferScheduleInput) (string, error) {
-		return "", errors.New("clock offline")
-	}, nil)
+	fc.schedErr = errors.New("cron offline")
 	res, _ = svc.Call(ctx, ToolCall{
 		ID: "d3", Name: ToolTodoDefer,
 		Arguments: json.RawMessage(`{"id":"` + item.ID + `","after":"10m"}`),
 	})
-	if !res.IsError || !strings.Contains(res.Content, "clock offline") {
+	if !res.IsError || !strings.Contains(res.Content, "cron offline") {
 		t.Fatalf("expected scheduler failure, got %+v", res)
 	}
 	if got, _ := st.GetTodo(ctx, item.ID); got.Status != TodoPending {
 		t.Fatalf("expected todo to remain pending after scheduler error, got %+v", got)
 	}
+	fc.schedErr = nil
 
-	// 调度成功后才标记为 deferred。
-	var captured deferScheduleInput
-	svc.setDeferScheduler(func(_ context.Context, in deferScheduleInput) (string, error) {
-		captured = in
-		return `{"id":"alarm-42"}`, nil
-	}, nil)
+	// 调度成功但 ResolveTodo 失败且撤回成功时，提示已撤回并保留 pending。
+	failStore := &failingResolveTodoStore{memStore: st, resolveErr: errors.New("disk full")}
+	svcFail := newTodoService(failStore, nil)
+	svcFail.setCron(cronMgr)
+	res, _ = svcFail.Call(ctx, ToolCall{
+		ID: "d3b", Name: ToolTodoDefer,
+		Arguments: json.RawMessage(`{"id":"` + item.ID + `","after":"15m","reason":"retry"}`),
+	})
+	if !res.IsError || !strings.Contains(res.Content, "scheduled wakeup cancelled") || !fc.cancelled {
+		t.Fatalf("expected cancelled hint when rollback succeeds, got %+v cancelled=%v", res, fc.cancelled)
+	}
+
+	// 调度成功但 ResolveTodo 失败且撤回也失败时，提示无法确认撤回并保留 pending。
+	fc.cancelErr = errors.New("cancel failed")
+	res, _ = svcFail.Call(ctx, ToolCall{
+		ID: "d3c", Name: ToolTodoDefer,
+		Arguments: json.RawMessage(`{"id":"` + item.ID + `","after":"15m","reason":"retry"}`),
+	})
+	if !res.IsError || !strings.Contains(res.Content, "could not be confirmed cancelled") {
+		t.Fatalf("expected unconfirmed cancel hint, got %+v", res)
+	}
+	fc.cancelErr = nil
+
+	// 调度成功后才标记为 deferred，并绑定 TodoID。
 	res, _ = svc.Call(ctx, ToolCall{
 		ID: "d4", Name: ToolTodoDefer,
 		Arguments: json.RawMessage(`{"id":"` + item.ID + `","after":"15m","reason":"follow up"}`),
@@ -138,11 +194,41 @@ func TestTodoDeferSafety(t *testing.T) {
 	if res.IsError {
 		t.Fatalf("expected defer success, got %+v", res)
 	}
-	if captured.Todo.ID != item.ID || captured.After != "15m" || captured.Reason != "follow up" {
-		t.Fatalf("unexpected scheduler input: %+v", captured)
-	}
 	got, _ := st.GetTodo(ctx, item.ID)
-	if got.Status != TodoDeferred || !strings.Contains(got.Resolution, "alarm-42") {
-		t.Fatalf("expected deferred todo with resolution, got %+v", got)
+	if got.Status != TodoDeferred || !strings.Contains(got.Resolution, deferCronID(item.ID)) {
+		t.Fatalf("expected deferred todo with cron resolution, got %+v", got)
+	}
+	pending, _ := baseCron.ListCrons(ctx, CronPending)
+	if len(pending) != 1 || pending[0].ID != deferCronID(item.ID) || pending[0].TodoID != item.ID {
+		t.Fatalf("expected pending linked cron, got %+v", pending)
+	}
+}
+
+func TestTodoCompleteAndAbandonCancelLinkedCronsOnly(t *testing.T) {
+	ctx := context.Background()
+	st := newMemStore()
+	cronStore := newMemCronStore(st)
+	cronMgr := newCronManager(cronStore, time.Minute, 5*time.Millisecond, nil)
+	svc := newTodoService(st, nil)
+	svc.setCron(cronMgr)
+
+	tDone, _ := st.CreateTodo(ctx, TodoCreateInput{ID: "T1", Title: "done task"})
+	tAbandon, _ := st.CreateTodo(ctx, TodoCreateInput{ID: "T2", Title: "abandon task"})
+	future := time.Now().UTC().Add(time.Hour)
+	_, _ = cronStore.ScheduleCron(ctx, CronScheduleInput{ID: "defer-todo-T1", FireAt: future, Reason: "defer T1", TodoID: tDone.ID})
+	_, _ = cronStore.ScheduleCron(ctx, CronScheduleInput{ID: "linked-T2", FireAt: future, Reason: "linked T2", TodoID: tAbandon.ID})
+	_, _ = cronStore.ScheduleCron(ctx, CronScheduleInput{ID: "independent", FireAt: future, Reason: "keep me"})
+
+	res, _ := svc.Call(ctx, ToolCall{ID: "c1", Name: ToolTodoComplete, Arguments: json.RawMessage(`{"id":"T1"}`)})
+	if res.IsError {
+		t.Fatalf("todo__complete: %+v", res)
+	}
+	res, _ = svc.Call(ctx, ToolCall{ID: "c2", Name: ToolTodoAbandon, Arguments: json.RawMessage(`{"id":"T2","reason":"no longer needed"}`)})
+	if res.IsError {
+		t.Fatalf("todo__abandon: %+v", res)
+	}
+	pending, _ := cronStore.ListCrons(ctx, CronPending)
+	if len(pending) != 1 || pending[0].ID != "independent" {
+		t.Fatalf("expected only independent cron pending, got %+v", pending)
 	}
 }

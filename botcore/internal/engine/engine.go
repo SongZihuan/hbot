@@ -18,6 +18,8 @@ const (
 	defaultTodoToolsetKey = "todo"
 	// defaultJobToolsetKey 是内置后台任务工具集的默认注册名。
 	defaultJobToolsetKey = "job"
+	// defaultCronToolsetKey 是内置定时唤醒工具集的默认注册名。
+	defaultCronToolsetKey = "cron"
 )
 
 // Config 配置 [Engine] 的同步循环、工具超时、后台任务与时间线参数。
@@ -52,6 +54,8 @@ type Deps struct {
 	Todo TodoStore
 	// Jobs 可选；后台任务持久化存储，为空时优先复用实现 [JobStore] 的 Todo，否则回退内存实现。
 	Jobs JobStore
+	// Cron 可选；定时唤醒持久化存储，为空时优先复用实现 [CronStore] 的 Todo，否则回退内存实现。
+	Cron CronStore
 	// Memory 可选；长期记忆持久化存储，非空时自动注入快照并注册 memory__* 工具集。
 	Memory MemoryStore
 	// Sources 可选；按名称注册 0..N 个独立后台事件源。
@@ -82,6 +86,8 @@ type Engine struct {
 	todo *todoService
 	// jobs 是内聚的后台任务管理器，同时实现内置 job__* 工具集。
 	jobs *jobManager
+	// cron 是内聚的定时唤醒调度器，同时实现内置 cron__* 工具集。
+	cron *cronManager
 	// timeline 是内聚的时间线与上下文管理器。
 	timeline *timelineManager
 	// logger 是结构化日志器。
@@ -148,6 +154,15 @@ func New(deps Deps) (*Engine, error) {
 		}
 	}
 	jobMgr := newJobManager(jobStore, cfg.MaxBackgroundJobs, cfg.ActionTimeout, logger)
+	cronStore := deps.Cron
+	if cronStore == nil {
+		if cs, ok := deps.Todo.(CronStore); ok {
+			cronStore = cs
+		} else {
+			cronStore = newMemCronStore(deps.Todo)
+		}
+	}
+	cronMgr := newCronManager(cronStore, cfg.ActionTimeout, cfg.RetryBackoff, logger)
 	tlMgr := newTimelineManager(timelineConfig{
 		systemPrompt:       cfg.SystemPrompt,
 		timelineLimit:      cfg.TimelineLimit,
@@ -165,34 +180,56 @@ func New(deps Deps) (*Engine, error) {
 		defaultToolPolicy: defaultPolicy,
 		sources:           sources,
 		model:             deps.Model,
-		toolsets:          registerDefaultToolsets(deps.Toolsets, memSvc, todoSvc, jobMgr),
-		memory:            memSvc,
-		todo:              todoSvc,
-		jobs:              jobMgr,
-		timeline:          tlMgr,
-		logger:            logger,
-		wakeCh:            make(chan struct{}, 1),
+		toolsets: registerDefaultToolsets(deps.Toolsets, builtinToolsets{
+			memory: memSvc,
+			todo:   todoSvc,
+			jobs:   jobMgr,
+			cron:   cronMgr,
+		}),
+		memory:   memSvc,
+		todo:     todoSvc,
+		jobs:     jobMgr,
+		cron:     cronMgr,
+		timeline: tlMgr,
+		logger:   logger,
+		wakeCh:   make(chan struct{}, 1),
 	}
 	if err := eng.validateRegisteredTools(); err != nil {
 		return nil, err
 	}
 	jobMgr.setWakeCallback(eng.signalWake)
-	todoSvc.setDeferScheduler(eng.deferViaClock, eng.cancelDeferredAlarm)
+	cronMgr.setWakeCallback(eng.signalWake)
+	todoSvc.setCron(cronMgr)
 	return eng, nil
 }
 
-// registerDefaultToolsets 复制外部工具集并按需挂载内置 memory、todo 与 job 工具集。
-func registerDefaultToolsets(ext map[string]Toolset, mem *memoryService, todo *todoService, jobs *jobManager) map[string]Toolset {
-	out := make(map[string]Toolset, len(ext)+3)
+// builtinToolsets 汇总引擎自动挂载的内置工具集。
+type builtinToolsets struct {
+	// memory 是可选的长期记忆工具集。
+	memory *memoryService
+	// todo 是统一待办队列工具集。
+	todo *todoService
+	// jobs 是后台任务管理工具集。
+	jobs *jobManager
+	// cron 是定时唤醒工具集。
+	cron *cronManager
+}
+
+// registerDefaultToolsets 复制外部工具集并按需挂载内置 memory、todo、job 与 cron 工具集。
+func registerDefaultToolsets(ext map[string]Toolset, builtins builtinToolsets) map[string]Toolset {
+	out := make(map[string]Toolset, len(ext)+4)
 	maps.Copy(out, ext)
-	if _, exists := out[defaultMemoryToolsetKey]; !exists && mem != nil {
-		out[defaultMemoryToolsetKey] = mem
+	if _, exists := out[defaultMemoryToolsetKey]; !exists && builtins.memory != nil {
+		out[defaultMemoryToolsetKey] = builtins.memory
 	}
-	if _, exists := out[defaultTodoToolsetKey]; !exists && todo != nil {
-		out[defaultTodoToolsetKey] = todo
+	if _, exists := out[defaultTodoToolsetKey]; !exists && builtins.todo != nil {
+		out[defaultTodoToolsetKey] = builtins.todo
 	}
-	if _, exists := out[defaultJobToolsetKey]; !exists && jobs != nil {
-		out[defaultJobToolsetKey] = jobs
+	if _, exists := out[defaultJobToolsetKey]; !exists && builtins.jobs != nil {
+		out[defaultJobToolsetKey] = builtins.jobs
+	}
+	if _, exists := out[defaultCronToolsetKey]; !exists && builtins.cron != nil {
+		out[defaultCronToolsetKey] = builtins.cron
 	}
 	return out
 }
@@ -277,15 +314,6 @@ func (e *Engine) resolveTool(toolName string) (Toolset, ToolSpec, bool) {
 		}
 	}
 	return nil, ToolSpec{}, false
-}
-
-// resolveToolset 按字典序定位声明了 toolName 的工具集。
-func (e *Engine) resolveToolset(toolName string) Toolset {
-	ts, _, ok := e.resolveTool(toolName)
-	if !ok {
-		return nil
-	}
-	return ts
 }
 
 // sortedToolsetKeys 返回有序工具集名称，保证自动路由与工具列表顺序稳定。

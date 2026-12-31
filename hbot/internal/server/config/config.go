@@ -50,26 +50,9 @@ type BotConfig struct {
 	CompactThreshold int              `koanf:"compact_threshold" yaml:"compact_threshold,omitempty"`
 	PollInterval     string           `koanf:"poll_interval" yaml:"poll_interval,omitempty"`
 	LLM              LLMConfig        `koanf:"llm" yaml:"llm"`
-	Starter          StarterMCPConfig `koanf:"starter" yaml:"starter,omitempty"`
 	Telegram         TelegramConfig   `koanf:"telegram" yaml:"telegram,omitempty"`
 	Endpoints        []EndpointConfig `koanf:"endpoints" yaml:"endpoints,omitempty"`
 }
-
-// StarterMCPConfig toggles the built-in replaceable starter MCP servers (clock).
-// Nil fields default to true.
-type StarterMCPConfig struct {
-	Clock *bool `koanf:"clock" yaml:"clock,omitempty"`
-}
-
-func boolDefaultTrue(p *bool) bool {
-	if p == nil {
-		return true
-	}
-	return *p
-}
-
-// ClockEnabled reports whether the embedded clock MCP server should be mounted.
-func (s StarterMCPConfig) ClockEnabled() bool { return boolDefaultTrue(s.Clock) }
 
 // LLMConfig describes the model communication endpoint for a bot.
 // Credentials live exclusively in secret.db under SecretScope.
@@ -141,7 +124,7 @@ func DefaultConfig(homeDir string) Config {
 		Bots: []BotConfig{
 			{
 				ID:               "default",
-				SystemPrompt:     "You are a concise, reliable digital teammate. Keep long-term rules/knowledge updated via memory__*, and resolve every pending todo via todo__complete, todo__abandon, or todo__defer.",
+				SystemPrompt:     "You are a concise, reliable digital teammate. Keep long-term rules/knowledge updated via memory__*, schedule future work or follow-up reminders via cron__*, and resolve every pending todo via todo__complete, todo__abandon, or todo__defer.",
 				MaxSteps:         32,
 				TimelineLimit:    40,
 				CompactThreshold: 50,

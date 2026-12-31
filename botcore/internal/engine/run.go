@@ -2,16 +2,12 @@ package engine
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"sync"
 	"time"
 )
 
 const (
-	// toolClockSchedule 是过渡期推迟待办调用的外部时钟工具限定名。
-	toolClockSchedule = "clock__schedule"
 	// defaultRetryBackoff 是未配置 RetryBackoff 时的基础失败退避时长。
 	defaultRetryBackoff = time.Second
 	// maxBackoffShift 限制指数退避移位上限（最高 16 倍基础退避）。
@@ -33,6 +29,12 @@ func (e *Engine) runLoop(ctx context.Context) error {
 		return err
 	}
 	e.jobs.endRecovery()
+	if err := e.cron.syncNotices(ctx); err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
+		return err
+	}
 	if _, err := e.todo.listPending(ctx); err != nil {
 		if ctx.Err() != nil {
 			return nil
@@ -81,10 +83,15 @@ func (e *Engine) runLoop(ctx context.Context) error {
 	return nil
 }
 
-// startSources 启动全部已注册后台事件源，并返回取消并等待其退出的收尾函数。
+// startSources 启动全部已注册后台事件源及引擎内定时调度协程，并返回取消并等待其退出的收尾函数。
 func (e *Engine) startSources(ctx context.Context) func() {
 	srcCtx, cancelSources := context.WithCancel(ctx)
 	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		e.cron.run(srcCtx)
+	}()
 	for id, src := range e.sources {
 		if src == nil {
 			continue
@@ -206,52 +213,6 @@ func (e *Engine) observationSink() ObservationSink {
 	}
 }
 
-// deferViaClock 在 cron 并入引擎前，经现有 clock__schedule 工具安排未来唤醒。
-func (e *Engine) deferViaClock(ctx context.Context, in deferScheduleInput) (string, error) {
-	ts := e.resolveToolset(toolClockSchedule)
-	if ts == nil {
-		return "", fmt.Errorf("%s tool not registered", toolClockSchedule)
-	}
-	reason := in.Reason
-	if reason == "" {
-		reason = in.Todo.Title
-	}
-	payloadRaw, err := json.Marshal(map[string]string{
-		"deferred_todo_id": in.Todo.ID,
-		"title":            in.Todo.Title,
-		"detail":           in.Todo.Detail,
-		"source":           in.Todo.Source,
-		"reason":           reason,
-	})
-	if err != nil {
-		return "", err
-	}
-	argsRaw, err := json.Marshal(map[string]string{
-		"id":      deferAlarmID(in.Todo.ID),
-		"after":   in.After,
-		"at":      in.At,
-		"reason":  reason,
-		"payload": string(payloadRaw),
-	})
-	if err != nil {
-		return "", err
-	}
-	callCtx, cancel := context.WithTimeout(ctx, e.cfg.ActionTimeout)
-	defer cancel()
-	res, err := ts.Call(callCtx, ToolCall{
-		ID:        "defer-" + in.Todo.ID,
-		Name:      toolClockSchedule,
-		Arguments: argsRaw,
-	})
-	if err != nil {
-		return "", err
-	}
-	if res.IsError {
-		return "", errors.New(res.Content)
-	}
-	return res.Content, nil
-}
-
 // beginForegroundTools 登记前台工具执行阶段，返回突发思考广播通道与收尾注销函数。
 func (e *Engine) beginForegroundTools() (<-chan struct{}, func()) {
 	ch := make(chan struct{})
@@ -322,33 +283,4 @@ func waitBackoff(ctx context.Context, d time.Duration) {
 	case <-ctx.Done():
 	case <-timer.C:
 	}
-}
-
-// deferAlarmPrefix 是推迟待办所用定时闹钟 ID 的固定前缀。
-const deferAlarmPrefix = "defer-todo-"
-
-// deferAlarmID 返回某条待办推迟时使用的确定性闹钟 ID，便于标记失败时撤回或重试时覆盖同一闹钟。
-func deferAlarmID(todoID string) string {
-	return deferAlarmPrefix + todoID
-}
-
-// cancelDeferredAlarm 尽力撤回推迟待办时安排的闹钟；撤回失败只记警告日志，并返回是否确认撤回成功。
-func (e *Engine) cancelDeferredAlarm(ctx context.Context, todoID string) bool {
-	ts := e.resolveToolset("clock__cancel")
-	if ts == nil {
-		e.logger.Warn("engine: clock__cancel tool not registered; deferred alarm may fire again", "todo_id", todoID)
-		return false
-	}
-	argsRaw, err := json.Marshal(map[string]string{"id": deferAlarmID(todoID)})
-	if err != nil {
-		return false
-	}
-	callCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), e.cfg.ActionTimeout)
-	defer cancel()
-	res, err := ts.Call(callCtx, ToolCall{ID: "defer-cancel-" + todoID, Name: "clock__cancel", Arguments: argsRaw})
-	if err != nil || res.IsError {
-		e.logger.Warn("engine: cancel deferred alarm failed", "todo_id", todoID, "err", err, "result", res.Content)
-		return false
-	}
-	return true
 }

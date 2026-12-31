@@ -4,7 +4,6 @@ go 1.27.5
 
 require (
 	github.com/SongZihuan/hbot/botcore v0.0.0
-	github.com/SongZihuan/hbot/clock v0.0.0
 	github.com/SongZihuan/hbot/secret v0.0.0
 	github.com/SongZihuan/hbot/telegram v0.0.0
 	github.com/gofrs/flock v0.12.1
@@ -72,7 +71,5 @@ replace github.com/SongZihuan/hbot/contract => ../contract
 replace github.com/SongZihuan/hbot/botcore => ../botcore
 
 replace github.com/SongZihuan/hbot/telegram => ../telegram
-
-replace github.com/SongZihuan/hbot/clock => ../clock
 
 replace github.com/SongZihuan/hbot/secret => ../secret

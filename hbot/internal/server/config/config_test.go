@@ -43,11 +43,32 @@ func TestSaveDefaultAndLoad(t *testing.T) {
 	if cfg.Bots[0].LLM.SecretScope != "llm" || cfg.Bots[0].Telegram.SecretScope != "telegram" {
 		t.Fatalf("unexpected secret scopes: %+v", cfg.Bots[0])
 	}
-	if !cfg.Bots[0].Starter.ClockEnabled() {
-		t.Fatalf("expected starter MCPs enabled by default: %+v", cfg.Bots[0].Starter)
-	}
 	if cfg.SecretDBPath() != filepath.Join(home, "data", "secret.db") {
 		t.Fatalf("unexpected SecretDBPath: %s", cfg.SecretDBPath())
+	}
+}
+
+func TestLoadIgnoresLegacyStarterClockField(t *testing.T) {
+	home := t.TempDir()
+	cfgPath := filepath.Join(home, DefaultConfigFileName)
+	raw := `home_dir: ` + home + `
+bots:
+  - id: default
+    llm:
+      provider: openai
+      model: gpt-4o-mini
+    starter:
+      clock: true
+`
+	if err := os.WriteFile(cfgPath, []byte(raw), 0o600); err != nil {
+		t.Fatalf("write legacy config: %v", err)
+	}
+	cfg, err := Load(home, cfgPath)
+	if err != nil {
+		t.Fatalf("expected legacy starter.clock field ignored without error, got %v", err)
+	}
+	if len(cfg.Bots) != 1 || cfg.Bots[0].ID != "default" {
+		t.Fatalf("unexpected cfg: %+v", cfg)
 	}
 }
 
