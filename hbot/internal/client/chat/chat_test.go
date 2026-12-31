@@ -804,17 +804,26 @@ func (s *fakeIRC) listen(addr string) error {
 }
 
 func (s *fakeIRC) deliverLive(from, target, text, msgid string) {
+	s.deliverLiveAt(from, target, text, msgid, "")
+}
+
+func (s *fakeIRC) deliverLiveAt(from, target, text, msgid, stamp string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.hist = append(s.hist, histLine{from: from, target: target, text: text, msgid: msgid})
+	if stamp == "" {
+		stamp = time.Now().UTC().Format(time.RFC3339Nano)
+	}
+	s.hist = append(s.hist, histLine{from: from, target: target, text: text, msgid: msgid, stamp: stamp})
 	conn := s.clients[strings.ToLower(target)]
 	if conn == nil {
 		return
 	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	if s.noHistory {
+	switch {
+	case s.noHistory:
 		_, _ = fmt.Fprintf(conn, ":%s!u@fake PRIVMSG %s :%s\r\n", from, target, text)
-		return
+	case msgid == "":
+		_, _ = fmt.Fprintf(conn, "@time=%s :%s!u@fake PRIVMSG %s :%s\r\n", stamp, from, target, text)
+	default:
+		_, _ = fmt.Fprintf(conn, "@msgid=%s;time=%s :%s!u@fake PRIVMSG %s :%s\r\n", msgid, stamp, from, target, text)
 	}
-	_, _ = fmt.Fprintf(conn, "@msgid=%s;time=%s :%s!u@fake PRIVMSG %s :%s\r\n", msgid, now, from, target, text)
 }
