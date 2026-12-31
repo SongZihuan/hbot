@@ -139,7 +139,7 @@ func dial(ctx context.Context, opt Options) (*session, error) {
 	conn.AddCallback("PRIVMSG", func(msg ircmsg.Message) { sess.pushLive(decode(msg)) })
 	conn.AddCallback("FAIL", func(msg ircmsg.Message) {
 		if len(msg.Params) > 0 && strings.EqualFold(msg.Params[0], "CHATHISTORY") {
-			sess.finishBatch(fmt.Errorf("chat: chathistory failed"))
+			sess.finishBatch(chatHistoryFail(msg))
 		}
 	})
 	conn.AddDisconnectCallback(func(ircmsg.Message) {

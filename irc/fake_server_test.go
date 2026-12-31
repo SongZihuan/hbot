@@ -15,6 +15,8 @@ type fakeIRC struct {
 	mu      sync.Mutex
 	clients map[string]net.Conn
 	inbox   map[string][]string
+	// silentSendErrors 为 true 时，对不存在的目标既不投递也不回 401/404，用来模拟确认窗口内无错误。
+	silentSendErrors bool
 }
 
 func startFakeIRC(t *testing.T) *fakeIRC {
@@ -106,25 +108,46 @@ func (s *fakeIRC) handle(conn net.Conn) {
 		case "PRIVMSG":
 			target, text := splitCmd(rest)
 			text = strings.TrimPrefix(text, ":")
-			s.deliver(nick, target, text)
+			if text == "" {
+				if !s.silentSendErrors {
+					write(":fake.local 412 " + nick + " :No text to send")
+				}
+				continue
+			}
+			if s.deliver(nick, target, text) {
+				continue
+			}
+			if s.silentSendErrors {
+				continue
+			}
+			if strings.HasPrefix(target, "#") || strings.HasPrefix(target, "&") {
+				if strings.EqualFold(target, "#missing") {
+					write(":fake.local 403 " + nick + " " + target + " :No such channel")
+					continue
+				}
+				write(":fake.local 404 " + nick + " " + target + " :Cannot send to channel")
+				continue
+			}
+			write(":fake.local 401 " + nick + " " + target + " :No such nick/channel")
 		case "QUIT":
 			return
 		}
 	}
 }
 
-func (s *fakeIRC) deliver(from, target, text string) {
+func (s *fakeIRC) deliver(from, target, text string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	key := strings.ToLower(target)
 	s.inbox[key] = append(s.inbox[key], from+":"+text)
 	conn := s.clients[key]
 	if conn == nil {
-		return
+		return false
 	}
 	now := time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
 	msgid := fmt.Sprintf("%d", time.Now().UnixNano())
 	_, _ = fmt.Fprintf(conn, "@msgid=%s;time=%s :%s!u@fake PRIVMSG %s :%s\r\n", msgid, now, from, target, text)
+	return true
 }
 
 func (s *fakeIRC) waitInbox(nick, want string, timeout time.Duration) bool {

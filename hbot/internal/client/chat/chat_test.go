@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -96,6 +97,107 @@ func TestTailSincePaginatesShortPages(t *testing.T) {
 	for _, want := range []string{"two", "three", "four", "five"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("paginated tail missing %q: %q", want, got)
+		}
+	}
+}
+
+func TestTailSinceNormalizesRFC3339Timestamps(t *testing.T) {
+	cases := []string{
+		"2026-01-01T00:00:00Z",
+		"2026-01-01T08:00:00+08:00",
+		"2026-01-01T00:00:00.123456789Z",
+		"2026-01-01T00:00:00.000Z",
+		"timestamp=2026-01-01T00:00:00Z",
+		"timestamp=2026-01-01T08:00:00+08:00",
+	}
+	for _, since := range cases {
+		t.Run(since, func(t *testing.T) {
+			fake := startFake(t)
+			fake.seedAt("alice", "hbot", "old", "m0", "2025-12-31T23:59:59.000Z")
+			fake.seedAt("hbot", "alice", "new-one", "m1", "2026-01-01T00:00:01.000Z")
+			fake.seedAt("alice", "hbot", "new-two", "m2", "2026-01-01T00:00:02.000Z")
+
+			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			defer cancel()
+			var out bytes.Buffer
+			opt := Options{Addr: fake.addr(), User: "alice", To: "hbot", Since: since, Out: &out}
+			if err := Tail(ctx, opt); err != nil {
+				t.Fatalf("Tail --since %q: %v", since, err)
+			}
+			got := out.String()
+			if strings.Contains(got, "old") {
+				t.Fatalf("timestamp since included earlier message: %q", got)
+			}
+			for _, want := range []string{"new-one", "new-two"} {
+				if !strings.Contains(got, want) {
+					t.Fatalf("timestamp since missing %q: %q", want, got)
+				}
+			}
+			sel := fake.firstSelector()
+			if !canonicalChatHistoryTimestamp(sel) {
+				t.Fatalf("server saw non-canonical selector %q", sel)
+			}
+		})
+	}
+}
+
+func TestTailSinceMsgIDUnchanged(t *testing.T) {
+	fake := startFake(t)
+	fake.seedAt("alice", "hbot", "one", "m1", "2026-01-01T00:00:00.000Z")
+	fake.seedAt("hbot", "alice", "two", "m2", "2026-01-01T00:00:01.000Z")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	var out bytes.Buffer
+	opt := Options{Addr: fake.addr(), User: "alice", To: "hbot", Since: "m1", Out: &out}
+	if err := Tail(ctx, opt); err != nil {
+		t.Fatalf("Tail --since msgid: %v", err)
+	}
+	got := out.String()
+	if strings.Contains(got, "one") || !strings.Contains(got, "two") {
+		t.Fatalf("msgid since mismatch: %q", got)
+	}
+	if sel := fake.firstSelector(); sel != "msgid=m1" {
+		t.Fatalf("msgid selector rewritten: %q", sel)
+	}
+}
+
+func TestTailChatHistoryFailIncludesServerReason(t *testing.T) {
+	fake := startFake(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	opt := Options{Addr: fake.addr(), User: "alice", To: "hbot", Since: "timestamp=not-a-time", Out: &bytes.Buffer{}}
+	err := Tail(ctx, opt)
+	if err == nil {
+		t.Fatal("expected chathistory failure")
+	}
+	got := err.Error()
+	if !strings.Contains(got, "INVALID_PARAMS") || !strings.Contains(got, "Invalid timestamp") {
+		t.Fatalf("FAIL reason missing from error: %v", err)
+	}
+}
+
+func TestTailSinceTimestampPaginatesWithoutMsgID(t *testing.T) {
+	fake := startFake(t)
+	fake.pageLimit = 2
+	fake.timeOnly = true
+	fake.seedAt("alice", "hbot", "one", "", "2026-01-01T00:00:01Z")
+	fake.seedAt("hbot", "alice", "two", "", "2026-01-01T00:00:02Z")
+	fake.seedAt("alice", "hbot", "three", "", "2026-01-01T00:00:03Z")
+	fake.seedAt("hbot", "alice", "four", "", "2026-01-01T00:00:04Z")
+	fake.seedAt("alice", "hbot", "five", "", "2026-01-01T00:00:05Z")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	var out bytes.Buffer
+	opt := Options{Addr: fake.addr(), User: "alice", To: "hbot", Since: "2026-01-01T00:00:00Z", Out: &out}
+	if err := Tail(ctx, opt); err != nil {
+		t.Fatalf("Tail: %v", err)
+	}
+	got := out.String()
+	for _, want := range []string{"one", "two", "three", "four", "five"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("timestamp pagination missing %q: %q", want, got)
 		}
 	}
 }
@@ -316,10 +418,17 @@ type fakeIRC struct {
 	replyBlank        bool
 	noHistory         bool
 	timeOnly          bool
+	firstHistory      string
 }
 
 type histLine struct {
-	from, target, text, msgid string
+	from, target, text, msgid, stamp string
+}
+
+var chatHistoryTimestampRE = regexp.MustCompile(`^timestamp=\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$`)
+
+func canonicalChatHistoryTimestamp(sel string) bool {
+	return chatHistoryTimestampRE.MatchString(sel)
 }
 
 func startFake(t *testing.T) *fakeIRC {
@@ -452,9 +561,26 @@ func (s *fakeIRC) handle(conn net.Conn) {
 }
 
 func (s *fakeIRC) seed(from, target, text, msgid string) {
+	s.seedAt(from, target, text, msgid, "")
+}
+
+func (s *fakeIRC) seedAt(from, target, text, msgid, stamp string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.hist = append(s.hist, histLine{from: from, target: target, text: text, msgid: msgid})
+	if stamp == "" {
+		stamp = time.Date(2026, 1, 1, 0, 0, len(s.hist), 0, time.UTC).Format("2006-01-02T15:04:05.000Z")
+	}
+	s.hist = append(s.hist, histLine{from: from, target: target, text: text, msgid: msgid, stamp: stamp})
+}
+
+func (s *fakeIRC) firstSelector() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	fields := strings.Fields(s.firstHistory)
+	if len(fields) >= 3 {
+		return fields[2]
+	}
+	return s.firstHistory
 }
 
 func (s *fakeIRC) maybeReply(from, target, text string) {
@@ -481,34 +607,60 @@ func (s *fakeIRC) record(from, target, text string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	id := fmt.Sprintf("%d", time.Now().UnixNano())
-	s.hist = append(s.hist, histLine{from: from, target: target, text: text, msgid: id})
+	stamp := time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
+	s.hist = append(s.hist, histLine{from: from, target: target, text: text, msgid: id, stamp: stamp})
 	if conn := s.clients[strings.ToLower(target)]; conn != nil {
 		if s.noHistory {
 			_, _ = fmt.Fprintf(conn, ":%s!u@fake PRIVMSG %s :%s\r\n", from, target, text)
 			return
 		}
-		now := time.Now().UTC().Format(time.RFC3339Nano)
-		_, _ = fmt.Fprintf(conn, "@msgid=%s;time=%s :%s!u@fake PRIVMSG %s :%s\r\n", id, now, from, target, text)
+		_, _ = fmt.Fprintf(conn, "@msgid=%s;time=%s :%s!u@fake PRIVMSG %s :%s\r\n", id, stamp, from, target, text)
 	}
 }
 
 func (s *fakeIRC) replay(conn net.Conn, nick, rest string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.firstHistory == "" {
+		s.firstHistory = rest
+	}
+	if cmd, sel, bad := invalidHistoryTimestamp(rest); bad {
+		_, _ = fmt.Fprintf(conn, ":fake.local FAIL CHATHISTORY INVALID_PARAMS %s %s :Invalid timestamp\r\n", cmd, sel)
+		return
+	}
 	if s.liveDuringHistory != "" {
-		now := time.Now().UTC().Format(time.RFC3339Nano)
+		now := time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
 		_, _ = fmt.Fprintf(conn, "@msgid=live1;time=%s :hbot!u@fake PRIVMSG %s :%s\r\n", now, nick, s.liveDuringHistory)
 	}
 	items := s.page(nick, rest)
 	_, _ = fmt.Fprintf(conn, ":fake.local BATCH +h1 chathistory %s\r\n", nick)
 	for _, item := range items {
+		stamp := item.stamp
+		if stamp == "" {
+			stamp = "2026-01-01T00:00:00.000Z"
+		}
 		if s.timeOnly {
-			_, _ = fmt.Fprintf(conn, "@batch=h1;time=2026-01-01T00:00:00.000Z :%s!u@fake PRIVMSG %s :%s\r\n", item.from, item.target, item.text)
+			_, _ = fmt.Fprintf(conn, "@batch=h1;time=%s :%s!u@fake PRIVMSG %s :%s\r\n", stamp, item.from, item.target, item.text)
 			continue
 		}
-		_, _ = fmt.Fprintf(conn, "@batch=h1;msgid=%s :%s!u@fake PRIVMSG %s :%s\r\n", item.msgid, item.from, item.target, item.text)
+		_, _ = fmt.Fprintf(conn, "@batch=h1;msgid=%s;time=%s :%s!u@fake PRIVMSG %s :%s\r\n", item.msgid, stamp, item.from, item.target, item.text)
 	}
 	_, _ = fmt.Fprintf(conn, ":fake.local BATCH -h1\r\n")
+}
+
+func invalidHistoryTimestamp(rest string) (cmd, sel string, bad bool) {
+	fields := strings.Fields(rest)
+	if len(fields) < 3 {
+		return "", "", false
+	}
+	cmd, sel = fields[0], fields[2]
+	if sel == "*" || strings.HasPrefix(sel, "msgid=") {
+		return cmd, sel, false
+	}
+	if strings.HasPrefix(sel, "timestamp=") && !canonicalChatHistoryTimestamp(sel) {
+		return cmd, sel, true
+	}
+	return cmd, sel, false
 }
 
 func (s *fakeIRC) page(nick, rest string) []histLine {
@@ -521,11 +673,30 @@ func (s *fakeIRC) page(nick, rest string) []histLine {
 	fields := strings.Fields(rest)
 	start := 0
 	if len(fields) >= 3 && strings.EqualFold(fields[0], "AFTER") {
-		ref := strings.TrimPrefix(fields[2], "msgid=")
-		for i, item := range related {
-			if item.msgid == ref {
-				start = i + 1
-				break
+		sel := fields[2]
+		switch {
+		case strings.HasPrefix(sel, "msgid="):
+			ref := strings.TrimPrefix(sel, "msgid=")
+			for i, item := range related {
+				if item.msgid == ref {
+					start = i + 1
+					break
+				}
+			}
+		case strings.HasPrefix(sel, "timestamp="):
+			cut, err := time.Parse("2006-01-02T15:04:05.000Z", strings.TrimPrefix(sel, "timestamp="))
+			if err == nil {
+				start = len(related)
+				for i, item := range related {
+					ts, parseErr := time.Parse(time.RFC3339Nano, item.stamp)
+					if parseErr != nil {
+						continue
+					}
+					if ts.After(cut) {
+						start = i
+						break
+					}
+				}
 			}
 		}
 	}

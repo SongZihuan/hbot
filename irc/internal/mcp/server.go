@@ -90,7 +90,7 @@ func New(p Provider) (*Server, error) {
 	srv := mcp.NewServer(&mcp.Implementation{Name: "hbot-irc", Version: "0.1.0"}, nil)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "send_message",
-		Description: "Send a private IRC message to a nickname. Use from_nick from the incoming irc event.",
+		Description: "Send a private IRC message to a nickname. Use from_nick from the incoming irc event. Fails if the server reports the target is missing or cannot receive the message.",
 	}, s.handleSendMessage)
 	if err := mcp.AddReceivingCustomMethod(srv, contract.MethodEventsList, s.handleEventsList); err != nil {
 		return nil, fmt.Errorf("irc: register %s: %w", contract.MethodEventsList, err)

@@ -28,6 +28,9 @@ type Config struct {
 	EventBufferSize int
 	// ReconnectFreq 是断线后重连间隔；<=0 时默认 2s。
 	ReconnectFreq time.Duration
+	// SendAckTimeout 是 PRIVMSG 写出后等待 401/404 等发送失败数字回复的窗口。
+	// 窗口内没有针对该目标的错误则视为发送成功；<=0 时默认 1s。
+	SendAckTimeout time.Duration
 	// Logger 可选；为空时使用 slog.Default。
 	Logger *slog.Logger
 }
@@ -47,6 +50,9 @@ func (c *Config) Validate() error {
 	}
 	if c.ReconnectFreq <= 0 {
 		c.ReconnectFreq = 2 * time.Second
+	}
+	if c.SendAckTimeout <= 0 {
+		c.SendAckTimeout = time.Second
 	}
 	return nil
 }
