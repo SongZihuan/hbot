@@ -42,6 +42,8 @@ type jobManager struct {
 	reserved int
 	// shuttingDown 标记主循环正在退出，不再提交新终态或创建新任务。
 	shuttingDown bool
+	// recovering 标记新一轮运行已开始但尚未完成重启恢复；期间旧工作协程不得提交终态。
+	recovering bool
 	// dbWG 跟踪进行中的存储事务，供退出前等待，不等待外部工具协程退出。
 	dbWG sync.WaitGroup
 }
@@ -71,20 +73,32 @@ func (m *jobManager) setWakeCallback(fn func()) {
 	m.onWake = fn
 }
 
-// resetForRun 在每次 [Engine.Run] 启动时复位退出标记并记录本次运行上下文。
+// resetForRun 在每次 [Engine.Run] 启动时记录本次运行上下文，并进入恢复阶段。
+//
+// 退出标记要等 [jobManager.endRecovery] 在重启恢复完成后才清除，避免上一轮被取消的工作协程
+// 在恢复之前把残留 running 任务写成 completed 或 failed，导致无法产生中断事件。
 func (m *jobManager) resetForRun(ctx context.Context) {
 	m.mu.Lock()
 	m.runCtx = ctx
+	m.recovering = true
+	m.mu.Unlock()
+}
+
+// endRecovery 在重启恢复完成后结束恢复阶段，允许后台任务提交终态。
+func (m *jobManager) endRecovery() {
+	m.mu.Lock()
+	m.recovering = false
 	m.shuttingDown = false
 	m.mu.Unlock()
 }
 
 // isStoppingLocked 判断引擎是否正在退出（调用方须持有 m.mu）。
 func (m *jobManager) isStoppingLocked() bool {
-	return m.shuttingDown || (m.runCtx != nil && m.runCtx.Err() != nil)
+	return m.shuttingDown || m.recovering || (m.runCtx != nil && m.runCtx.Err() != nil)
 }
 
-// recoverInterrupted 在启动时将残留 running 后台任务标记为已中断并原子写入待办队列。
+// recoverInterrupted 在启动时将残留 running 后台任务标记为已中断并原子写入待办队列，
+// 并在任务存储支持时补投此前未能送达待办队列的终态通知。
 func (m *jobManager) recoverInterrupted(ctx context.Context) error {
 	interrupted, newly, err := m.store.InterruptRunningJobs(ctx, time.Now().UTC())
 	if err != nil {
@@ -92,6 +106,13 @@ func (m *jobManager) recoverInterrupted(ctx context.Context) error {
 	}
 	if len(interrupted) > 0 {
 		m.logger.Warn("engine: recovered interrupted background jobs", "count", len(interrupted), "newly_notified", newly)
+	}
+	if syncer, ok := m.store.(jobNoticeSyncer); ok {
+		n, err := syncer.SyncJobNotices(ctx)
+		if err != nil {
+			return fmt.Errorf("engine: sync background job notices: %w", err)
+		}
+		newly += n
 	}
 	if newly > 0 && m.onWake != nil {
 		m.onWake()
@@ -123,7 +144,7 @@ func (m *jobManager) shutdown() {
 
 // execute 按有效超时策略执行单个工具调用并保证返回结果与 tool_call_id 配对。
 func (m *jobManager) execute(ctx context.Context, call ToolCall, ts Toolset, policy ToolTimeoutPolicy) ToolResult {
-	resolved, err := resolveToolCall(call, policy)
+	resolved, err := resolveToolCall(call, toolSpecByName(ts, call.Name), policy)
 	if err != nil {
 		return toolErrResult(call, err.Error())
 	}
@@ -290,13 +311,14 @@ func (m *jobManager) startBackground(ctx context.Context, in jobStartInput) (*jo
 	handle := &jobHandle{job: job, bg: in.bg, cancel: in.cancel}
 	if in.bg > 0 {
 		handle.timer = time.AfterFunc(in.bg, func() {
-			in.cancel()
+			// 先抢占 timed_out 终态，再取消工作协程，避免协程因取消先写入 failed 或 completed。
 			m.finalizeBackground(jobFinishInput{
 				handle:  handle,
 				status:  JobTimedOut,
 				content: fmt.Sprintf("后台任务 %s 超时（%s），已取消，副作用不确定。", handle.job.ID, in.bg),
 				isError: true,
 			})
+			in.cancel()
 		})
 	}
 	m.active[job.ID] = handle
@@ -351,9 +373,26 @@ func (m *jobManager) finalizeBackground(in jobFinishInput) {
 	})
 	if err != nil {
 		m.logger.Error("engine: complete background job failed", "job_id", finished.ID, "status", in.status, "err", err)
+		// 落盘失败时把句柄放回活跃表，任务在存储中仍为 running，允许 job__cancel 继续管理或稍后重试。
+		m.mu.Lock()
+		if !m.shuttingDown {
+			in.handle.finalized = false
+			m.active[in.handle.job.ID] = in.handle
+		}
+		m.mu.Unlock()
 		return
 	}
 	if newly && m.onWake != nil {
 		m.onWake()
 	}
+}
+
+// toolSpecByName 返回工具集中名为 name 的工具定义；未找到时返回零值定义。
+func toolSpecByName(ts Toolset, name string) ToolSpec {
+	for _, spec := range ts.ListTools() {
+		if spec.Name == name {
+			return spec
+		}
+	}
+	return ToolSpec{}
 }

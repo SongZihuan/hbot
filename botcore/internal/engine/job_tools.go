@@ -90,8 +90,9 @@ func (m *jobManager) callCancel(ctx context.Context, call ToolCall) ToolResult {
 		m.mu.Unlock()
 		return toolErrResult(call, "engine is shutting down")
 	}
+	// 仍在活跃表但已标记 finalized 的句柄，表示上一次取消已发出信号但终态落盘失败，允许重试落盘。
 	handle, ok := m.active[id]
-	if !ok || handle.finalized {
+	if !ok {
 		m.mu.Unlock()
 		job, err := m.store.GetJob(ctx, id)
 		if err != nil {
@@ -109,7 +110,9 @@ func (m *jobManager) callCancel(ctx context.Context, call ToolCall) ToolResult {
 	m.mu.Unlock()
 	defer m.dbWG.Done()
 
-	cancel()
+	if cancel != nil {
+		cancel()
+	}
 	msg := fmt.Sprintf("后台任务 %s 已被取消，副作用不确定。", id)
 	job, _, err := m.store.CompleteJob(context.Background(), JobCompleteInput{
 		ID:         id,
@@ -119,6 +122,10 @@ func (m *jobManager) callCancel(ctx context.Context, call ToolCall) ToolResult {
 		FinishedAt: time.Now().UTC(),
 	})
 	if err != nil {
+		// 取消信号已发出但终态未落盘，把句柄放回活跃表，便于再次调用 job__cancel 重试落盘。
+		m.mu.Lock()
+		m.active[id] = handle
+		m.mu.Unlock()
 		return toolErrResult(call, fmt.Sprintf("cancel job %s persist failed (signal sent, 副作用不确定): %v", id, err))
 	}
 	return toolJSONResult(call, job)

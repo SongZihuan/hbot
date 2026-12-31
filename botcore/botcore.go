@@ -257,3 +257,44 @@ func (s jobStoreWithTodo) InterruptRunningJobs(ctx context.Context, now time.Tim
 	}
 	return jobs, newly, nil
 }
+
+// SyncJobNotices 在启动时把 SQLite 中已结束（completed、failed、timed_out、interrupted）的后台任务通知
+// 幂等补投到自定义待办存储，修复上次转发失败或进程在转发前退出造成的通知缺失。
+//
+// 已被模型办完、放弃或推迟的通知仍保留在待办存储中，幂等键会阻止重复写入。
+func (s jobStoreWithTodo) SyncJobNotices(ctx context.Context) (int, error) {
+	jobs, err := s.ListJobs(ctx, "")
+	if err != nil {
+		return 0, err
+	}
+	newlyCount := 0
+	for _, job := range jobs {
+		switch job.Status {
+		case engine.JobCompleted, engine.JobFailed, engine.JobTimedOut, engine.JobInterrupted:
+		default:
+			continue
+		}
+		raw, _ := json.Marshal(map[string]any{
+			"job_id":    job.ID,
+			"tool_name": job.ToolName,
+			"status":    job.Status,
+			"is_error":  job.IsError,
+			"result":    job.Result,
+		})
+		_, newly, enqErr := s.todo.EnqueueObservation(ctx, engine.Observation{
+			EndpointID: "job",
+			EventID:    job.ID,
+			EventName:  "job." + string(job.Status),
+			Text:       fmt.Sprintf("background job %s %s (%s)", job.ID, job.Status, job.ToolName),
+			RawData:    raw,
+			Timestamp:  job.FinishedAt,
+		})
+		if enqErr != nil {
+			return newlyCount, enqErr
+		}
+		if newly {
+			newlyCount++
+		}
+	}
+	return newlyCount, nil
+}

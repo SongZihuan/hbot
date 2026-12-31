@@ -155,6 +155,11 @@ type jobHandle struct {
 	finalized bool
 }
 
+// jobNoticeSyncer 由可选的任务存储实现，用于在启动时把终态任务通知幂等补投到待办队列。
+type jobNoticeSyncer interface {
+	SyncJobNotices(ctx context.Context) (newly int, err error)
+}
+
 // jobStartInput 汇总创建并登记后台任务所需的参数。
 type jobStartInput struct {
 	// call 是已剥离超时控制参数的工具调用。
