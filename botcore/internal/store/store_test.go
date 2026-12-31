@@ -1,16 +1,17 @@
-package state
+package store
 
 import (
 	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/SongZihuan/hbot/botcore/internal/engine"
 )
 
-func TestSQLiteStoreV3Persistence(t *testing.T) {
+func TestStorePersistence(t *testing.T) {
 	dir := t.TempDir()
 	ctx := context.Background()
 
@@ -86,10 +87,6 @@ func TestSQLiteStoreV3Persistence(t *testing.T) {
 	if err := s.RecordInboxFailure(ctx, []int64{inboxID2}, "err-1", 2); err != nil {
 		t.Fatalf("RecordInboxFailure 1: %v", err)
 	}
-	unread, err := s.ListInbox(ctx, engine.InboxUnread, 10)
-	if err != nil || len(unread) != 2 {
-		t.Fatalf("expected 2 unread after 1 failure, got %+v err=%v", unread, err)
-	}
 	if err := s.RecordInboxFailure(ctx, []int64{inboxID2}, "err-2", 2); err != nil {
 		t.Fatalf("RecordInboxFailure 2: %v", err)
 	}
@@ -101,14 +98,27 @@ func TestSQLiteStoreV3Persistence(t *testing.T) {
 		t.Fatalf("MarkInboxRead: %v", err)
 	}
 
-	// Starlark 程序读写与版本递增。
-	ver1, err := s.PutProgram(ctx, "main", "def on_event(s, e): return []")
-	if err != nil || ver1 != 1 {
-		t.Fatalf("PutProgram v1: ver=%d err=%v", ver1, err)
+	// Memory 读写、编辑、追加与关键词检索。
+	if _, err := s.WriteMemory(ctx, "AGENTS.md", "# Rules\nAlways verify."); err != nil {
+		t.Fatalf("WriteMemory: %v", err)
 	}
-	ver2, err := s.PutProgram(ctx, "main", "def on_event(s, e): return [{'kind': 'think'}]")
-	if err != nil || ver2 != 2 {
-		t.Fatalf("PutProgram v2: ver=%d err=%v", ver2, err)
+	if _, err := s.EditMemory(ctx, engine.MemoryEditInput{Name: "AGENTS.md", OldText: "Always verify.", NewText: "Always verify thoroughly."}); err != nil {
+		t.Fatalf("EditMemory: %v", err)
+	}
+	if _, err := s.AppendMemory(ctx, "AGENTS.md", "Rule 2: concise."); err != nil {
+		t.Fatalf("AppendMemory: %v", err)
+	}
+	if _, err := s.WriteMemory(ctx, "../escape", "bad"); err == nil {
+		t.Fatal("expected path traversal rejection")
+	}
+
+	// Todo 增改完查与落盘 todo.json。
+	created, err := s.CreateTodo(ctx, engine.TodoCreateInput{Title: "Submit PR #12", NotifyTarget: "tg:1001"})
+	if err != nil {
+		t.Fatalf("CreateTodo: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, todoFileName)); err != nil {
+		t.Fatalf("todo.json missing: %v", err)
 	}
 
 	if err := s.Close(); err != nil {
@@ -134,15 +144,23 @@ func TestSQLiteStoreV3Persistence(t *testing.T) {
 	if err != nil || len(readItems) != 1 || readItems[0].ID != inboxID1 {
 		t.Fatalf("unexpected read inbox: %+v err=%v", readItems, err)
 	}
-	prog, err := s2.GetProgram(ctx, "main")
-	if err != nil || prog == nil || prog.Version != 2 || prog.Source != "def on_event(s, e): return [{'kind': 'think'}]" {
-		t.Fatalf("unexpected program: %+v err=%v", prog, err)
+	txt, err := s2.ReadMemory(ctx, "", []string{"AGENTS.md"})
+	if err != nil || !strings.Contains(txt, "Always verify thoroughly.") || !strings.Contains(txt, "Rule 2: concise.") {
+		t.Fatalf("unexpected memory content: %q err=%v", txt, err)
 	}
-	if err := s2.DeleteProgram(ctx, "main"); err != nil {
-		t.Fatalf("DeleteProgram: %v", err)
+	hits, err := s2.SearchMemory(ctx, "thoroughly", 5)
+	if err != nil || len(hits) != 1 || hits[0].Name != "AGENTS.md" {
+		t.Fatalf("unexpected memory search hits: %+v err=%v", hits, err)
 	}
-	prog, err = s2.GetProgram(ctx, "main")
-	if err != nil || prog != nil {
-		t.Fatalf("expected nil program after delete, got %+v err=%v", prog, err)
+	active, err := s2.ListTodos(ctx, "active")
+	if err != nil || len(active) != 1 || active[0].Title != "Submit PR #12" {
+		t.Fatalf("unexpected active todos: %+v err=%v", active, err)
+	}
+	if _, err := s2.CompleteTodo(ctx, created.ID, "merged"); err != nil {
+		t.Fatalf("CompleteTodo: %v", err)
+	}
+	active, err = s2.ListTodos(ctx, "active")
+	if err != nil || len(active) != 0 {
+		t.Fatalf("expected no active todos after complete, got %+v err=%v", active, err)
 	}
 }

@@ -2,14 +2,11 @@ package engine
 
 import (
 	"context"
-	"sort"
 	"time"
 )
 
 // runningThink 记录单个正在执行的思考协程句柄。
 type runningThink struct {
-	// model 是该思考任务使用的已注册模型名。
-	model string
 	// cancel 用于取消该思考协程的上下文。
 	cancel context.CancelFunc
 }
@@ -34,7 +31,7 @@ type taskTracker struct {
 	sources map[string]context.CancelFunc
 	// nextThinkID 单调递增，用于给每次思考分配唯一 ID。
 	nextThinkID uint64
-	// thinks 按 ThinkID 记录全部正在运行的思考协程，支持多模型并发与定向取消。
+	// thinks 按 ThinkID 记录全部正在运行的思考协程。
 	thinks map[uint64]*runningThink
 	// actions 按 CallID 记录全部尚未结算的活跃动作协程句柄。
 	actions map[string]*runningAction
@@ -59,29 +56,16 @@ func (t *taskTracker) startSource(id string, cancel context.CancelFunc) {
 }
 
 // startThink 登记新的思考协程并返回唯一递增 ThinkID。
-func (t *taskTracker) startThink(model string, cancel context.CancelFunc) uint64 {
+func (t *taskTracker) startThink(cancel context.CancelFunc) uint64 {
 	t.nextThinkID++
 	id := t.nextThinkID
-	t.thinks[id] = &runningThink{model: model, cancel: cancel}
+	t.thinks[id] = &runningThink{cancel: cancel}
 	return id
 }
 
 // isThinking 报告当前是否至少有一个活跃思考协程。
 func (t *taskTracker) isThinking() bool {
 	return len(t.thinks) > 0
-}
-
-// activeThinks 返回当前全部活跃思考任务的有序视图。
-func (t *taskTracker) activeThinks() []ThinkTaskView {
-	if len(t.thinks) == 0 {
-		return nil
-	}
-	out := make([]ThinkTaskView, 0, len(t.thinks))
-	for id, th := range t.thinks {
-		out = append(out, ThinkTaskView{ID: id, Model: th.model})
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
-	return out
 }
 
 // finishThink 结束匹配的思考协程。
@@ -97,22 +81,13 @@ func (t *taskTracker) finishThink(id uint64) bool {
 	return true
 }
 
-// cancelThink 在 id 为 0 时取消全部活跃思考协程，否则仅取消指定 ThinkID。
-func (t *taskTracker) cancelThink(id uint64) {
-	if id == 0 {
-		for tid, th := range t.thinks {
-			if th.cancel != nil {
-				th.cancel()
-			}
-			delete(t.thinks, tid)
-		}
-		return
-	}
-	if th, ok := t.thinks[id]; ok {
-		delete(t.thinks, id)
+// cancelAllThinks 取消并清空全部活跃思考协程。
+func (t *taskTracker) cancelAllThinks() {
+	for tid, th := range t.thinks {
 		if th.cancel != nil {
 			th.cancel()
 		}
+		delete(t.thinks, tid)
 	}
 }
 
@@ -179,7 +154,7 @@ func (t *taskTracker) cancelAll() {
 		}
 		delete(t.sources, id)
 	}
-	t.cancelThink(0)
+	t.cancelAllThinks()
 	for id, act := range t.actions {
 		if act.cancel != nil {
 			act.cancel()

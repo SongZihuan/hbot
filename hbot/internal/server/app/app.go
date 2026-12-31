@@ -15,10 +15,8 @@ import (
 	"github.com/SongZihuan/hbot/clock"
 	"github.com/SongZihuan/hbot/hbot/internal/server/bots"
 	"github.com/SongZihuan/hbot/hbot/internal/server/config"
-	"github.com/SongZihuan/hbot/notes"
 	"github.com/SongZihuan/hbot/secret"
 	"github.com/SongZihuan/hbot/telegram"
-	"github.com/SongZihuan/hbot/workboard"
 )
 
 // Version is injected at build time or defaults to dev.
@@ -156,28 +154,6 @@ func (a *App) buildBotInstance(bc config.BotConfig) (*botcore.Instance, error) {
 	}
 	botDir := a.cfg.BotDir(bc.ID)
 
-	if bc.Starter.NotesEnabled() {
-		notesSvc, err := notes.NewService(notes.Config{Dir: filepath.Join(botDir, "memory")})
-		if err != nil {
-			return nil, fmt.Errorf("app: bot %q init notes: %w", bc.ID, err)
-		}
-		notesSrv, err := notes.NewServer(notesSvc)
-		if err != nil {
-			return nil, fmt.Errorf("app: bot %q init notes mcp: %w", bc.ID, err)
-		}
-		opts = append(opts, botcore.WithEmbeddedMCP("notes", notesSrv))
-	}
-	if bc.Starter.WorkboardEnabled() {
-		wbSvc, err := workboard.NewService(workboard.Config{Path: filepath.Join(botDir, "workboard.json")})
-		if err != nil {
-			return nil, fmt.Errorf("app: bot %q init workboard: %w", bc.ID, err)
-		}
-		wbSrv, err := workboard.NewServer(wbSvc)
-		if err != nil {
-			return nil, fmt.Errorf("app: bot %q init workboard mcp: %w", bc.ID, err)
-		}
-		opts = append(opts, botcore.WithEmbeddedMCP("workboard", wbSrv))
-	}
 	if bc.Starter.ClockEnabled() {
 		clockSvc, err := clock.NewService(clock.Config{Path: filepath.Join(botDir, "clock.json")})
 		if err != nil {
@@ -238,7 +214,6 @@ func (a *App) buildBotInstance(bc config.BotConfig) (*botcore.Instance, error) {
 		TimelineLimit:    bc.TimelineLimit,
 		CompactThreshold: bc.CompactThreshold,
 		PollInterval:     pollInterval,
-		DisableSelfMount: bc.DisableSelfMount,
 		LLM:              llmCfg,
 	}, opts...)
 	if err != nil {
@@ -248,8 +223,6 @@ func (a *App) buildBotInstance(bc config.BotConfig) (*botcore.Instance, error) {
 		"bot_id", bc.ID,
 		"provider", llmCfg.Provider,
 		"model", llmCfg.Model,
-		"notes", bc.Starter.NotesEnabled(),
-		"workboard", bc.Starter.WorkboardEnabled(),
 		"clock", bc.Starter.ClockEnabled(),
 		"telegram", bc.Telegram.Enabled,
 		"endpoints", len(bc.Endpoints),

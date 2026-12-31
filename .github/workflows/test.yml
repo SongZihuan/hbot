@@ -39,10 +39,6 @@ jobs:
             secret/go.sum
             telegram/go.mod
             telegram/go.sum
-            notes/go.mod
-            notes/go.sum
-            workboard/go.mod
-            workboard/go.sum
             clock/go.mod
             clock/go.sum
             hbot/go.mod
@@ -120,16 +116,6 @@ jobs:
         with:
           version: v2.16.0
           working-directory: telegram
-      - name: 运行 notes 代码检查
-        uses: golangci/golangci-lint-action@v10.0.0
-        with:
-          version: v2.16.0
-          working-directory: notes
-      - name: 运行 workboard 代码检查
-        uses: golangci/golangci-lint-action@v10.0.0
-        with:
-          version: v2.16.0
-          working-directory: workboard
       - name: 运行 clock 代码检查
         uses: golangci/golangci-lint-action@v10.0.0
         with:
@@ -137,7 +123,7 @@ jobs:
           working-directory: clock
       - name: 运行平级子系统测试与构建
         run: |
-          for module in secret telegram notes workboard clock; do
+          for module in secret telegram clock; do
             (cd "$module" && go test ./... && go build ./...)
           done
       - name: 复查 Go 工作区同步

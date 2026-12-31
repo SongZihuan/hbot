@@ -58,8 +58,6 @@ type Config struct {
 	DataDir string
 	// SystemPrompt 是宿主侧系统提示。
 	SystemPrompt string
-	// ProgramSource 是初始 Starlark 编排程序源码；为空时使用内置默认策略。
-	ProgramSource string
 	// ActionTimeout 是单个动作协程的最大执行时间；<=0 时默认 2 分钟。
 	ActionTimeout time.Duration
 	// MaxSteps 映射为模型层带外调用窗口限制；<=0 表示不限制。
@@ -78,8 +76,6 @@ type Config struct {
 	MaxToolOutputBytes int
 	// MaxInboxAttempts 是未读事件失败重试上限；<=0 时默认 3。
 	MaxInboxAttempts int
-	// DisableSelfMount 为 true 时禁止模型自行替换编排程序。
-	DisableSelfMount bool
 	// LLM 配置主推理模型。
 	LLM LLMConfig
 }

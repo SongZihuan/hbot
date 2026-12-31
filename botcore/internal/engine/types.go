@@ -203,14 +203,74 @@ type CursorRecord struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-// ProgramRecord 对应持久化 Starlark 编排程序记录。
-type ProgramRecord struct {
-	// Name 是程序名（默认主程序为 "main"）。
+// MemoryHit 描述一次关键词记忆检索命中项。
+type MemoryHit struct {
+	// Name 是命中的记忆文件名。
 	Name string `json:"name"`
-	// Source 是 Starlark 源码。
-	Source string `json:"source"`
-	// Version 每次更新自增。
-	Version int `json:"version"`
-	// UpdatedAt 是最近更新时间。
+	// Score 是命中的关键词计数得分。
+	Score int `json:"score"`
+	// Content 是去除首尾空白后的记忆正文。
+	Content string `json:"content"`
+}
+
+// MemoryEditInput 描述一次记忆片段精确替换输入。
+type MemoryEditInput struct {
+	// Name 是目标记忆文件名。
+	Name string `json:"name"`
+	// OldText 是待替换的原始精确文本。
+	OldText string `json:"old_text"`
+	// NewText 是替换后的新文本。
+	NewText string `json:"new_text"`
+}
+
+// TodoItem 描述一条持久化待办任务卡片。
+type TodoItem struct {
+	// ID 是任务唯一标识。
+	ID string `json:"id"`
+	// Title 是任务简短标题。
+	Title string `json:"title"`
+	// Status 是任务状态（doing、waiting、blocked、done）。
+	Status string `json:"status"`
+	// WaitingFor 记录当前等待的外部回调或条件。
+	WaitingFor string `json:"waiting_for,omitempty"`
+	// NotifyTarget 记录任务完成后的通知目标。
+	NotifyTarget string `json:"notify_target,omitempty"`
+	// Notes 是任务补充说明。
+	Notes string `json:"notes,omitempty"`
+	// CreatedAt 是任务创建时间。
+	CreatedAt time.Time `json:"created_at"`
+	// UpdatedAt 是任务最近更新时间。
 	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// TodoCreateInput 描述新建待办任务的入参。
+type TodoCreateInput struct {
+	// ID 可选；为空时由存储层自动生成递增 ID。
+	ID string `json:"id,omitempty"`
+	// Title 是任务简短标题；必填。
+	Title string `json:"title"`
+	// Status 是初始状态；为空时默认 doing。
+	Status string `json:"status,omitempty"`
+	// WaitingFor 记录当前等待的外部回调或条件。
+	WaitingFor string `json:"waiting_for,omitempty"`
+	// NotifyTarget 记录任务完成后的通知目标。
+	NotifyTarget string `json:"notify_target,omitempty"`
+	// Notes 是任务补充说明。
+	Notes string `json:"notes,omitempty"`
+}
+
+// TodoUpdateInput 描述更新既有待办任务的补丁入参；nil 字段保持不变。
+type TodoUpdateInput struct {
+	// ID 是目标任务 ID；必填。
+	ID string `json:"id"`
+	// Title 可选，更新任务标题。
+	Title *string `json:"title,omitempty"`
+	// Status 可选，更新任务状态。
+	Status *string `json:"status,omitempty"`
+	// WaitingFor 可选，更新等待条件。
+	WaitingFor *string `json:"waiting_for,omitempty"`
+	// NotifyTarget 可选，更新通知目标。
+	NotifyTarget *string `json:"notify_target,omitempty"`
+	// Notes 可选，更新补充说明。
+	Notes *string `json:"notes,omitempty"`
 }

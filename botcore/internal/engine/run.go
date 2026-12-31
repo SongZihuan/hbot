@@ -2,11 +2,14 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
-	"strings"
 	"sync"
 	"time"
 )
+
+// maxSleepGateRejects 限制休眠门禁连续驳回次数，防止模型反复漏确认导致死循环。
+const maxSleepGateRejects = 2
 
 // runContext 是单次 [Engine.Run] 现场装配的运行上下文。
 //
@@ -74,71 +77,100 @@ func (rc *runContext) run(ctx context.Context) error {
 	}
 }
 
-// handleEvent 在单协程主循环内串行归约状态，并应用 [Program] 返回的指令。
-func (rc *runContext) handleEvent(ctx context.Context, ev Event) {
-	if !rc.reduceEvent(ctx, &ev) {
-		return
-	}
-	dirs, err := rc.e.program.Decide(rc.stateView(), ev)
-	if err != nil {
-		rc.e.logger.Error("engine: program decide failed", "kind", ev.Kind, "err", err)
-		return
-	}
-	for _, d := range dirs {
-		rc.applyDirective(ctx, d)
-	}
+// isIdle 报告当前是否既没有活跃思考也没有活跃动作。
+func (rc *runContext) isIdle() bool {
+	return !rc.track.isThinking() && rc.track.activeActionCount() == 0
 }
 
-// reduceEvent 根据事件类型归约状态；返回 false 表示重复、过期或未知事件应忽略。
-func (rc *runContext) reduceEvent(ctx context.Context, ev *Event) bool {
+// handleEvent 在单协程主循环内按确定性 O/T/A 状态机串行处理每条事件。
+func (rc *runContext) handleEvent(ctx context.Context, ev Event) {
 	switch ev.Kind {
 	case EventExternal:
-		id, newly, err := rc.e.inbox.receive(ctx, ev.Obs)
-		if err != nil {
-			rc.e.logger.Error("engine: receive observation failed", "endpoint", ev.Obs.EndpointID, "err", err)
-			return false
-		}
-		if !newly {
-			return false
-		}
-		ev.InboxID = id
-		return true
+		rc.handleExternal(ctx, ev)
 	case EventThinkDone:
-		if !rc.track.finishThink(ev.ThinkID) {
-			return false
-		}
-		pending := rc.e.inbox.pendingObs()
-		if err := rc.e.timeline.commitThink(ctx, pending, ev.Thought, ev.ToolCalls); err != nil {
-			rc.e.logger.Error("engine: commit think failed", "err", err)
-		} else {
-			rc.e.inbox.clearPending()
-		}
-		if len(ev.ToolCalls) > 0 {
-			rc.gateRejects = 0
-		}
-		return true
+		rc.handleThinkDone(ctx, ev)
 	case EventThinkFailed:
-		if !rc.track.finishThink(ev.ThinkID) {
-			return false
-		}
-		rc.e.logger.Error("engine: think failed", "bot_id", rc.e.cfg.BotID, "err", ev.Err)
-		if err := rc.e.inbox.recordFailure(context.Background(), ev.Err); err != nil {
-			rc.e.logger.Warn("engine: record inbox failure failed", "err", err)
-		}
-		return true
+		rc.handleThinkFailed(ev)
 	case EventActionDone, EventActionFailed:
-		return rc.reduceActionFinished(ctx, *ev)
+		rc.handleActionFinished(ctx, ev)
 	case EventInternal:
-		return true
-	default:
-		return false
+		rc.handleInternal(ctx, ev)
 	}
 }
 
-// reduceActionFinished 结算已完成或失败的动作协程并写入时间线。
-func (rc *runContext) reduceActionFinished(ctx context.Context, ev Event) bool {
+// handleExternal 幂等落盘外部观察，并在引擎空闲时唤醒思考。
+func (rc *runContext) handleExternal(ctx context.Context, ev Event) {
+	id, newly, err := rc.e.inbox.receive(ctx, ev.Obs)
+	if err != nil {
+		rc.e.logger.Error("engine: receive observation failed", "endpoint", ev.Obs.EndpointID, "err", err)
+		return
+	}
+	if !newly {
+		return
+	}
+	ev.InboxID = id
+	if rc.isIdle() {
+		rc.spawnThink(ctx)
+	}
+}
+
+// handleThinkDone 结算思考协程并派发工具调用、执行休眠门禁或触发滚动压缩。
+func (rc *runContext) handleThinkDone(ctx context.Context, ev Event) {
+	if !rc.track.finishThink(ev.ThinkID) {
+		return
+	}
+	pending := rc.e.inbox.pendingObs()
+	if err := rc.e.timeline.commitThink(ctx, pending, ev.Thought, ev.ToolCalls); err != nil {
+		rc.e.logger.Error("engine: commit think failed", "err", err)
+	} else {
+		rc.e.inbox.clearPending()
+	}
+	if len(ev.ToolCalls) > 0 {
+		rc.gateRejects = 0
+		for _, tc := range ev.ToolCalls {
+			rc.spawnAction(ctx, tc)
+		}
+		return
+	}
+	if unread := rc.e.inbox.unreadIDs(); len(unread) > 0 && rc.gateRejects < maxSleepGateRejects {
+		rc.gateRejects++
+		if err := rc.e.timeline.appendNote(ctx, formatSleepGateNote(unread)); err != nil {
+			rc.e.logger.Error("engine: append sleep gate note failed", "err", err)
+		}
+		rc.spawnThink(ctx)
+		return
+	}
+	if len(rc.e.inbox.pendingObs()) > 0 {
+		rc.spawnThink(ctx)
+		return
+	}
+	rc.gateRejects = 0
+	rc.e.timeline.compact(ctx, rc.e.model)
+}
+
+// formatSleepGateNote 构造提醒模型确认未读事件的休眠门禁提示。
+func formatSleepGateNote(unread []int64) string {
+	return fmt.Sprintf(
+		"%s\nUnread inbox events remain unacknowledged: %v. Call %s with their inbox_id before finishing.",
+		SleepGateMarker, unread, ToolInboxMarkRead,
+	)
+}
+
+// handleThinkFailed 结算失败思考并记录未读事件失败次数。
+func (rc *runContext) handleThinkFailed(ev Event) {
+	if !rc.track.finishThink(ev.ThinkID) {
+		return
+	}
+	rc.e.logger.Error("engine: think failed", "bot_id", rc.e.cfg.BotID, "err", ev.Err)
+	if err := rc.e.inbox.recordFailure(context.Background(), ev.Err); err != nil {
+		rc.e.logger.Warn("engine: record inbox failure failed", "err", err)
+	}
+}
+
+// handleActionFinished 结算已完成或失败的动作协程，全部汇聚后触发下一轮思考。
+func (rc *runContext) handleActionFinished(ctx context.Context, ev Event) {
 	if !rc.track.finishAction(ev.CallID) {
-		return false
+		return
 	}
 	tr := ev.Result
 	if tr.ToolCallID == "" {
@@ -154,42 +186,26 @@ func (rc *runContext) reduceActionFinished(ctx context.Context, ev Event) bool {
 	if err := rc.e.timeline.appendToolResult(ctx, tr); err != nil {
 		rc.e.logger.Error("engine: append tool result failed", "tool", tr.Name, "err", err)
 	}
-	return true
+	if rc.isIdle() {
+		rc.spawnThink(ctx)
+	}
 }
 
-// applyDirective 执行 [Program] 返回的单条编排指令。
-func (rc *runContext) applyDirective(ctx context.Context, d Directive) {
-	switch d.Kind {
-	case DirectiveCancelThink:
-		rc.track.cancelThink(d.ThinkID)
-	case DirectiveCancelAction:
-		rc.cancelAndRecordAction(ctx, d.CallID)
-	case DirectiveAck:
-		if err := rc.e.inbox.markRead(ctx, d.InboxIDs); err != nil {
-			rc.e.logger.Warn("engine: mark inbox read failed", "err", err)
+// handleInternal 处理自举 kick 与动作超时事件。
+func (rc *runContext) handleInternal(ctx context.Context, ev Event) {
+	switch ev.Name {
+	case EventNameKick:
+		if rc.isIdle() && (len(rc.e.inbox.unreadIDs()) > 0 || len(rc.e.inbox.pendingObs()) > 0) {
+			rc.spawnThink(ctx)
 		}
-	case DirectiveNote:
-		if strings.Contains(d.Text, SleepGateMarker) {
-			rc.gateRejects++
-		}
-		if err := rc.e.timeline.appendNote(ctx, d.Text); err != nil {
-			rc.e.logger.Error("engine: append note failed", "err", err)
-		}
-	case DirectiveAct:
-		rc.spawnAction(ctx, d.Toolset, ToolCall{ID: d.CallID, Name: d.Tool, Arguments: d.Args})
-	case DirectiveThink:
-		rc.spawnThink(ctx, d.Model)
-	case DirectiveEmit:
-		rc.enqueueEvent(Event{Kind: EventInternal, Name: d.EventName, Text: d.Text})
-	case DirectiveCompact:
-		rc.gateRejects = 0
-		if _, m, ok := rc.e.resolveModel(""); ok {
-			rc.e.timeline.compact(ctx, m)
+	case EventNameActionTimeout:
+		if ev.CallID != "" {
+			rc.cancelAndRecordAction(ctx, ev.CallID)
 		}
 	}
 }
 
-// cancelAndRecordAction 取消目标动作协程并立刻落盘中断结果，防止挂死工具卡住屏障。
+// cancelAndRecordAction 取消目标动作协程并立刻落盘中断结果，汇聚后继续思考。
 func (rc *runContext) cancelAndRecordAction(ctx context.Context, callID string) {
 	toolName, ok := rc.track.cancelAction(callID)
 	if !ok {
@@ -204,11 +220,8 @@ func (rc *runContext) cancelAndRecordAction(ctx context.Context, callID string) 
 	if err := rc.e.timeline.appendToolResult(ctx, tr); err != nil {
 		rc.e.logger.Error("engine: append cancelled tool result failed", "call_id", callID, "err", err)
 	}
-	ev := Event{Kind: EventActionFailed, CallID: callID, ToolName: toolName, Result: tr, Err: tr.Content}
-	if dirs, err := rc.e.program.Decide(rc.stateView(), ev); err == nil {
-		for _, d := range dirs {
-			rc.applyDirective(ctx, d)
-		}
+	if rc.isIdle() {
+		rc.spawnThink(ctx)
 	}
 }
 
@@ -225,21 +238,16 @@ func (rc *runContext) spawnSource(ctx context.Context, id string, src EventSourc
 	}()
 }
 
-// spawnThink 按 modelName 派生无状态思考协程；并发与否交由 [Program] 决策。
-func (rc *runContext) spawnThink(ctx context.Context, modelName string) {
-	resolved, model, ok := rc.e.resolveModel(modelName)
-	if !ok {
-		rc.e.logger.Warn("engine: unknown model requested", "model", modelName)
-		return
-	}
+// spawnThink 组装当前只读上下文快照并派生无状态思考协程。
+func (rc *runContext) spawnThink(ctx context.Context) {
 	req, err := rc.e.timeline.build(ctx, rc.e.inbox.pendingObs(), rc.e.listTools())
 	if err != nil {
 		rc.e.logger.Error("engine: build think request failed", "err", err)
 		return
 	}
 	thinkCtx, cancel := context.WithCancel(ctx)
-	thinkID := rc.track.startThink(resolved, cancel)
-	in := thinkWorkerInput{ThinkID: thinkID, ModelName: resolved, Req: req, Model: model, Sink: rc.sink()}
+	thinkID := rc.track.startThink(cancel)
+	in := thinkWorkerInput{ThinkID: thinkID, Req: req, Model: rc.e.model, Sink: rc.sink()}
 	rc.wg.Add(1)
 	go func() {
 		defer rc.wg.Done()
@@ -248,31 +256,17 @@ func (rc *runContext) spawnThink(ctx context.Context, modelName string) {
 	}()
 }
 
-// spawnAction 按 toolsetName 或工具名路由并派生无状态动作协程。
-func (rc *runContext) spawnAction(ctx context.Context, toolsetName string, call ToolCall) {
+// spawnAction 按工具名路由并派生无状态动作协程。
+func (rc *runContext) spawnAction(ctx context.Context, call ToolCall) {
 	actCtx, cancel := context.WithCancel(ctx)
 	rc.track.startAction(call.ID, call.Name, cancel)
-	in := actionWorkerInput{Call: call, Toolset: rc.e.resolveToolset(toolsetName, call.Name), Sink: rc.sink()}
+	in := actionWorkerInput{Call: call, Toolset: rc.e.resolveToolset(call.Name), Sink: rc.sink()}
 	rc.wg.Add(1)
 	go func() {
 		defer rc.wg.Done()
 		defer cancel()
 		runActionWorker(actCtx, in)
 	}()
-}
-
-// stateView 构造传给 [Program.Decide] 的只读状态视图。
-func (rc *runContext) stateView() StateView {
-	return StateView{
-		Now:           time.Now().Format(time.RFC3339),
-		BotID:         rc.e.cfg.BotID,
-		Thinking:      rc.track.isThinking(),
-		ActiveThinks:  rc.track.activeThinks(),
-		ActiveActions: rc.track.activeActionCount(),
-		UnreadIDs:     rc.e.inbox.unreadIDs(),
-		PendingCount:  len(rc.e.inbox.pendingObs()),
-		GateRejects:   rc.gateRejects,
-	}
 }
 
 // enqueueEvent 非阻塞投递内部事件，避免自投递死锁。
@@ -307,8 +301,6 @@ func runSourceWorker(ctx context.Context, in sourceWorkerInput) {
 type thinkWorkerInput struct {
 	// ThinkID 用于主循环丢弃已取消的过期思考结果。
 	ThinkID uint64
-	// ModelName 是本次调用的模型注册名。
-	ModelName string
 	// Req 是本轮只读思考上下文快照。
 	Req ThinkRequest
 	// Model 是无状态推理模型端口。
@@ -321,13 +313,12 @@ type thinkWorkerInput struct {
 func runThinkWorker(ctx context.Context, in thinkWorkerInput) {
 	resp, err := in.Model.Generate(ctx, in.Req)
 	if err != nil {
-		in.Sink(ctx, Event{Kind: EventThinkFailed, ThinkID: in.ThinkID, Model: in.ModelName, Err: err.Error()})
+		in.Sink(ctx, Event{Kind: EventThinkFailed, ThinkID: in.ThinkID, Err: err.Error()})
 		return
 	}
 	in.Sink(ctx, Event{
 		Kind:      EventThinkDone,
 		ThinkID:   in.ThinkID,
-		Model:     in.ModelName,
 		Thought:   resp.Content,
 		ToolCalls: resp.ToolCalls,
 	})
@@ -337,7 +328,7 @@ func runThinkWorker(ctx context.Context, in thinkWorkerInput) {
 type actionWorkerInput struct {
 	// Call 是待执行的工具调用。
 	Call ToolCall
-	// Toolset 是根据指令或工具名解析出的目标工具集。
+	// Toolset 是根据工具名解析出的目标工具集。
 	Toolset Toolset
 	// Sink 是回传执行结果的只写投递口。
 	Sink EventSink

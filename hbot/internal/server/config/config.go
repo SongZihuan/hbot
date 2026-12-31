@@ -49,19 +49,16 @@ type BotConfig struct {
 	TimelineLimit    int              `koanf:"timeline_limit" yaml:"timeline_limit,omitempty"`
 	CompactThreshold int              `koanf:"compact_threshold" yaml:"compact_threshold,omitempty"`
 	PollInterval     string           `koanf:"poll_interval" yaml:"poll_interval,omitempty"`
-	DisableSelfMount bool             `koanf:"disable_self_mount" yaml:"disable_self_mount,omitempty"`
 	LLM              LLMConfig        `koanf:"llm" yaml:"llm"`
 	Starter          StarterMCPConfig `koanf:"starter" yaml:"starter,omitempty"`
 	Telegram         TelegramConfig   `koanf:"telegram" yaml:"telegram,omitempty"`
 	Endpoints        []EndpointConfig `koanf:"endpoints" yaml:"endpoints,omitempty"`
 }
 
-// StarterMCPConfig toggles the built-in replaceable starter MCP servers (notes, workboard, clock).
+// StarterMCPConfig toggles the built-in replaceable starter MCP servers (clock).
 // Nil fields default to true.
 type StarterMCPConfig struct {
-	Notes     *bool `koanf:"notes" yaml:"notes,omitempty"`
-	Workboard *bool `koanf:"workboard" yaml:"workboard,omitempty"`
-	Clock     *bool `koanf:"clock" yaml:"clock,omitempty"`
+	Clock *bool `koanf:"clock" yaml:"clock,omitempty"`
 }
 
 func boolDefaultTrue(p *bool) bool {
@@ -70,12 +67,6 @@ func boolDefaultTrue(p *bool) bool {
 	}
 	return *p
 }
-
-// NotesEnabled reports whether the embedded notes MCP server should be mounted.
-func (s StarterMCPConfig) NotesEnabled() bool { return boolDefaultTrue(s.Notes) }
-
-// WorkboardEnabled reports whether the embedded workboard MCP server should be mounted.
-func (s StarterMCPConfig) WorkboardEnabled() bool { return boolDefaultTrue(s.Workboard) }
 
 // ClockEnabled reports whether the embedded clock MCP server should be mounted.
 func (s StarterMCPConfig) ClockEnabled() bool { return boolDefaultTrue(s.Clock) }
@@ -150,7 +141,7 @@ func DefaultConfig(homeDir string) Config {
 		Bots: []BotConfig{
 			{
 				ID:               "default",
-				SystemPrompt:     "You are a concise, reliable digital teammate. Track ongoing cross-channel work on your workboard, keep long-term rules/notes updated, and confirm delivered events via inbox__mark_read before sleeping.",
+				SystemPrompt:     "You are a concise, reliable digital teammate. Track ongoing cross-channel tasks via todo__*, keep long-term rules/knowledge updated via memory__*, and confirm delivered events via inbox__mark_read before sleeping.",
 				MaxSteps:         32,
 				TimelineLimit:    40,
 				CompactThreshold: 50,
