@@ -47,6 +47,7 @@ func (e *Engine) runLoop(ctx context.Context) error {
 
 	var failCount int
 	var compactedIdle bool
+	var prevWoken map[string]struct{}
 	for ctx.Err() == nil {
 		e.drainWake()
 		pending, err := e.todo.listPending(ctx)
@@ -61,6 +62,7 @@ func (e *Engine) runLoop(ctx context.Context) error {
 		}
 		if len(pending) == 0 {
 			failCount = 0
+			prevWoken = nil
 			if !compactedIdle {
 				e.timeline.compact(ctx, e.model)
 				compactedIdle = true
@@ -69,7 +71,8 @@ func (e *Engine) runLoop(ctx context.Context) error {
 			continue
 		}
 		compactedIdle = false
-		if err := e.runStep(ctx, pending); err != nil {
+		reminded := unhandledTodoIDs(pending, prevWoken)
+		if err := e.runStep(ctx, pending, reminded); err != nil {
 			if ctx.Err() != nil {
 				return nil
 			}
@@ -78,6 +81,7 @@ func (e *Engine) runLoop(ctx context.Context) error {
 			waitBackoff(ctx, e.backoffDuration(failCount))
 			continue
 		}
+		prevWoken = wokenTodoIDs(pending)
 		failCount = 0
 	}
 	return nil
@@ -112,9 +116,17 @@ func (e *Engine) startSources(ctx context.Context) func() {
 
 // runStep 同步执行一次思考，持久化助手消息后按序串行执行工具并落盘结果。
 //
+// 参数：
+//   - pending：本轮从存储读取的活跃待办列表。
+//   - reminded：上一轮已唤醒但仍未处理、本轮需附带明确提醒的待办 ID 集合。
+//
 // 时间线持久化失败时立即返回，不执行对应工具，也不追加无法配对的工具结果。
-func (e *Engine) runStep(ctx context.Context, pending []TodoItem) error {
-	req, err := e.timeline.build(ctx, pending, e.listTools())
+func (e *Engine) runStep(ctx context.Context, pending []TodoItem, reminded map[string]struct{}) error {
+	req, err := e.timeline.build(ctx, thinkBuildInput{
+		pending:  pending,
+		reminded: reminded,
+		tools:    e.listTools(),
+	})
 	if err != nil {
 		return fmt.Errorf("build request: %w", err)
 	}
@@ -132,6 +144,41 @@ func (e *Engine) runStep(ctx context.Context, pending []TodoItem) error {
 		return nil
 	}
 	return e.runToolCalls(ctx, resp.ToolCalls)
+}
+
+// wokenTodoIDs 收集本轮实际展示给模型的待办 ID 集合（最多 [maxPromptTodos] 条）。
+//
+// 供主循环在下一轮结束检查时识别哪些被唤醒的待办仍既未完成也未挂 cron 延后。
+func wokenTodoIDs(pending []TodoItem) map[string]struct{} {
+	limit := min(len(pending), maxPromptTodos)
+	if limit == 0 {
+		return nil
+	}
+	ids := make(map[string]struct{}, limit)
+	for _, item := range pending[:limit] {
+		ids[item.ID] = struct{}{}
+	}
+	return ids
+}
+
+// unhandledTodoIDs 筛选上一轮已唤醒且当前仍处于 pending 状态的待办 ID 集合。
+//
+// 这类待办不会被扣留、丢弃或转死信，而是在下一轮上下文中附带明确提醒。
+func unhandledTodoIDs(pending []TodoItem, prevWoken map[string]struct{}) map[string]struct{} {
+	if len(prevWoken) == 0 || len(pending) == 0 {
+		return nil
+	}
+	var out map[string]struct{}
+	for _, item := range pending {
+		if _, ok := prevWoken[item.ID]; !ok {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]struct{})
+		}
+		out[item.ID] = struct{}{}
+	}
+	return out
 }
 
 // runToolCalls 在同一助手步内串行执行工具调用；一旦收到新事件触发突发思考，

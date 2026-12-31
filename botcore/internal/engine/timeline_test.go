@@ -24,7 +24,7 @@ func TestTimelineBuildCommitAndCompact(t *testing.T) {
 		EventID:   "e1",
 		Status:    TodoPending,
 	}}
-	res, err := mgr.build(ctx, pending, []ToolSpec{{Name: "t"}})
+	res, err := mgr.build(ctx, thinkBuildInput{pending: pending, tools: []ToolSpec{{Name: "t"}}})
 	if err != nil || !strings.Contains(res.System, "role") || len(res.Messages) != 1 ||
 		!strings.Contains(res.Messages[0].Content, "id=T1") ||
 		!strings.Contains(res.Messages[0].Content, "full body") {
@@ -63,5 +63,44 @@ func TestTimelineBuildCommitAndCompact(t *testing.T) {
 	}})
 	if st.sum == nil || st.sum.Summary != "compact-ok" {
 		t.Fatalf("expected compacted summary, got %+v", st.sum)
+	}
+}
+
+func TestFormatPendingTodosReminder(t *testing.T) {
+	ctx := context.Background()
+	st := newMemStore()
+	mgr := newTimelineManager(timelineConfig{systemPrompt: "role"}, st, nil)
+
+	pending := []TodoItem{
+		{ID: "T1", Title: "still pending", Status: TodoPending},
+		{ID: "T2", Title: "fresh item", Status: TodoPending},
+	}
+	reminded := map[string]struct{}{"T1": {}}
+	req, err := mgr.build(ctx, thinkBuildInput{pending: pending, reminded: reminded})
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	if len(req.Messages) != 1 {
+		t.Fatalf("expected 1 message, got %+v", req.Messages)
+	}
+	content := req.Messages[0].Content
+	t1Pos := strings.Index(content, "[todo id=T1]")
+	t2Pos := strings.Index(content, "[todo id=T2]")
+	if t1Pos < 0 || t2Pos <= t1Pos {
+		t.Fatalf("unexpected todo ordering: %q", content)
+	}
+	if !strings.Contains(content[t1Pos:t2Pos], unhandledTodoReminder) {
+		t.Fatalf("expected reminder for T1, got %q", content)
+	}
+	if strings.Contains(content[t2Pos:], unhandledTodoReminder) {
+		t.Fatalf("expected no reminder for T2, got %q", content)
+	}
+
+	// commitThink 落盘的待办快照不包含临时提醒文案，避免污染持久时间线。
+	if err := mgr.commitThink(ctx, pending, "note", nil); err != nil {
+		t.Fatalf("commitThink: %v", err)
+	}
+	if len(st.msgs) == 0 || strings.Contains(st.msgs[0].Content, unhandledTodoReminder) {
+		t.Fatalf("expected persisted snapshot without transient reminder, got %+v", st.msgs)
 	}
 }
