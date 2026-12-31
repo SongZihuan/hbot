@@ -26,11 +26,13 @@ func (e *Engine) runLoop(ctx context.Context) error {
 	e.jobs.resetForRun(ctx)
 	defer e.jobs.shutdown()
 	if err := e.jobs.recoverInterrupted(ctx); err != nil {
+		e.jobs.endRecovery()
 		if ctx.Err() != nil {
 			return nil
 		}
 		return err
 	}
+	e.jobs.endRecovery()
 	if _, err := e.todo.listPending(ctx); err != nil {
 		if ctx.Err() != nil {
 			return nil

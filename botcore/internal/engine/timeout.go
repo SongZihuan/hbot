@@ -137,8 +137,9 @@ type resolvedToolCall struct {
 
 // resolveToolCall 从工具调用参数中解析可选的超时覆盖值并校验上限。
 //
-// 校验通过后，会将控制字段从传给底层工具的 JSON 参数中剥离。
-func resolveToolCall(call ToolCall, policy ToolTimeoutPolicy) (resolvedToolCall, error) {
+// 若工具自身的 InputSchema 已定义 foreground_timeout 或 background_timeout，该字段视为工具自己的参数，
+// 不作为引擎控制字段解析或剥离。校验通过后，会将控制字段从传给底层工具的 JSON 参数中剥离。
+func resolveToolCall(call ToolCall, spec ToolSpec, policy ToolTimeoutPolicy) (resolvedToolCall, error) {
 	out := resolvedToolCall{
 		call: call,
 		fg:   policy.DefaultForeground,
@@ -154,11 +155,22 @@ func resolveToolCall(call ToolCall, policy ToolTimeoutPolicy) (resolvedToolCall,
 		return out, nil
 	}
 
-	fg, fgChanged, err := extractForegroundOverride(obj, policy)
-	if err != nil {
-		return resolvedToolCall{}, err
+	var fg, bg time.Duration
+	var fgChanged, bgChanged bool
+	var err error
+	if schemaDeclaresProperty(spec.InputSchema, paramForegroundTimeout) {
+		fg = policy.DefaultForeground
+	} else {
+		fg, fgChanged, err = extractForegroundOverride(obj, policy)
+		if err != nil {
+			return resolvedToolCall{}, err
+		}
 	}
-	bg, bgChanged, err := extractBackgroundOverride(obj, policy)
+	if schemaDeclaresProperty(spec.InputSchema, paramBackgroundTimeout) {
+		bg = policy.DefaultBackground
+	} else {
+		bg, bgChanged, err = extractBackgroundOverride(obj, policy)
+	}
 	if err != nil {
 		return resolvedToolCall{}, err
 	}
@@ -271,6 +283,21 @@ func parseTimeoutValue(raw json.RawMessage) (time.Duration, error) {
 		return 0, fmt.Errorf("timeout seconds %v overflows duration", secs)
 	}
 	return time.Duration(ns), nil
+}
+
+// schemaDeclaresProperty 判断工具自身的 InputSchema 是否已定义名为 name 的入参。
+func schemaDeclaresProperty(schema json.RawMessage, name string) bool {
+	if len(schema) == 0 {
+		return false
+	}
+	var parsed struct {
+		Properties map[string]json.RawMessage `json:"properties"`
+	}
+	if err := json.Unmarshal(schema, &parsed); err != nil {
+		return false
+	}
+	_, ok := parsed.Properties[name]
+	return ok
 }
 
 // isJSONNull 判断原始 JSON 片段是否为 null。
