@@ -40,7 +40,7 @@ func newChatCmd() *cobra.Command {
 		opt := chatcli.Options{
 			Addr: firstNonEmpty(addr, cfg.IRC.Addr, "127.0.0.1:6667"), Password: firstNonEmpty(password, cfg.IRC.Password),
 			User: strings.TrimSpace(user), To: firstNonEmpty(to, cfg.IRC.Nick, "hbot"),
-			TLS: cfg.IRC.TLS, JSON: jsonOut, Out: c.OutOrStdout(),
+			TLS: cfg.IRC.TLS, JSON: jsonOut, Out: c.OutOrStdout(), Err: c.ErrOrStderr(),
 		}
 		if c.Flags().Changed("tls") {
 			opt.TLS = tls

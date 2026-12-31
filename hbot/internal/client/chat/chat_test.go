@@ -100,6 +100,84 @@ func TestTailSincePaginatesShortPages(t *testing.T) {
 	}
 }
 
+func TestNoHistoryServerSendWaitAndTail(t *testing.T) {
+	fake := startFake(t)
+	fake.noHistory = true
+	fake.replyDelay = 200 * time.Millisecond
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+
+	var out, errOut bytes.Buffer
+	opt := Options{
+		Addr: fake.addr(), User: "alice", To: "hbot",
+		Wait: 4 * time.Second, Out: &out, Err: &errOut,
+	}
+	if err := Send(ctx, opt, "hello bot"); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if !strings.Contains(out.String(), "reply-one") || !strings.Contains(out.String(), "reply-two") {
+		t.Fatalf("wait missed replies on base IRC: %q", out.String())
+	}
+
+	out.Reset()
+	errOut.Reset()
+	opt.Wait = 0
+	if err := Tail(ctx, opt); err != nil {
+		t.Fatalf("Tail: %v", err)
+	}
+	if out.Len() != 0 {
+		t.Fatalf("plain tail printed history without chathistory: %q", out.String())
+	}
+	if !strings.Contains(errOut.String(), "does not support reading history") {
+		t.Fatalf("missing history notice: %q", errOut.String())
+	}
+
+	out.Reset()
+	errOut.Reset()
+	opt.JSON = true
+	if err := Tail(ctx, opt); err != nil {
+		t.Fatalf("Tail json: %v", err)
+	}
+	if out.Len() != 0 {
+		t.Fatalf("json tail printed stdout without chathistory: %q", out.String())
+	}
+	if !strings.Contains(errOut.String(), "does not support reading history") {
+		t.Fatalf("json mode missing history notice: %q", errOut.String())
+	}
+}
+
+func TestNoHistoryFollowStreamsLiveMessages(t *testing.T) {
+	fake := startFake(t)
+	fake.noHistory = true
+	fake.liveOnWelcome = "live-only"
+
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	out := &lockedBuffer{}
+	errOut := &lockedBuffer{}
+	opt := Options{Addr: fake.addr(), User: "alice", To: "hbot", Follow: true, Out: out, Err: errOut}
+
+	done := make(chan error, 1)
+	go func() { done <- Tail(ctx, opt) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if strings.Contains(out.String(), "live-only") {
+			cancel()
+			if err := <-done; err != nil && !strings.Contains(err.Error(), "context canceled") {
+				t.Fatalf("Tail follow: %v", err)
+			}
+			if !strings.Contains(errOut.String(), "does not support reading history") {
+				t.Fatalf("follow missing history notice: %q", errOut.String())
+			}
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel()
+	err := <-done
+	t.Fatalf("follow missed live message: out=%q err=%v", out.String(), err)
+}
+
 func TestTailFollowKeepsLiveMessageDuringHistory(t *testing.T) {
 	fake := startFake(t)
 	fake.seed("alice", "hbot", "old", "old1")
@@ -154,6 +232,8 @@ type fakeIRC struct {
 	pageLimit         int
 	replyDelay        time.Duration
 	liveDuringHistory string
+	liveOnWelcome     string
+	noHistory         bool
 }
 
 type histLine struct {
@@ -204,6 +284,12 @@ func (s *fakeIRC) handle(conn net.Conn) {
 		s.mu.Unlock()
 		write(":fake.local 001 " + nick + " :Welcome")
 		write(":fake.local 376 " + nick + " :End of MOTD")
+		if text := s.liveOnWelcome; text != "" {
+			go func() {
+				time.Sleep(150 * time.Millisecond)
+				write(":hbot!u@fake PRIVMSG " + nick + " :" + text)
+			}()
+		}
 	}
 	for {
 		n, err := conn.Read(tmp)
@@ -225,9 +311,18 @@ func (s *fakeIRC) handle(conn net.Conn) {
 				sub, _ := splitCmd(rest)
 				switch strings.ToUpper(sub) {
 				case "LS":
-					write(":fake.local CAP * LS :server-time message-tags batch draft/chathistory")
+					if s.noHistory {
+						write(":fake.local CAP * LS :")
+					} else {
+						write(":fake.local CAP * LS :server-time message-tags batch draft/chathistory")
+					}
 				case "REQ":
-					write(":fake.local CAP * ACK :" + strings.TrimPrefix(rest, sub+" "))
+					asked := strings.TrimPrefix(rest, sub+" ")
+					if s.noHistory {
+						write(":fake.local CAP * NAK :" + asked)
+					} else {
+						write(":fake.local CAP * ACK :" + asked)
+					}
 				case "END":
 					capDone = true
 					maybeWelcome()
@@ -245,7 +340,9 @@ func (s *fakeIRC) handle(conn net.Conn) {
 				s.record(nick, target, text)
 				s.maybeReply(nick, target, text)
 			case "CHATHISTORY":
-				s.replay(conn, nick, rest)
+				if !s.noHistory {
+					s.replay(conn, nick, rest)
+				}
 			case "QUIT":
 				return
 			}
@@ -277,6 +374,10 @@ func (s *fakeIRC) record(from, target, text string) {
 	id := fmt.Sprintf("%d", time.Now().UnixNano())
 	s.hist = append(s.hist, histLine{from: from, target: target, text: text, msgid: id})
 	if conn := s.clients[strings.ToLower(target)]; conn != nil {
+		if s.noHistory {
+			_, _ = fmt.Fprintf(conn, ":%s!u@fake PRIVMSG %s :%s\r\n", from, target, text)
+			return
+		}
 		now := time.Now().UTC().Format(time.RFC3339Nano)
 		_, _ = fmt.Fprintf(conn, "@msgid=%s;time=%s :%s!u@fake PRIVMSG %s :%s\r\n", id, now, from, target, text)
 	}

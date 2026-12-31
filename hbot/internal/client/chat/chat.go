@@ -18,7 +18,7 @@ type Options struct {
 	Addr, Password, User, To, Since string
 	TLS, JSON, Follow               bool
 	Wait                            time.Duration
-	Out                             io.Writer
+	Out, Err                        io.Writer
 }
 
 // Message 是一条可打印的 IRC 私聊。
@@ -62,8 +62,13 @@ func Tail(ctx context.Context, opt Options) error {
 		return err
 	}
 	defer sess.close()
-	seen, err := sess.history(opt)
-	if err != nil {
+	seen := map[string]bool{}
+	if sess.hasCap("draft/chathistory") {
+		seen, err = sess.history(opt)
+		if err != nil {
+			return err
+		}
+	} else if err := opt.noteNoHistory(); err != nil {
 		return err
 	}
 	if !opt.Follow {
@@ -96,6 +101,14 @@ func (opt Options) validate() error {
 		return fmt.Errorf("chat: output is required")
 	}
 	return nil
+}
+
+func (opt Options) noteNoHistory() error {
+	if opt.Err == nil {
+		return nil
+	}
+	_, err := fmt.Fprintln(opt.Err, "chat: server does not support reading history")
+	return err
 }
 
 type session struct {
@@ -147,6 +160,11 @@ func dial(ctx context.Context, opt Options) (*session, error) {
 	go conn.Loop()
 	go func() { <-ctx.Done(); conn.Quit() }()
 	return sess, nil
+}
+
+func (s *session) hasCap(name string) bool {
+	_, ok := s.conn.AcknowledgedCaps()[name]
+	return ok
 }
 
 func (s *session) close() {
