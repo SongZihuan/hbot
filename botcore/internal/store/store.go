@@ -23,10 +23,8 @@ const (
 	stateDBFileName = "state.db"
 	// memoryDirName 是长期记忆 Markdown 文档目录名。
 	memoryDirName = "memory"
-	// todoFileName 是持久化待办任务卡片文件名。
-	todoFileName = "todo.json"
-	// schemaVersion 是当前 state.db 的 schema 版本。
-	schemaVersion = 3
+	// schemaVersion 是当前 state.db 的 schema 版本（v4 合并 inbox 与 todo 为统一 todos 表）。
+	schemaVersion = 4
 )
 
 // Manifest 描述不含凭据的 Bot 轻状态包。
@@ -41,9 +39,9 @@ type Manifest struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-// Store 统一持久化单个 Bot 的轻状态包（SQLite + memory/ Markdown + todo.json）。
+// Store 统一持久化单个 Bot 的轻状态包（SQLite WAL + memory/ Markdown）。
 //
-// 同时实现 [engine.Store]、[engine.CursorReader]、[engine.MemoryStore] 与 [engine.TodoStore]。
+// 同时实现 [engine.Store]、[engine.TimelineStore]、[engine.TodoStore]、[engine.CursorReader] 与 [engine.MemoryStore]。
 type Store struct {
 	// botID 是当前 Bot 标识。
 	botID string
@@ -51,24 +49,18 @@ type Store struct {
 	dataDir string
 	// memDir 是长期记忆 Markdown 文件目录路径。
 	memDir string
-	// todoPath 是 todo.json 文件路径。
-	todoPath string
 	// db 是底层 SQLite 连接句柄。
 	db *sql.DB
 
 	// memMu 串行化记忆文档的写入、编辑、追加和删除，避免并发读改写丢失更新。
 	memMu sync.Mutex
-	// todoMu 保护内存中 todoState 的并发读写与原子落盘。
-	todoMu sync.Mutex
-	// todoState 是 todo.json 对应的内存镜像。
-	todoState todoFileState
 }
 
 // Open 打开（或初始化）dataDir 下单一主体 Bot 的轻状态包。
 //
 // 参数：
 //   - botID：Bot 标识，写入 manifest。
-//   - dataDir：轻状态包目录；会创建 memory/、manifest.json 与 state.db，并按需读取 todo.json。
+//   - dataDir：轻状态包目录；会创建 memory/、manifest.json 与 state.db，并按需迁移旧版 inbox / todo.json / workboard.json。
 func Open(botID, dataDir string) (*Store, error) {
 	if strings.TrimSpace(botID) == "" {
 		return nil, fmt.Errorf("%w: store botID is required", engine.ErrInvalidConfig)
@@ -92,18 +84,12 @@ func Open(botID, dataDir string) (*Store, error) {
 	db.SetMaxOpenConns(1)
 
 	s := &Store{
-		botID:     botID,
-		dataDir:   dataDir,
-		memDir:    memDir,
-		todoPath:  filepath.Join(dataDir, todoFileName),
-		db:        db,
-		todoState: todoFileState{Items: make(map[string]engine.TodoItem)},
+		botID:   botID,
+		dataDir: dataDir,
+		memDir:  memDir,
+		db:      db,
 	}
 	if err := s.initSchema(context.Background()); err != nil {
-		_ = db.Close()
-		return nil, err
-	}
-	if err := s.loadTodos(); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -130,7 +116,7 @@ func ensureManifest(botID, dataDir string) error {
 	return nil
 }
 
-// initSchema 设置 WAL 并以幂等方式创建所需表结构。
+// initSchema 设置 WAL，并在单事务内建表、迁移旧版数据与推进 user_version。
 func (s *Store) initSchema(ctx context.Context) error {
 	pragmas := []string{
 		`PRAGMA journal_mode=WAL`,
@@ -151,6 +137,29 @@ func (s *Store) initSchema(ctx context.Context) error {
 		return nil
 	}
 
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: begin schema tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if err := createSchemaTablesTx(ctx, tx); err != nil {
+		return err
+	}
+	if err := s.migrateLegacyTx(ctx, tx); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf(`PRAGMA user_version=%d`, schemaVersion)); err != nil {
+		return fmt.Errorf("store: set user_version: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: commit schema tx: %w", err)
+	}
+	return nil
+}
+
+// createSchemaTablesTx 在事务中幂等创建 v4 所需的全部表与索引。
+func createSchemaTablesTx(ctx context.Context, tx *sql.Tx) error {
 	stmts := []string{
 		`CREATE TABLE IF NOT EXISTS timeline (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -169,23 +178,21 @@ func (s *Store) initSchema(ctx context.Context) error {
 			step_count INTEGER NOT NULL DEFAULT 0,
 			updated_at TEXT NOT NULL
 		)`,
-		`CREATE TABLE IF NOT EXISTS inbox (
-			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			endpoint_id TEXT NOT NULL,
-			event_id TEXT NOT NULL DEFAULT '',
+		`CREATE TABLE IF NOT EXISTS todos (
+			seq INTEGER PRIMARY KEY AUTOINCREMENT,
+			id TEXT NOT NULL UNIQUE,
+			title TEXT NOT NULL,
+			detail TEXT NOT NULL DEFAULT '',
+			source TEXT NOT NULL DEFAULT '',
 			event_name TEXT NOT NULL DEFAULT '',
-			cursor TEXT NOT NULL DEFAULT '',
-			text TEXT NOT NULL DEFAULT '',
-			raw_data TEXT NOT NULL DEFAULT '',
-			status TEXT NOT NULL DEFAULT 'unread',
-			policy TEXT NOT NULL DEFAULT '',
-			attempts INTEGER NOT NULL DEFAULT 0,
-			last_error TEXT NOT NULL DEFAULT '',
-			event_time TEXT NOT NULL,
-			received_at TEXT NOT NULL
+			event_id TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL DEFAULT 'pending',
+			resolution TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL
 		)`,
-		`CREATE UNIQUE INDEX IF NOT EXISTS idx_inbox_dedup ON inbox(endpoint_id, event_id) WHERE event_id != ''`,
-		`CREATE INDEX IF NOT EXISTS idx_inbox_status ON inbox(status, id)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_todos_dedup ON todos(source, event_id) WHERE event_id != ''`,
+		`CREATE INDEX IF NOT EXISTS idx_todos_status ON todos(status, seq)`,
 		`CREATE TABLE IF NOT EXISTS event_cursors (
 			endpoint_id TEXT NOT NULL,
 			event_name TEXT NOT NULL,
@@ -193,11 +200,10 @@ func (s *Store) initSchema(ctx context.Context) error {
 			updated_at TEXT NOT NULL,
 			PRIMARY KEY (endpoint_id, event_name)
 		)`,
-		fmt.Sprintf(`PRAGMA user_version=%d`, schemaVersion),
 	}
 	for _, stmt := range stmts {
-		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
-			return fmt.Errorf("store: migrate: %w", err)
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("store: migrate schema: %w", err)
 		}
 	}
 	return nil

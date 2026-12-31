@@ -5,6 +5,36 @@ import (
 	"time"
 )
 
+// 跨内核与内置工具集共享的协议常量，消除隐式魔术字符串。
+const (
+	// ToolMemoryRead 是读取一篇或多篇记忆文档的内置工具名。
+	ToolMemoryRead = "memory__read"
+	// ToolMemoryWrite 是创建或覆盖记忆文档的内置工具名。
+	ToolMemoryWrite = "memory__write"
+	// ToolMemoryEdit 是精确替换记忆文档片段的内置工具名。
+	ToolMemoryEdit = "memory__edit"
+	// ToolMemoryAppend 是向记忆文档末尾追加内容的内置工具名。
+	ToolMemoryAppend = "memory__append"
+	// ToolMemorySearch 是按关键词检索记忆文档的内置工具名。
+	ToolMemorySearch = "memory__search"
+	// ToolMemoryList 是列出所有记忆文档名的内置工具名。
+	ToolMemoryList = "memory__list"
+	// ToolMemoryDelete 是删除指定记忆文档的内置工具名。
+	ToolMemoryDelete = "memory__delete"
+	// ToolTodoCreate 是创建待办条目的内置工具名。
+	ToolTodoCreate = "todo__create"
+	// ToolTodoUpdate 是更新待办条目的内置工具名。
+	ToolTodoUpdate = "todo__update"
+	// ToolTodoComplete 是将待办标记为办完的内置工具名。
+	ToolTodoComplete = "todo__complete"
+	// ToolTodoAbandon 是将待办标记为放弃的内置工具名。
+	ToolTodoAbandon = "todo__abandon"
+	// ToolTodoDefer 是将待办推迟到定时唤醒的内置工具名。
+	ToolTodoDefer = "todo__defer"
+	// ToolTodoList 是查询待办列表的内置工具名。
+	ToolTodoList = "todo__list"
+)
+
 // Role 标识对话消息的发言角色。
 type Role string
 
@@ -131,7 +161,7 @@ type ThinkResponse struct {
 
 // Observation 是进入微内核的规范化外部观察事件。
 type Observation struct {
-	// ID 是收件箱落盘后的主键；未落盘时为 0。
+	// ID 是持久化主键；未落盘时为 0。
 	ID int64 `json:"id,omitempty"`
 	// EndpointID 是产生该事件的端点 ID。
 	EndpointID string `json:"endpoint_id"`
@@ -147,48 +177,6 @@ type Observation struct {
 	RawData json.RawMessage `json:"raw_data,omitempty"`
 	// Timestamp 是事件产生时间。
 	Timestamp time.Time `json:"timestamp"`
-}
-
-// InboxStatus 表示持久化收件箱事件的生命周期状态。
-type InboxStatus string
-
-const (
-	// InboxUnread 表示事件已落盘但尚未确认。
-	InboxUnread InboxStatus = "unread"
-	// InboxRead 表示事件已显式确认。
-	InboxRead InboxStatus = "read"
-	// InboxDead 表示事件失败次数达到上限，不再自动重试。
-	InboxDead InboxStatus = "dead"
-)
-
-// InboxRecord 对应持久化 inbox 表中的一条入站事件记录。
-type InboxRecord struct {
-	// ID 是持久化自增主键。
-	ID int64 `json:"id"`
-	// EndpointID 是事件来源端点 ID。
-	EndpointID string `json:"endpoint_id"`
-	// EventID 是上游事件唯一标识，用于幂等去重。
-	EventID string `json:"event_id,omitempty"`
-	// EventName 是事件类型名。
-	EventName string `json:"event_name"`
-	// Cursor 是上游事件游标。
-	Cursor string `json:"cursor,omitempty"`
-	// Text 是可读事件摘要。
-	Text string `json:"text"`
-	// RawData 是原始 JSON 载荷。
-	RawData json.RawMessage `json:"raw_data,omitempty"`
-	// Status 是事件状态。
-	Status InboxStatus `json:"status"`
-	// Policy 是可选策略标签。
-	Policy string `json:"policy,omitempty"`
-	// Attempts 是累计失败次数。
-	Attempts int `json:"attempts"`
-	// LastError 是最近一次失败信息。
-	LastError string `json:"last_error,omitempty"`
-	// Timestamp 是事件产生时间。
-	Timestamp time.Time `json:"timestamp"`
-	// ReceivedAt 是落盘时间。
-	ReceivedAt time.Time `json:"received_at"`
 }
 
 // CursorRecord 对应上游事件消费游标记录。
@@ -223,54 +211,72 @@ type MemoryEditInput struct {
 	NewText string `json:"new_text"`
 }
 
-// TodoItem 描述一条持久化待办任务卡片。
+// TodoStatus 表示统一待办队列条目的生命周期状态。
+type TodoStatus string
+
+const (
+	// TodoPending 表示当前仍待处理，主循环会持续唤醒模型直到关闭。
+	TodoPending TodoStatus = "pending"
+	// TodoDone 表示该待办已办完。
+	TodoDone TodoStatus = "done"
+	// TodoAbandoned 表示该待办已放弃。
+	TodoAbandoned TodoStatus = "abandoned"
+	// TodoDeferred 表示该待办已推迟到定时唤醒。
+	TodoDeferred TodoStatus = "deferred"
+)
+
+// TodoItem 描述统一持久化待办队列中的一条事项。
 type TodoItem struct {
-	// ID 是任务唯一标识。
+	// ID 是任务唯一标识（例如 T1 或迁移自旧收件箱的 I1）。
 	ID string `json:"id"`
-	// Title 是任务简短标题。
+	// Title 是事项简短标题。
 	Title string `json:"title"`
-	// Status 是任务状态（doing、waiting、blocked、done）。
-	Status string `json:"status"`
-	// WaitingFor 记录当前等待的外部回调或条件。
-	WaitingFor string `json:"waiting_for,omitempty"`
-	// NotifyTarget 记录任务完成后的通知目标。
-	NotifyTarget string `json:"notify_target,omitempty"`
-	// Notes 是任务补充说明。
-	Notes string `json:"notes,omitempty"`
-	// CreatedAt 是任务创建时间。
+	// Detail 是补充说明或外部事件原始内容。
+	Detail string `json:"detail,omitempty"`
+	// Source 标识来源（如外部端点 ID 或 self）。
+	Source string `json:"source,omitempty"`
+	// EventName 是外部事件类型名；自建待办为空。
+	EventName string `json:"event_name,omitempty"`
+	// EventID 是上游事件唯一标识，配合 Source 做幂等去重。
+	EventID string `json:"event_id,omitempty"`
+	// Status 是当前状态，仅 pending 会留在活跃队列中驱动主循环。
+	Status TodoStatus `json:"status"`
+	// Resolution 记录办完备注、放弃原因或推迟调度结果。
+	Resolution string `json:"resolution,omitempty"`
+	// CreatedAt 是创建时间。
 	CreatedAt time.Time `json:"created_at"`
-	// UpdatedAt 是任务最近更新时间。
+	// UpdatedAt 是最近更新时间。
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-// TodoCreateInput 描述新建待办任务的入参。
+// TodoCreateInput 描述新建待办条目的入参。
 type TodoCreateInput struct {
 	// ID 可选；为空时由存储层自动生成递增 ID。
 	ID string `json:"id,omitempty"`
-	// Title 是任务简短标题；必填。
+	// Title 是事项简短标题；必填。
 	Title string `json:"title"`
-	// Status 是初始状态；为空时默认 doing。
-	Status string `json:"status,omitempty"`
-	// WaitingFor 记录当前等待的外部回调或条件。
-	WaitingFor string `json:"waiting_for,omitempty"`
-	// NotifyTarget 记录任务完成后的通知目标。
-	NotifyTarget string `json:"notify_target,omitempty"`
-	// Notes 是任务补充说明。
-	Notes string `json:"notes,omitempty"`
+	// Detail 是事项补充详情。
+	Detail string `json:"detail,omitempty"`
+	// Source 标识来源；为空时默认 self。
+	Source string `json:"source,omitempty"`
 }
 
-// TodoUpdateInput 描述更新既有待办任务的补丁入参；nil 字段保持不变。
+// TodoUpdateInput 描述更新既有待办条目的补丁入参；nil 字段保持不变。
 type TodoUpdateInput struct {
-	// ID 是目标任务 ID；必填。
+	// ID 是目标待办 ID；必填。
 	ID string `json:"id"`
-	// Title 可选，更新任务标题。
+	// Title 可选，更新事项标题。
 	Title *string `json:"title,omitempty"`
-	// Status 可选，更新任务状态。
-	Status *string `json:"status,omitempty"`
-	// WaitingFor 可选，更新等待条件。
-	WaitingFor *string `json:"waiting_for,omitempty"`
-	// NotifyTarget 可选，更新通知目标。
-	NotifyTarget *string `json:"notify_target,omitempty"`
-	// Notes 可选，更新补充说明。
-	Notes *string `json:"notes,omitempty"`
+	// Detail 可选，更新事项详情。
+	Detail *string `json:"detail,omitempty"`
+}
+
+// TodoResolveInput 描述将一条 pending 待办移出队列的结局入参。
+type TodoResolveInput struct {
+	// ID 是目标待办 ID；必填。
+	ID string `json:"id"`
+	// Status 是目标结局状态，仅允许 [TodoDone]、[TodoAbandoned] 或 [TodoDeferred]。
+	Status TodoStatus `json:"status"`
+	// Resolution 记录办完备注、放弃原因或推迟调度结果。
+	Resolution string `json:"resolution,omitempty"`
 }

@@ -35,17 +35,34 @@ type MemoryHit = engine.MemoryHit
 // MemoryEditInput 是记忆片段精确替换输入的公开类型别名。
 type MemoryEditInput = engine.MemoryEditInput
 
-// TodoStore 是待办任务持久化存储的公开端口别名。
+// TodoStore 是统一持久化待办队列存储的公开端口别名。
 type TodoStore = engine.TodoStore
 
-// TodoItem 是待办任务卡片的公开类型别名。
+// TodoStatus 是待办条目生命周期状态的公开类型别名。
+type TodoStatus = engine.TodoStatus
+
+const (
+	// TodoPending 表示当前仍待处理的条目。
+	TodoPending = engine.TodoPending
+	// TodoDone 表示已办完的条目。
+	TodoDone = engine.TodoDone
+	// TodoAbandoned 表示已放弃的条目。
+	TodoAbandoned = engine.TodoAbandoned
+	// TodoDeferred 表示已推迟到未来唤醒的条目。
+	TodoDeferred = engine.TodoDeferred
+)
+
+// TodoItem 是统一待办队列条目的公开类型别名。
 type TodoItem = engine.TodoItem
 
-// TodoCreateInput 是新建待办任务入参的公开类型别名。
+// TodoCreateInput 是新建待办条目入参的公开类型别名。
 type TodoCreateInput = engine.TodoCreateInput
 
-// TodoUpdateInput 是更新待办任务补丁入参的公开类型别名。
+// TodoUpdateInput 是更新待办条目补丁入参的公开类型别名。
 type TodoUpdateInput = engine.TodoUpdateInput
+
+// TodoResolveInput 是关闭待办条目入参的公开类型别名。
+type TodoResolveInput = engine.TodoResolveInput
 
 // EmbeddedMCPServer 是可选进程内 MCP 端点的公开接口。
 type EmbeddedMCPServer interface {

@@ -2,32 +2,32 @@ package engine
 
 import "context"
 
-// EventSink 是 O/T/A 无状态协程回传统一 [Event] 的只写投递口。
+// ObservationSink 是后台事件源协程把外部观察写入持久化待办队列的投递口。
 //
 // 返回值：
-//   - true：事件已成功投入本次运行的事件队列。
-//   - false：ctx 已取消，协程应尽快退出。
-type EventSink func(ctx context.Context, ev Event) bool
+//   - true：调用方可继续运行。
+//   - false：ctx 已取消，事件源应尽快退出。
+type ObservationSink func(ctx context.Context, obs Observation) bool
 
-// EventSource 是供观察（O）协程持续采集外部信号的被动事件源，不持有 *[Engine]。
+// EventSource 是后台持续采集外部信号的被动事件源，不持有 *[Engine]。
 type EventSource interface {
-	Run(ctx context.Context, emit EventSink) error
+	Run(ctx context.Context, emit ObservationSink) error
 }
 
 // EventSourceFunc 把普通函数适配为 [EventSource]。
-type EventSourceFunc func(ctx context.Context, emit EventSink) error
+type EventSourceFunc func(ctx context.Context, emit ObservationSink) error
 
 // Run 调用 f 完成事件采集。
-func (f EventSourceFunc) Run(ctx context.Context, emit EventSink) error {
+func (f EventSourceFunc) Run(ctx context.Context, emit ObservationSink) error {
 	return f(ctx, emit)
 }
 
-// Model 是供思考（T）协程调用的无状态推理模型端口。
+// Model 是供主循环同步调用的推理模型端口。
 type Model interface {
 	Generate(ctx context.Context, req ThinkRequest) (*ThinkResponse, error)
 }
 
-// Toolset 是供行动（A）协程调用的工具集合端口。
+// Toolset 是供主循环同步调用的工具集合端口。
 type Toolset interface {
 	ListTools() []ToolSpec
 	Call(ctx context.Context, call ToolCall) (ToolResult, error)
@@ -41,12 +41,16 @@ type TimelineStore interface {
 	LoadSummary(ctx context.Context) (*TimelineSummary, error)
 }
 
-// InboxStore 定义收件箱持久化端口。
-type InboxStore interface {
-	EnqueueInbox(ctx context.Context, ev InboxRecord) (id int64, newly bool, err error)
-	ListInbox(ctx context.Context, status InboxStatus, limit int) ([]InboxRecord, error)
-	MarkInboxRead(ctx context.Context, ids []int64) error
-	RecordInboxFailure(ctx context.Context, ids []int64, errMsg string, maxAttempts int) error
+// TodoStore 定义统一持久化待办队列端口。
+//
+// 队列合并了原收件箱与任务卡片，仅 [TodoPending] 条目会驱动主循环继续调用模型。
+type TodoStore interface {
+	EnqueueObservation(ctx context.Context, obs Observation) (item TodoItem, newly bool, err error)
+	CreateTodo(ctx context.Context, in TodoCreateInput) (TodoItem, error)
+	UpdateTodo(ctx context.Context, in TodoUpdateInput) (TodoItem, error)
+	ResolveTodo(ctx context.Context, in TodoResolveInput) (TodoItem, error)
+	GetTodo(ctx context.Context, id string) (TodoItem, error)
+	ListTodos(ctx context.Context, status TodoStatus) ([]TodoItem, error)
 }
 
 // MemoryStore 定义长期记忆文档持久化端口。
@@ -60,18 +64,10 @@ type MemoryStore interface {
 	DeleteMemory(ctx context.Context, name string) (string, error)
 }
 
-// TodoStore 定义待办任务卡片持久化端口。
-type TodoStore interface {
-	CreateTodo(ctx context.Context, in TodoCreateInput) (TodoItem, error)
-	UpdateTodo(ctx context.Context, in TodoUpdateInput) (TodoItem, error)
-	CompleteTodo(ctx context.Context, id, notes string) (TodoItem, error)
-	ListTodos(ctx context.Context, status string) ([]TodoItem, error)
-}
-
-// Store 是 [Engine] 消费的组合存储端口，同时包含时间线与收件箱能力。
+// Store 是 [Engine] 消费的组合存储端口，同时包含时间线与统一待办队列能力。
 type Store interface {
 	TimelineStore
-	InboxStore
+	TodoStore
 }
 
 // CursorReader 读取某端点事件流上次保存的 SEP-3415 游标，供 MCP 适配层消费。

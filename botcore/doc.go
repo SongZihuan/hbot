@@ -2,8 +2,8 @@
 //
 // 本包采用经典六边形架构：核心域 [internal/engine] 仅依赖 Go 标准库，
 // 三个外部适配器单向依赖 engine 导出的端口、值类型与哨兵错误，彼此零横向依赖：
-//   - internal/engine：纯 Go 确定性 O/T/A 事件循环、收件箱、时间线、长期记忆、待办及共享端口/类型/错误。
-//   - internal/store：轻状态包持久化（SQLite WAL + memory/ Markdown + todo.json）。
+//   - internal/engine：同步常驻主循环、统一待办队列、时间线、长期记忆及共享端口/类型/错误。
+//   - internal/store：轻状态包持久化（SQLite WAL 统一保存 timeline/todos/event_cursors + memory/ Markdown）。
 //   - internal/llm：OpenAI / Anthropic 协议适配、协议修复与带外护栏。
 //   - internal/mcp：双管 MCP 客户端引擎与工具限定名注册表。
 //

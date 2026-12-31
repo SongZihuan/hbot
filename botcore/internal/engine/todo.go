@@ -6,20 +6,35 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 )
 
-const (
-	// maxSnapshotTodos 限制单次思考前注入的活跃待办条数。
-	maxSnapshotTodos = 20
-	// maxTodoNoteSnapshotBytes 限制单条待办备注在快照中的最大字节数。
-	maxTodoNoteSnapshotBytes = 200
-)
+// deferScheduleInput 封装推迟待办时传给过渡期定时调度器的参数。
+type deferScheduleInput struct {
+	// Todo 是待推迟的原始 pending 待办条目。
+	Todo TodoItem
+	// After 是相对时长字符串（例如 30m、2h）。
+	After string
+	// At 是绝对 RFC3339 时间戳字符串。
+	At string
+	// Reason 是推迟原因，会在唤醒时作为提示信息返回。
+	Reason string
+}
 
-// todoService 封装 [TodoStore]，提供思考前活跃任务快照与内置 todo__* 工具集。
+// deferScheduleFunc 在 cron 并入引擎前，把待办安全调度到外部定时组件。
+//
+// 返回值：
+//   - string：调度成功后写入待办 resolution 的确认摘要。
+//   - error：调度失败时返回错误；调用方不得把待办标记为 deferred，避免丢失待办。
+type deferScheduleFunc func(ctx context.Context, in deferScheduleInput) (string, error)
+
+// todoService 封装 [TodoStore]，管理外部事件入队、待办查询与内置 todo__* 工具集。
 type todoService struct {
-	// store 是待办任务持久化端口。
+	// store 是统一待办队列持久化端口。
 	store TodoStore
-	// logger 用于记录读取快照时的非致命警告。
+	// deferFn 是推迟到定时唤醒的过渡调度回调。
+	deferFn deferScheduleFunc
+	// logger 用于记录非致命日志。
 	logger *slog.Logger
 }
 
@@ -31,41 +46,22 @@ func newTodoService(store TodoStore, logger *slog.Logger) *todoService {
 	return &todoService{store: store, logger: logger}
 }
 
-// ActiveSnapshot 返回最多 [maxSnapshotTodos] 条活跃待办的摘要快照。
-//
-// 当无活跃任务或读取失败时返回空字符串，不会阻断思考。
-func (s *todoService) ActiveSnapshot(ctx context.Context) string {
-	if s == nil || s.store == nil {
-		return ""
-	}
-	items, err := s.store.ListTodos(ctx, "active")
-	if err != nil {
-		s.logger.Warn("engine: list active todos for snapshot failed", "err", err)
-		return ""
-	}
-	if len(items) == 0 {
-		return ""
-	}
-	if len(items) > maxSnapshotTodos {
-		items = items[:maxSnapshotTodos]
-	}
+// setDeferScheduler 绑定推迟待办使用的过渡期定时调度器。
+func (s *todoService) setDeferScheduler(fn deferScheduleFunc) {
+	s.deferFn = fn
+}
 
-	var b strings.Builder
-	b.WriteString("[Active Todos]\n")
-	for _, item := range items {
-		fmt.Fprintf(&b, "- [%s] (%s) %s", item.ID, item.Status, item.Title)
-		if item.WaitingFor != "" {
-			fmt.Fprintf(&b, " | waiting_for=%s", item.WaitingFor)
-		}
-		if item.NotifyTarget != "" {
-			fmt.Fprintf(&b, " | notify=%s", item.NotifyTarget)
-		}
-		if notes := strings.TrimSpace(item.Notes); notes != "" {
-			fmt.Fprintf(&b, " | notes=%s", TruncateUTF8(notes, maxTodoNoteSnapshotBytes))
-		}
-		b.WriteByte('\n')
+// enqueueObservation 将外部观察幂等写入统一待办队列。
+func (s *todoService) enqueueObservation(ctx context.Context, obs Observation) (TodoItem, bool, error) {
+	if obs.Timestamp.IsZero() {
+		obs.Timestamp = time.Now().UTC()
 	}
-	return strings.TrimRight(b.String(), "\n")
+	return s.store.EnqueueObservation(ctx, obs)
+}
+
+// listPending 全量返回当前处于 [TodoPending] 状态的待办，不设条数上限。
+func (s *todoService) listPending(ctx context.Context) ([]TodoItem, error) {
+	return s.store.ListTodos(ctx, TodoPending)
 }
 
 // ListTools 返回内置待办工具集的有序说明。
@@ -73,28 +69,38 @@ func (s *todoService) ListTools() []ToolSpec {
 	return []ToolSpec{
 		{
 			Name:        ToolTodoCreate,
-			Description: "Create a task card in the persistent todo list.",
-			InputSchema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string","description":"Optional task ID (auto-generated if omitted)"},"title":{"type":"string","description":"Short task title"},"status":{"type":"string","description":"Initial status: doing (default), waiting, or blocked"},"waiting_for":{"type":"string","description":"External callback or condition being waited on"},"notify_target":{"type":"string","description":"Target channel/recipient to notify when resolved"},"notes":{"type":"string","description":"Additional task details"}},"required":["title"]}`),
+			Description: "Create a pending item in the unified todo queue.",
+			InputSchema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string","description":"Optional todo ID (auto-generated if omitted)"},"title":{"type":"string","description":"Short todo title"},"detail":{"type":"string","description":"Additional details or context"}},"required":["title"]}`),
 		},
 		{
 			Name:        ToolTodoUpdate,
-			Description: "Update an existing todo task.",
-			InputSchema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string","description":"Task ID to update"},"title":{"type":"string"},"status":{"type":"string","description":"New status: doing, waiting, blocked, or done"},"waiting_for":{"type":"string"},"notify_target":{"type":"string"},"notes":{"type":"string"}},"required":["id"]}`),
+			Description: "Update the title or detail of an existing pending todo item.",
+			InputSchema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string","description":"Todo ID to update"},"title":{"type":"string"},"detail":{"type":"string"}},"required":["id"]}`),
 		},
 		{
 			Name:        ToolTodoComplete,
-			Description: "Mark a todo task as done.",
-			InputSchema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string","description":"Task ID to mark done"},"notes":{"type":"string","description":"Optional completion note"}},"required":["id"]}`),
+			Description: "Mark a pending todo item as done and remove it from the active queue.",
+			InputSchema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string","description":"Todo ID to complete"},"notes":{"type":"string","description":"Optional completion note"}},"required":["id"]}`),
+		},
+		{
+			Name:        ToolTodoAbandon,
+			Description: "Abandon a pending todo item that will not be done and remove it from the active queue.",
+			InputSchema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string","description":"Todo ID to abandon"},"reason":{"type":"string","description":"Why the todo is abandoned"}},"required":["id"]}`),
+		},
+		{
+			Name:        ToolTodoDefer,
+			Description: "Defer a pending todo item to a future clock wakeup (provide after duration or at RFC3339). The item stays pending if scheduling fails.",
+			InputSchema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string","description":"Todo ID to defer"},"after":{"type":"string","description":"Relative Go duration (e.g. 30m, 2h)"},"at":{"type":"string","description":"Absolute RFC3339 timestamp"},"reason":{"type":"string","description":"Reminder reason surfaced when woken up"}},"required":["id"]}`),
 		},
 		{
 			Name:        ToolTodoList,
-			Description: "List todo tasks (default filter: active).",
-			InputSchema: json.RawMessage(`{"type":"object","properties":{"status":{"type":"string","description":"Filter: active (default), all, doing, waiting, blocked, or done"}}}`),
+			Description: "List todo items without removing them from the queue (default status: pending).",
+			InputSchema: json.RawMessage(`{"type":"object","properties":{"status":{"type":"string","description":"Filter: pending (default), done, abandoned, deferred, or all"}}}`),
 		},
 	}
 }
 
-// Call 执行内置待办工具调用。
+// Call 执行内置待办工具调用；读取不会自动移出队列。
 func (s *todoService) Call(ctx context.Context, call ToolCall) (ToolResult, error) {
 	switch call.Name {
 	case ToolTodoCreate:
@@ -103,6 +109,10 @@ func (s *todoService) Call(ctx context.Context, call ToolCall) (ToolResult, erro
 		return s.callUpdate(ctx, call), nil
 	case ToolTodoComplete:
 		return s.callComplete(ctx, call), nil
+	case ToolTodoAbandon:
+		return s.callAbandon(ctx, call), nil
+	case ToolTodoDefer:
+		return s.callDefer(ctx, call), nil
 	case ToolTodoList:
 		return s.callList(ctx, call), nil
 	default:
@@ -120,8 +130,7 @@ func (s *todoService) callCreate(ctx context.Context, call ToolCall) ToolResult 
 	if err != nil {
 		return toolErrResult(call, err.Error())
 	}
-	raw, _ := json.Marshal(item)
-	return ToolResult{ToolCallID: call.ID, Name: call.Name, Content: string(raw)}
+	return toolJSONResult(call, item)
 }
 
 // callUpdate 处理 todo__update 调用。
@@ -134,8 +143,7 @@ func (s *todoService) callUpdate(ctx context.Context, call ToolCall) ToolResult 
 	if err != nil {
 		return toolErrResult(call, err.Error())
 	}
-	raw, _ := json.Marshal(item)
-	return ToolResult{ToolCallID: call.ID, Name: call.Name, Content: string(raw)}
+	return toolJSONResult(call, item)
 }
 
 // callComplete 处理 todo__complete 调用。
@@ -147,15 +155,88 @@ func (s *todoService) callComplete(ctx context.Context, call ToolCall) ToolResul
 	if err := json.Unmarshal(call.Arguments, &args); err != nil {
 		return toolErrResult(call, fmt.Sprintf("invalid arguments JSON: %v", err))
 	}
-	item, err := s.store.CompleteTodo(ctx, args.ID, args.Notes)
+	item, err := s.store.ResolveTodo(ctx, TodoResolveInput{
+		ID:         args.ID,
+		Status:     TodoDone,
+		Resolution: strings.TrimSpace(args.Notes),
+	})
 	if err != nil {
 		return toolErrResult(call, err.Error())
 	}
-	raw, _ := json.Marshal(item)
-	return ToolResult{ToolCallID: call.ID, Name: call.Name, Content: string(raw)}
+	return toolJSONResult(call, item)
 }
 
-// callList 处理 todo__list 调用。
+// callAbandon 处理 todo__abandon 调用。
+func (s *todoService) callAbandon(ctx context.Context, call ToolCall) ToolResult {
+	var args struct {
+		ID     string `json:"id"`
+		Reason string `json:"reason"`
+	}
+	if err := json.Unmarshal(call.Arguments, &args); err != nil {
+		return toolErrResult(call, fmt.Sprintf("invalid arguments JSON: %v", err))
+	}
+	item, err := s.store.ResolveTodo(ctx, TodoResolveInput{
+		ID:         args.ID,
+		Status:     TodoAbandoned,
+		Resolution: strings.TrimSpace(args.Reason),
+	})
+	if err != nil {
+		return toolErrResult(call, err.Error())
+	}
+	return toolJSONResult(call, item)
+}
+
+// callDefer 处理 todo__defer 调用，先成功调度定时唤醒，再把待办标记为 deferred。
+//
+// 调度失败时直接返回工具错误，待办保持 [TodoPending]，确保不会丢失。
+func (s *todoService) callDefer(ctx context.Context, call ToolCall) ToolResult {
+	var args struct {
+		ID     string `json:"id"`
+		After  string `json:"after"`
+		At     string `json:"at"`
+		Reason string `json:"reason"`
+	}
+	if err := json.Unmarshal(call.Arguments, &args); err != nil {
+		return toolErrResult(call, fmt.Sprintf("invalid arguments JSON: %v", err))
+	}
+	if strings.TrimSpace(args.ID) == "" {
+		return toolErrResult(call, "id is required")
+	}
+	if strings.TrimSpace(args.After) == "" && strings.TrimSpace(args.At) == "" {
+		return toolErrResult(call, "either after or at is required")
+	}
+	item, err := s.store.GetTodo(ctx, args.ID)
+	if err != nil {
+		return toolErrResult(call, err.Error())
+	}
+	if item.Status != TodoPending {
+		return toolErrResult(call, fmt.Sprintf("todo %q is not pending (status=%s)", item.ID, item.Status))
+	}
+	if s.deferFn == nil {
+		return toolErrResult(call, "defer scheduler unavailable; todo remains pending")
+	}
+	schedOut, err := s.deferFn(ctx, deferScheduleInput{
+		Todo:   item,
+		After:  strings.TrimSpace(args.After),
+		At:     strings.TrimSpace(args.At),
+		Reason: strings.TrimSpace(args.Reason),
+	})
+	if err != nil {
+		return toolErrResult(call, fmt.Sprintf("defer schedule failed (todo remains pending): %v", err))
+	}
+	resolution := formatDeferResolution(args.Reason, schedOut)
+	resolved, err := s.store.ResolveTodo(ctx, TodoResolveInput{
+		ID:         item.ID,
+		Status:     TodoDeferred,
+		Resolution: resolution,
+	})
+	if err != nil {
+		return toolErrResult(call, err.Error())
+	}
+	return toolJSONResult(call, resolved)
+}
+
+// callList 处理 todo__list 调用；传入 all 或空值按规则过滤。
 func (s *todoService) callList(ctx context.Context, call ToolCall) ToolResult {
 	var args struct {
 		Status string `json:"status"`
@@ -165,13 +246,50 @@ func (s *todoService) callList(ctx context.Context, call ToolCall) ToolResult {
 			return toolErrResult(call, fmt.Sprintf("invalid arguments JSON: %v", err))
 		}
 	}
-	items, err := s.store.ListTodos(ctx, args.Status)
+	filter := strings.ToLower(strings.TrimSpace(args.Status))
+	var status TodoStatus
+	switch filter {
+	case "", string(TodoPending):
+		status = TodoPending
+	case "all":
+		status = ""
+	default:
+		status = TodoStatus(filter)
+	}
+	items, err := s.store.ListTodos(ctx, status)
 	if err != nil {
 		return toolErrResult(call, err.Error())
 	}
 	if len(items) == 0 {
 		return ToolResult{ToolCallID: call.ID, Name: call.Name, Content: "[]"}
 	}
-	raw, _ := json.Marshal(items)
+	return toolJSONResult(call, items)
+}
+
+// formatDeferResolution 合并推迟原因与定时调度确认文本。
+func formatDeferResolution(reason, schedOut string) string {
+	r := strings.TrimSpace(reason)
+	s := strings.TrimSpace(schedOut)
+	switch {
+	case r != "" && s != "":
+		return r + " | " + s
+	case r != "":
+		return r
+	default:
+		return s
+	}
+}
+
+// toolJSONResult 将返回值序列化为成功工具结果。
+func toolJSONResult(call ToolCall, v any) ToolResult {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return toolErrResult(call, err.Error())
+	}
 	return ToolResult{ToolCallID: call.ID, Name: call.Name, Content: string(raw)}
+}
+
+// toolErrResult 构造业务错误工具结果。
+func toolErrResult(call ToolCall, msg string) ToolResult {
+	return ToolResult{ToolCallID: call.ID, Name: call.Name, Content: msg, IsError: true}
 }

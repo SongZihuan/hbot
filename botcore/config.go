@@ -58,7 +58,7 @@ type Config struct {
 	DataDir string
 	// SystemPrompt 是宿主侧系统提示。
 	SystemPrompt string
-	// ActionTimeout 是单个动作协程的最大执行时间；<=0 时默认 2 分钟。
+	// ActionTimeout 是单个同步工具调用的最大执行时间；<=0 时默认 2 分钟。
 	ActionTimeout time.Duration
 	// MaxSteps 映射为模型层带外调用窗口限制；<=0 表示不限制。
 	MaxSteps int
@@ -74,8 +74,6 @@ type Config struct {
 	PollWaitSec int
 	// MaxToolOutputBytes 截断单次工具输出；<=0 时默认 16384。
 	MaxToolOutputBytes int
-	// MaxInboxAttempts 是未读事件失败重试上限；<=0 时默认 3。
-	MaxInboxAttempts int
 	// LLM 配置主推理模型。
 	LLM LLMConfig
 }
@@ -104,9 +102,6 @@ func (c *Config) Validate() error {
 	}
 	if c.MaxToolOutputBytes <= 0 {
 		c.MaxToolOutputBytes = 16384
-	}
-	if c.MaxInboxAttempts <= 0 {
-		c.MaxInboxAttempts = 3
 	}
 	if c.ActionTimeout <= 0 {
 		c.ActionTimeout = 2 * time.Minute
