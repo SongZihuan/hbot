@@ -2,6 +2,7 @@ package eventlog
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -46,8 +47,10 @@ type Logger struct {
 	// daily 持有真实文件 Writer，Close 时释放句柄。
 	daily *dailyWriter
 
-	// mu 保护 lastWarn，避免并发告警互相覆盖时间戳。
+	// mu 保护 closed 与 lastWarn，避免并发关闭和告警互相覆盖。
 	mu sync.Mutex
+	// closed 标记日志器已关闭；关闭后的 Emit 直接丢弃。
+	closed bool
 	// lastWarn 是最近一次写入失败告警时间。
 	lastWarn time.Time
 }
@@ -89,7 +92,7 @@ func Open(opts Options) (*Logger, error) {
 
 // Emit 写入一条事件。event 成为 JSON 的 event 字段，attrs 成为其余字段。
 func (l *Logger) Emit(event string, attrs ...slog.Attr) {
-	if l == nil || l.handler == nil {
+	if l == nil || l.handler == nil || l.isClosed() {
 		return
 	}
 	rec := slog.NewRecord(l.now(), slog.LevelInfo, event, 0)
@@ -99,12 +102,14 @@ func (l *Logger) Emit(event string, attrs ...slog.Attr) {
 
 // Write 把已编码的 JSON 行交给底层 Writer；失败时告警并吞掉错误。
 func (l *Logger) Write(p []byte) (int, error) {
-	if l == nil || l.writer == nil {
+	if l == nil || l.writer == nil || l.isClosed() {
 		return len(p), nil
 	}
 	n, err := l.writer.Write(p)
 	if err != nil {
-		l.warnWrite(err)
+		if !errors.Is(err, errClosed) {
+			l.warnWrite(err)
+		}
 		return len(p), nil
 	}
 	return n, nil
@@ -112,10 +117,23 @@ func (l *Logger) Write(p []byte) (int, error) {
 
 // Close 关闭当前日志文件。重复调用是安全的。
 func (l *Logger) Close() error {
-	if l == nil || l.daily == nil {
+	if l == nil {
+		return nil
+	}
+	l.mu.Lock()
+	l.closed = true
+	l.mu.Unlock()
+	if l.daily == nil {
 		return nil
 	}
 	return l.daily.Close()
+}
+
+// isClosed 报告日志器是否已经关闭。
+func (l *Logger) isClosed() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.closed
 }
 
 // warnWrite 按 [warnInterval] 节流写入失败告警。

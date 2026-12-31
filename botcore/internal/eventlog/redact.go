@@ -1,6 +1,7 @@
 package eventlog
 
 import (
+	"encoding/json"
 	"regexp"
 	"sort"
 	"strings"
@@ -21,14 +22,15 @@ var secretPatterns = []*regexp.Regexp{
 
 // Redact 把已知密钥值和常见密钥格式替换成 [Redacted]。
 //
-// secrets 中短于 8 字节的值会被忽略，避免误伤普通短词。替换按密钥长度从长到短进行。
+// secrets 中短于 8 字节的值会被忽略，避免误伤普通短词。
+// 除原文外，还会替换 encoding/json 转义后的密钥形态，避免 JSON 文本漏网。
+// 替换按形态长度从长到短进行。
 func Redact(s string, secrets []string) string {
 	if s == "" {
 		return s
 	}
-	ordered := uniqueSecrets(secrets)
-	for _, secret := range ordered {
-		s = strings.ReplaceAll(s, secret, Redacted)
+	for _, form := range secretForms(secrets) {
+		s = strings.ReplaceAll(s, form, Redacted)
 	}
 	for _, pat := range secretPatterns {
 		s = pat.ReplaceAllString(s, Redacted)
@@ -54,6 +56,35 @@ func uniqueSecrets(secrets []string) []string {
 	return out
 }
 
+// secretForms 展开已知密钥的原文与 JSON 转义形态，并按长度降序排列。
+func secretForms(secrets []string) []string {
+	seen := make(map[string]struct{})
+	var out []string
+	for _, secret := range uniqueSecrets(secrets) {
+		for _, form := range []string{secret, jsonEscapeContent(secret)} {
+			if form == "" {
+				continue
+			}
+			if _, ok := seen[form]; ok {
+				continue
+			}
+			seen[form] = struct{}{}
+			out = append(out, form)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return len(out[i]) > len(out[j]) })
+	return out
+}
+
+// jsonEscapeContent 返回密钥经 JSON 字符串编码后去掉首尾引号的形态。
+func jsonEscapeContent(secret string) string {
+	raw, err := json.Marshal(secret)
+	if err != nil || len(raw) < 2 {
+		return secret
+	}
+	return string(raw[1 : len(raw)-1])
+}
+
 // Truncate 把超过 [MaxPayloadBytes] 的文本截到合法 UTF-8 边界。
 //
 // 返回值：
@@ -72,25 +103,46 @@ func Truncate(s string) (out string, orig int, cut bool) {
 	return out, orig, true
 }
 
-// redactValue 递归脱敏 slog 属性值中的字符串。
+// redactValue 递归脱敏任意载荷中的字符串。
+//
+// 对 []string、结构体等 slog.Any 常见类型，先转成 JSON 再还原为可遍历的通用值。
 func redactValue(v any, secrets []string) any {
 	switch x := v.(type) {
+	case nil:
+		return nil
 	case string:
 		return Redact(x, secrets)
 	case []byte:
 		return Redact(string(x), secrets)
+	case bool, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64, json.Number:
+		return v
+	}
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return v
+	}
+	var decoded any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		return Redact(string(raw), secrets)
+	}
+	return redactDecoded(decoded, secrets)
+}
+
+// redactDecoded 遍历 JSON 还原后的通用值并脱敏其中的字符串。
+func redactDecoded(v any, secrets []string) any {
+	switch x := v.(type) {
+	case string:
+		return Redact(x, secrets)
 	case []any:
-		out := make([]any, len(x))
 		for i, item := range x {
-			out[i] = redactValue(item, secrets)
+			x[i] = redactDecoded(item, secrets)
 		}
-		return out
+		return x
 	case map[string]any:
-		out := make(map[string]any, len(x))
 		for k, item := range x {
-			out[k] = redactValue(item, secrets)
+			x[k] = redactDecoded(item, secrets)
 		}
-		return out
+		return x
 	default:
 		return v
 	}
