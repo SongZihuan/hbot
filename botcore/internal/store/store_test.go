@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -46,8 +47,8 @@ func TestStorePersistence(t *testing.T) {
 		t.Fatalf("CompactTimeline: %v", err)
 	}
 
-	// Inbox 原子入队、去重并推进 cursor。
-	inboxID1, newly, err := s.EnqueueInbox(ctx, engine.InboxRecord{
+	// 外部观察原子入队、去重并推进 cursor。
+	item1, newly, err := s.EnqueueObservation(ctx, engine.Observation{
 		EndpointID: "tg",
 		EventID:    "evt-1",
 		EventName:  "telegram.message.received",
@@ -55,47 +56,52 @@ func TestStorePersistence(t *testing.T) {
 		Text:       "hello",
 		RawData:    json.RawMessage(`{"text":"hello"}`),
 	})
-	if err != nil || !newly || inboxID1 <= 0 {
-		t.Fatalf("expected new inbox event, got id=%d newly=%v err=%v", inboxID1, newly, err)
+	if err != nil || !newly || item1.ID == "" || item1.Status != engine.TodoPending {
+		t.Fatalf("expected new todo item, got item=%+v newly=%v err=%v", item1, newly, err)
 	}
-	inboxIDDup, newlyDup, err := s.EnqueueInbox(ctx, engine.InboxRecord{
+	itemDup, newlyDup, err := s.EnqueueObservation(ctx, engine.Observation{
 		EndpointID: "tg",
 		EventID:    "evt-1",
 		EventName:  "telegram.message.received",
 		Cursor:     "11",
 		Text:       "hello dup",
 	})
-	if err != nil || newlyDup || inboxIDDup != 0 {
-		t.Fatalf("expected dup false, got id=%d newly=%v err=%v", inboxIDDup, newlyDup, err)
+	if err != nil || newlyDup || itemDup.ID != "" {
+		t.Fatalf("expected dup false, got item=%+v newly=%v err=%v", itemDup, newlyDup, err)
 	}
 	cur, err := s.GetEventCursor(ctx, "tg", "telegram.message.received")
 	if err != nil || cur != "11" {
 		t.Fatalf("expected cursor 11 after atomic enqueue, got %q err=%v", cur, err)
 	}
 
-	// 失败次数达到 maxAttempts 后转为 dead。
-	inboxID2, newly2, err := s.EnqueueInbox(ctx, engine.InboxRecord{
-		EndpointID: "tg",
-		EventID:    "evt-2",
-		EventName:  "telegram.message.received",
-		Cursor:     "12",
-		Text:       "flaky",
-	})
-	if err != nil || !newly2 {
-		t.Fatalf("EnqueueInbox 2: newly=%v err=%v", newly2, err)
+	// 三种结局：办完、放弃、推迟。
+	created, err := s.CreateTodo(ctx, engine.TodoCreateInput{Title: "Submit PR #8", Detail: "refactor"})
+	if err != nil {
+		t.Fatalf("CreateTodo: %v", err)
 	}
-	if err := s.RecordInboxFailure(ctx, []int64{inboxID2}, "err-1", 2); err != nil {
-		t.Fatalf("RecordInboxFailure 1: %v", err)
+	abandoned, err := s.CreateTodo(ctx, engine.TodoCreateInput{Title: "Drop me"})
+	if err != nil {
+		t.Fatalf("CreateTodo 2: %v", err)
 	}
-	if err := s.RecordInboxFailure(ctx, []int64{inboxID2}, "err-2", 2); err != nil {
-		t.Fatalf("RecordInboxFailure 2: %v", err)
+	deferred, err := s.CreateTodo(ctx, engine.TodoCreateInput{Title: "Later"})
+	if err != nil {
+		t.Fatalf("CreateTodo 3: %v", err)
 	}
-	dead, err := s.ListInbox(ctx, engine.InboxDead, 10)
-	if err != nil || len(dead) != 1 || dead[0].ID != inboxID2 || dead[0].LastError != "err-2" {
-		t.Fatalf("expected inboxID2 dead, got %+v err=%v", dead, err)
+	if _, err := s.ResolveTodo(ctx, engine.TodoResolveInput{ID: item1.ID, Status: engine.TodoDone, Resolution: "replied"}); err != nil {
+		t.Fatalf("ResolveTodo done: %v", err)
 	}
-	if err := s.MarkInboxRead(ctx, []int64{inboxID1}); err != nil {
-		t.Fatalf("MarkInboxRead: %v", err)
+	if _, err := s.ResolveTodo(ctx, engine.TodoResolveInput{ID: abandoned.ID, Status: engine.TodoAbandoned, Resolution: "wontdo"}); err != nil {
+		t.Fatalf("ResolveTodo abandoned: %v", err)
+	}
+	if _, err := s.ResolveTodo(ctx, engine.TodoResolveInput{ID: deferred.ID, Status: engine.TodoDeferred, Resolution: "alarm-1"}); err != nil {
+		t.Fatalf("ResolveTodo deferred: %v", err)
+	}
+
+	// 验证全量列出超过 50 条待办。
+	for i := 0; i < 55; i++ {
+		if _, err := s.CreateTodo(ctx, engine.TodoCreateInput{Title: fmt.Sprintf("bulk-%d", i)}); err != nil {
+			t.Fatalf("bulk CreateTodo %d: %v", i, err)
+		}
 	}
 
 	// Memory 读写、编辑、追加与关键词检索。
@@ -111,16 +117,6 @@ func TestStorePersistence(t *testing.T) {
 	if _, err := s.WriteMemory(ctx, "../escape", "bad"); err == nil {
 		t.Fatal("expected path traversal rejection")
 	}
-
-	// Todo 增改完查与落盘 todo.json。
-	created, err := s.CreateTodo(ctx, engine.TodoCreateInput{Title: "Submit PR #12", NotifyTarget: "tg:1001"})
-	if err != nil {
-		t.Fatalf("CreateTodo: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(dir, todoFileName)); err != nil {
-		t.Fatalf("todo.json missing: %v", err)
-	}
-
 	if err := s.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
@@ -140,9 +136,21 @@ func TestStorePersistence(t *testing.T) {
 	if err != nil || sum == nil || sum.Summary != "compacted msg-1" || sum.CompactedUpTo != id1 {
 		t.Fatalf("unexpected summary: %+v err=%v", sum, err)
 	}
-	readItems, err := s2.ListInbox(ctx, engine.InboxRead, 10)
-	if err != nil || len(readItems) != 1 || readItems[0].ID != inboxID1 {
-		t.Fatalf("unexpected read inbox: %+v err=%v", readItems, err)
+	pending, err := s2.ListTodos(ctx, engine.TodoPending)
+	if err != nil || len(pending) != 56 {
+		t.Fatalf("expected 56 pending todos restored without truncation, got %d err=%v", len(pending), err)
+	}
+	if _, err := s2.ResolveTodo(ctx, engine.TodoResolveInput{ID: created.ID, Status: engine.TodoDone, Resolution: "merged"}); err != nil {
+		t.Fatalf("ResolveTodo created: %v", err)
+	}
+	if got, _ := s2.GetTodo(ctx, item1.ID); got.Status != engine.TodoDone {
+		t.Fatalf("expected done persisted, got %+v", got)
+	}
+	if got, _ := s2.GetTodo(ctx, abandoned.ID); got.Status != engine.TodoAbandoned {
+		t.Fatalf("expected abandoned persisted, got %+v", got)
+	}
+	if got, _ := s2.GetTodo(ctx, deferred.ID); got.Status != engine.TodoDeferred {
+		t.Fatalf("expected deferred persisted, got %+v", got)
 	}
 	txt, err := s2.ReadMemory(ctx, "", []string{"AGENTS.md"})
 	if err != nil || !strings.Contains(txt, "Always verify thoroughly.") || !strings.Contains(txt, "Rule 2: concise.") {
@@ -151,16 +159,5 @@ func TestStorePersistence(t *testing.T) {
 	hits, err := s2.SearchMemory(ctx, "thoroughly", 5)
 	if err != nil || len(hits) != 1 || hits[0].Name != "AGENTS.md" {
 		t.Fatalf("unexpected memory search hits: %+v err=%v", hits, err)
-	}
-	active, err := s2.ListTodos(ctx, "active")
-	if err != nil || len(active) != 1 || active[0].Title != "Submit PR #12" {
-		t.Fatalf("unexpected active todos: %+v err=%v", active, err)
-	}
-	if _, err := s2.CompleteTodo(ctx, created.ID, "merged"); err != nil {
-		t.Fatalf("CompleteTodo: %v", err)
-	}
-	active, err = s2.ListTodos(ctx, "active")
-	if err != nil || len(active) != 0 {
-		t.Fatalf("expected no active todos after complete, got %+v err=%v", active, err)
 	}
 }

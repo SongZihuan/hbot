@@ -17,8 +17,8 @@ flowchart TB
     end
 
     subgraph Kernel["botcore（单一主体嵌入式微内核，仅暴露根包与唯一装配层）"]
-        Engine["engine（纯 Go O/T/A 循环 + inbox + timeline + memory + todo）"]
-        Store["store（SQLite WAL + memory/ Markdown + todo.json）"]
+        Engine["engine（纯 Go 同步常驻主循环 + 统一待办队列 + timeline + memory）"]
+        Store["store（SQLite WAL + memory/ Markdown）"]
         LLM["llm（OpenAI / Anthropic + WithGuard + 协议修复）"]
         MCP["mcp（纯双管 MCP：Tools + SEP-3415 Events + Registry）"]
     end
@@ -43,9 +43,9 @@ flowchart TB
 ## 核心特性
 
 - **单一主体（Single Mind）**：彻底废除按聊天窗口割裂的 `SessionID`，整个 Bot 共享一条连续时间线（`timeline` + 滚动摘要 `timeline_summary`），跨渠道事件（Telegram / Clock / `hbots`）自然互通。
-- **对称的 4 包六边形微内核**：`botcore/internal/` 精简为 `engine`（纯 Go O/T/A 调度 + `inbox` + `timeline` + `memory` + `todo`，零第三方依赖）、`store`（SQLite + Markdown + `todo.json`）、`llm`（模型适配 + `WithGuard` + `sanitizeMessages`）、`mcp`（MCP 客户端与注册表），彼此严禁横向 `import`。
-- **持久化 `Inbox` 与休眠门禁**：事件落盘 `inbox`（`unread`）与推进上游 `cursor` 在同一 SQLite 事务完成（触达即签收）；内置确定性主循环在仍有未读事件时触发休眠门禁提醒模型调用 `inbox__mark_read`（连续驳回达上限后放行压缩）。
-- **记忆与待办一等内聚**：长期记忆（`memory/` Markdown，自动置顶 `AGENTS.md`）与活跃待办（`todo.json`）作为内核一等能力，每次思考前自动将快照注入 `System` 上下文，并可通过 `WithMemoryStore` / `WithTodoStore` 替换存储实现。
+- **对称的 4 包六边形微内核**：`botcore/internal/` 精简为 `engine`（纯 Go 同步常驻主循环 + 统一待办队列 + `timeline` + `memory`，零第三方依赖）、`store`（SQLite WAL + Markdown）、`llm`（模型适配 + `WithGuard` + `sanitizeMessages`）、`mcp`（MCP 客户端与注册表），彼此严禁横向 `import`。
+- **统一持久化待办队列**：合并原 `inbox` 与 `todo` 为单一 SQLite `todos` 表；外部观察入队与推进上游 `cursor` 在同一 SQLite 事务完成（触达即签收），队列不空就持续唤醒模型，每条待办只能通过 `todo__complete`、`todo__abandon` 或 `todo__defer` 关闭。旧版 `inbox` 表与 `todo.json` / `workboard.json` 在首次升级到 schema v4 时自动迁入 `todos`。
+- **记忆与待办一等内聚**：长期记忆（`memory/` Markdown，自动置顶 `AGENTS.md`）与统一待办队列（`todos`）作为内核一等能力，每次思考前自动注入记忆快照与待办临时视图，并可通过 `WithMemoryStore` / `WithTodoStore` 替换存储实现。
 - **带外模型护栏与协议修复**：调用频率窗口、Token 窗口预算、瞬时错误重试（`WithGuard`）与 `assistant(tool_calls)` ↔ `tool_result` 邻接修复（`sanitizeMessages`）全部收敛在 `llm` 层，不侵入主循环。
 - **纯双管标准 MCP 与起步套件**：默认内嵌 `telegram` 与 `clock`（时间与跨天持久化闹钟），随时可关闭并替换为外部 MCP。
 - **凭据物理隔离**：顶层 `secret/` 按 `(bot_id, scope)` 在 SQLite WAL 中逐条 AES-256-GCM 加密保管密钥（AAD 绑定身份，支持 X25519 信封写入与外置主密钥），仅在 HTTP `RoundTripper` 边界注入，推理上下文永不可见。

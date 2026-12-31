@@ -140,15 +140,13 @@ func (m *mockMCPServer) replies() []string {
 	return out
 }
 
-var inboxIDRe = regexp.MustCompile(`inbox_id=(\d+)`)
+var todoIDRe = regexp.MustCompile(`\[todo id=([^\s\]]+)`)
 
-func extractInboxIDs(text string) []int64 {
-	matches := inboxIDRe.FindAllStringSubmatch(text, -1)
-	var out []int64
+func extractTodoIDs(text string) []string {
+	matches := todoIDRe.FindAllStringSubmatch(text, -1)
+	var out []string
 	for _, m := range matches {
-		if id, err := strconv.ParseInt(m[1], 10, 64); err == nil {
-			out = append(out, id)
-		}
+		out = append(out, m[1])
 	}
 	return out
 }
@@ -158,7 +156,6 @@ type e2eLLMServer struct {
 	mu             sync.Mutex
 	seenHistory    []string
 	sawAgentsMD    bool
-	sawTodoRestart bool
 	sawDynamicTool bool
 	calledStep     int
 	sawCrossEp     bool
@@ -203,18 +200,34 @@ func newE2ELLMServer(t *testing.T) *e2eLLMServer {
 				if msg.Role == "system" && strings.Contains(msg.Content, "PINNED_AGENTS_RULE") {
 					m.sawAgentsMD = true
 				}
-				if msg.Role == "system" && strings.Contains(msg.Content, "E2E Tracked Task") {
-					m.sawTodoRestart = true
-				}
 			}
 			last := req.Messages[len(req.Messages)-1]
 			if last.Role == "user" {
 				m.seenHistory = append(m.seenHistory, last.Content)
-				ids := extractInboxIDs(last.Content)
-				rawIDs, _ := json.Marshal(map[string]any{"event_ids": ids})
+				ids := extractTodoIDs(last.Content)
 				m.calledStep++
 				switch m.calledStep {
 				case 1:
+					tcs := []map[string]any{
+						{
+							"id":       "t1",
+							"type":     "function",
+							"function": map[string]any{"name": "im__send_message", "arguments": `{"text":"hello back"}`},
+						},
+						{
+							"id":       "mem1",
+							"type":     "function",
+							"function": map[string]any{"name": "memory__write", "arguments": `{"name":"log.md","content":"remembered"}`},
+						},
+					}
+					for i, id := range ids {
+						arg, _ := json.Marshal(map[string]string{"id": id, "notes": "done"})
+						tcs = append(tcs, map[string]any{
+							"id":       "c-" + strconv.Itoa(i),
+							"type":     "function",
+							"function": map[string]any{"name": "todo__complete", "arguments": string(arg)},
+						})
+					}
 					resp = map[string]any{
 						"id":      "chatcmpl-1",
 						"object":  "chat.completion",
@@ -224,30 +237,9 @@ func newE2ELLMServer(t *testing.T) *e2eLLMServer {
 							"index":         0,
 							"finish_reason": "tool_calls",
 							"message": map[string]any{
-								"role":    "assistant",
-								"content": "",
-								"tool_calls": []map[string]any{
-									{
-										"id":       "t1",
-										"type":     "function",
-										"function": map[string]any{"name": "im__send_message", "arguments": `{"text":"hello back"}`},
-									},
-									{
-										"id":       "td1",
-										"type":     "function",
-										"function": map[string]any{"name": "todo__create", "arguments": `{"title":"E2E Tracked Task"}`},
-									},
-									{
-										"id":       "mem1",
-										"type":     "function",
-										"function": map[string]any{"name": "memory__write", "arguments": `{"name":"log.md","content":"remembered"}`},
-									},
-									{
-										"id":       "m1",
-										"type":     "function",
-										"function": map[string]any{"name": "inbox__mark_read", "arguments": string(rawIDs)},
-									},
-								},
+								"role":       "assistant",
+								"content":    "",
+								"tool_calls": tcs,
 							},
 						}},
 						"usage": map[string]any{"prompt_tokens": 6, "completion_tokens": 6, "total_tokens": 12},
@@ -255,10 +247,19 @@ func newE2ELLMServer(t *testing.T) *e2eLLMServer {
 				default:
 					if strings.Contains(last.Content, "do you remember im?") {
 						for _, msg := range req.Messages {
-							if strings.Contains(msg.Content, "first ping") {
+							if strings.Contains(msg.Content, "hello back") {
 								m.sawCrossEp = true
 							}
 						}
+					}
+					var tcs []map[string]any
+					for i, id := range ids {
+						arg, _ := json.Marshal(map[string]string{"id": id, "notes": "done"})
+						tcs = append(tcs, map[string]any{
+							"id":       "m-" + strconv.Itoa(m.calledStep) + "-" + strconv.Itoa(i),
+							"type":     "function",
+							"function": map[string]any{"name": "todo__complete", "arguments": string(arg)},
+						})
 					}
 					resp = map[string]any{
 						"id":      "chatcmpl-ack",
@@ -269,15 +270,9 @@ func newE2ELLMServer(t *testing.T) *e2eLLMServer {
 							"index":         0,
 							"finish_reason": "tool_calls",
 							"message": map[string]any{
-								"role":    "assistant",
-								"content": "",
-								"tool_calls": []map[string]any{
-									{
-										"id":       "m-" + strconv.Itoa(m.calledStep),
-										"type":     "function",
-										"function": map[string]any{"name": "inbox__mark_read", "arguments": string(rawIDs)},
-									},
-								},
+								"role":       "assistant",
+								"content":    "",
+								"tool_calls": tcs,
 							},
 						}},
 						"usage": map[string]any{"prompt_tokens": 5, "completion_tokens": 5, "total_tokens": 10},
@@ -394,10 +389,7 @@ func TestBotCoreE2ESingleMindMemoryTodoAndRestart(t *testing.T) {
 		t.Fatalf("inst1.Close: %v", err)
 	}
 
-	// 验证 memory/log.md 与 todo.json 已落盘。
-	if _, err := os.Stat(filepath.Join(dir, "todo.json")); err != nil {
-		t.Fatalf("expected todo.json persisted: %v", err)
-	}
+	// 验证 memory/log.md 已落盘。
 	if raw, err := os.ReadFile(filepath.Join(memDir, "log.md")); err != nil || string(raw) != "remembered" {
 		t.Fatalf("expected memory/log.md='remembered', got %q err=%v", string(raw), err)
 	}
@@ -445,9 +437,6 @@ func TestBotCoreE2ESingleMindMemoryTodoAndRestart(t *testing.T) {
 	defer model.mu.Unlock()
 	if !model.sawAgentsMD {
 		t.Fatal("expected AGENTS.md pinned into system prompt")
-	}
-	if !model.sawTodoRestart {
-		t.Fatal("expected persisted active todo injected into system prompt after restart")
 	}
 	if !model.sawCrossEp {
 		t.Fatalf("expected single-mind timeline continuity across endpoints (im -> work), history=%v", model.seenHistory)

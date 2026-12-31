@@ -27,7 +27,7 @@ type Instance struct {
 	store *store.Store
 	// hub 管理全部外部及嵌入式 MCP 端点会话与事件采集。
 	hub *mcpclient.Hub
-	// eng 是负责确定性 O/T/A 调度、收件箱、时间线、记忆与待办的核心引擎实体。
+	// eng 是负责同步常驻主循环、统一待办队列、时间线与记忆的核心引擎实体。
 	eng *engine.Engine
 
 	// mu 保护 started 与 closed 的生命周期状态转换。
@@ -90,11 +90,11 @@ func New(cfg Config, opts ...Option) (*Instance, error) {
 		Config: engine.Config{
 			BotID: cfg.BotID, SystemPrompt: cfg.SystemPrompt, ActionTimeout: cfg.ActionTimeout,
 			TimelineLimit: cfg.TimelineLimit, CompactThreshold: cfg.CompactThreshold,
-			MaxToolOutputBytes: cfg.MaxToolOutputBytes, MaxInboxAttempts: cfg.MaxInboxAttempts,
+			MaxToolOutputBytes: cfg.MaxToolOutputBytes,
 		},
-		Store:    st,
-		Memory:   memStore,
+		Timeline: st,
 		Todo:     todoStore,
+		Memory:   memStore,
 		Sources:  map[string]engine.EventSource{"mcp": hub},
 		Model:    model,
 		Toolsets: map[string]engine.Toolset{"mcp": hub},

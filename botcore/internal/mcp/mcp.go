@@ -156,7 +156,7 @@ func (h *Hub) Start(ctx context.Context) error {
 }
 
 // Run 持续从事件通道读取规范化观察并投递到 emit，实现 [engine.EventSource]。
-func (h *Hub) Run(ctx context.Context, emit engine.EventSink) error {
+func (h *Hub) Run(ctx context.Context, emit engine.ObservationSink) error {
 	for {
 		select {
 		case <-ctx.Done():
@@ -165,7 +165,7 @@ func (h *Hub) Run(ctx context.Context, emit engine.EventSink) error {
 			if !ok {
 				return nil
 			}
-			if !emit(ctx, engine.Event{Kind: engine.EventExternal, Obs: obs}) {
+			if !emit(ctx, obs) {
 				return nil
 			}
 		}

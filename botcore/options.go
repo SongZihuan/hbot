@@ -8,7 +8,7 @@ type options struct {
 	endpoints []EndpointConfig
 	// memoryStore 可选；覆盖默认轻状态包 Markdown 记忆存储。
 	memoryStore MemoryStore
-	// todoStore 可选；覆盖默认轻状态包 todo.json 任务存储。
+	// todoStore 可选；覆盖默认 SQLite 统一待办队列实现。
 	todoStore TodoStore
 	// logger 是可选结构化日志器。
 	logger *slog.Logger
@@ -34,7 +34,7 @@ func WithMemoryStore(s MemoryStore) Option {
 	return func(o *options) { o.memoryStore = s }
 }
 
-// WithTodoStore 替换默认的待办任务持久化存储实现。
+// WithTodoStore 替换默认的统一持久化待办队列实现。
 func WithTodoStore(s TodoStore) Option {
 	return func(o *options) { o.todoStore = s }
 }

@@ -18,27 +18,34 @@ type memStore struct {
 	nextMsgID   int64
 	msgs        []Message
 	sum         *TimelineSummary
-	nextInboxID int64
-	rows        map[int64]InboxRecord
-	dedup       map[string]struct{}
+	appendErr   error
+	appendCalls int
 
 	memories map[string]string
-	nextTodo int64
-	todos    map[string]TodoItem
+
+	nextTodo  int64
+	todos     map[string]TodoItem
+	todoOrder []string
+	dedup     map[string]struct{}
+	listErr   error
+	listCalls atomic.Int32
 }
 
 func newMemStore() *memStore {
 	return &memStore{
-		rows:     make(map[int64]InboxRecord),
-		dedup:    make(map[string]struct{}),
 		memories: make(map[string]string),
 		todos:    make(map[string]TodoItem),
+		dedup:    make(map[string]struct{}),
 	}
 }
 
 func (m *memStore) AppendTimeline(_ context.Context, msg Message) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.appendCalls++
+	if m.appendErr != nil {
+		return 0, m.appendErr
+	}
 	m.nextMsgID++
 	msg.ID = m.nextMsgID
 	m.msgs = append(m.msgs, msg)
@@ -75,60 +82,139 @@ func (m *memStore) LoadSummary(_ context.Context) (*TimelineSummary, error) {
 	return m.sum, nil
 }
 
-func (m *memStore) EnqueueInbox(_ context.Context, ev InboxRecord) (int64, bool, error) {
+func (m *memStore) nextIDLocked() string {
+	for {
+		m.nextTodo++
+		id := fmt.Sprintf("T%d", m.nextTodo)
+		if _, exists := m.todos[id]; !exists {
+			return id
+		}
+	}
+}
+
+func (m *memStore) EnqueueObservation(_ context.Context, obs Observation) (TodoItem, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if ev.EventID != "" {
-		k := ev.EndpointID + ":" + ev.EventID
+	if obs.EventID != "" {
+		k := obs.EndpointID + ":" + obs.EventID
 		if _, ok := m.dedup[k]; ok {
-			return 0, false, nil
+			return TodoItem{}, false, nil
 		}
 		m.dedup[k] = struct{}{}
 	}
-	m.nextInboxID++
-	ev.ID = m.nextInboxID
-	m.rows[ev.ID] = ev
-	return ev.ID, true, nil
+	id := m.nextIDLocked()
+	now := obs.Timestamp
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	detail := obs.Text
+	if len(obs.RawData) > 0 {
+		detail = string(obs.RawData)
+	}
+	item := TodoItem{
+		ID:        id,
+		Title:     obs.Text,
+		Detail:    detail,
+		Source:    obs.EndpointID,
+		EventName: obs.EventName,
+		EventID:   obs.EventID,
+		Status:    TodoPending,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	m.todos[id] = item
+	m.todoOrder = append(m.todoOrder, id)
+	return item, true, nil
 }
 
-func (m *memStore) ListInbox(_ context.Context, status InboxStatus, _ int) ([]InboxRecord, error) {
+func (m *memStore) CreateTodo(_ context.Context, in TodoCreateInput) (TodoItem, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	var out []InboxRecord
-	for _, r := range m.rows {
-		if status == "" || r.Status == status {
-			out = append(out, r)
+	if strings.TrimSpace(in.Title) == "" {
+		return TodoItem{}, errors.New("title is required")
+	}
+	id := strings.TrimSpace(in.ID)
+	if id != "" {
+		if _, exists := m.todos[id]; exists {
+			return TodoItem{}, fmt.Errorf("todo %q already exists", id)
+		}
+	} else {
+		id = m.nextIDLocked()
+	}
+	src := in.Source
+	if src == "" {
+		src = "self"
+	}
+	now := time.Now().UTC()
+	item := TodoItem{ID: id, Title: in.Title, Detail: in.Detail, Source: src, Status: TodoPending, CreatedAt: now, UpdatedAt: now}
+	m.todos[id] = item
+	m.todoOrder = append(m.todoOrder, id)
+	return item, nil
+}
+
+func (m *memStore) UpdateTodo(_ context.Context, in TodoUpdateInput) (TodoItem, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	item, ok := m.todos[in.ID]
+	if !ok {
+		return TodoItem{}, fmt.Errorf("%w: todo %q", ErrNotFound, in.ID)
+	}
+	if item.Status != TodoPending {
+		return TodoItem{}, fmt.Errorf("todo %q is not pending", in.ID)
+	}
+	if in.Title != nil {
+		item.Title = *in.Title
+	}
+	if in.Detail != nil {
+		item.Detail = *in.Detail
+	}
+	item.UpdatedAt = time.Now().UTC()
+	m.todos[in.ID] = item
+	return item, nil
+}
+
+func (m *memStore) ResolveTodo(_ context.Context, in TodoResolveInput) (TodoItem, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	item, ok := m.todos[in.ID]
+	if !ok {
+		return TodoItem{}, fmt.Errorf("%w: todo %q", ErrNotFound, in.ID)
+	}
+	if item.Status != TodoPending {
+		return TodoItem{}, fmt.Errorf("todo %q is not pending", in.ID)
+	}
+	item.Status = in.Status
+	item.Resolution = in.Resolution
+	item.UpdatedAt = time.Now().UTC()
+	m.todos[in.ID] = item
+	return item, nil
+}
+
+func (m *memStore) GetTodo(_ context.Context, id string) (TodoItem, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	item, ok := m.todos[id]
+	if !ok {
+		return TodoItem{}, fmt.Errorf("%w: todo %q", ErrNotFound, id)
+	}
+	return item, nil
+}
+
+func (m *memStore) ListTodos(_ context.Context, status TodoStatus) ([]TodoItem, error) {
+	m.listCalls.Add(1)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.listErr != nil {
+		return nil, m.listErr
+	}
+	var out []TodoItem
+	for _, id := range m.todoOrder {
+		it := m.todos[id]
+		if status == "" || it.Status == status {
+			out = append(out, it)
 		}
 	}
 	return out, nil
-}
-
-func (m *memStore) MarkInboxRead(_ context.Context, ids []int64) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for _, id := range ids {
-		if r, ok := m.rows[id]; ok {
-			r.Status = InboxRead
-			m.rows[id] = r
-		}
-	}
-	return nil
-}
-
-func (m *memStore) RecordInboxFailure(_ context.Context, ids []int64, errMsg string, maxAttempts int) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for _, id := range ids {
-		if r, ok := m.rows[id]; ok && r.Status != InboxRead {
-			r.Attempts++
-			r.LastError = errMsg
-			if r.Attempts >= maxAttempts {
-				r.Status = InboxDead
-			}
-			m.rows[id] = r
-		}
-	}
-	return nil
 }
 
 func (m *memStore) ReadMemory(_ context.Context, name string, names []string) (string, error) {
@@ -202,77 +288,6 @@ func (m *memStore) DeleteMemory(_ context.Context, name string) (string, error) 
 	return "deleted " + name, nil
 }
 
-func (m *memStore) CreateTodo(_ context.Context, in TodoCreateInput) (TodoItem, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.nextTodo++
-	id := in.ID
-	if id == "" {
-		id = fmt.Sprintf("T%d", m.nextTodo)
-	}
-	st := in.Status
-	if st == "" {
-		st = "doing"
-	}
-	item := TodoItem{ID: id, Title: in.Title, Status: st, WaitingFor: in.WaitingFor, NotifyTarget: in.NotifyTarget, Notes: in.Notes}
-	m.todos[id] = item
-	return item, nil
-}
-
-func (m *memStore) UpdateTodo(_ context.Context, in TodoUpdateInput) (TodoItem, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	item, ok := m.todos[in.ID]
-	if !ok {
-		return TodoItem{}, errors.New("not found")
-	}
-	if in.Title != nil {
-		item.Title = *in.Title
-	}
-	if in.Status != nil {
-		item.Status = *in.Status
-	}
-	if in.Notes != nil {
-		item.Notes = *in.Notes
-	}
-	m.todos[item.ID] = item
-	return item, nil
-}
-
-func (m *memStore) CompleteTodo(_ context.Context, id, notes string) (TodoItem, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	item, ok := m.todos[id]
-	if !ok {
-		return TodoItem{}, errors.New("not found")
-	}
-	item.Status = "done"
-	if notes != "" {
-		item.Notes = notes
-	}
-	m.todos[id] = item
-	return item, nil
-}
-
-func (m *memStore) ListTodos(_ context.Context, status string) ([]TodoItem, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	var out []TodoItem
-	for _, it := range m.todos {
-		if status == "" || status == "active" {
-			if it.Status != "done" {
-				out = append(out, it)
-			}
-			continue
-		}
-		if status == "all" || it.Status == status {
-			out = append(out, it)
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
-	return out, nil
-}
-
 type funcModel struct {
 	fn func(context.Context, ThinkRequest) (*ThinkResponse, error)
 }
@@ -291,74 +306,90 @@ func (t funcToolset) Call(ctx context.Context, call ToolCall) (ToolResult, error
 	return t.fn(ctx, call)
 }
 
-func TestEngineParallelToolsBarrierAndSnapshots(t *testing.T) {
-	store := newMemStore()
-	store.memories["AGENTS.md"] = "Always verify facts."
-	store.memories["prefs.md"] = "Prefer concise replies."
-	_, _ = store.CreateTodo(context.Background(), TodoCreateInput{ID: "T1", Title: "Ship refactor", WaitingFor: "review"})
+func waitUntil(t *testing.T, timeout time.Duration, cond func() bool, msg string) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal(msg)
+}
+
+// 验证：队列不空时持续唤醒直到办完/放弃/推迟；队列清空后阻塞不忙轮询；后台事件能再次唤醒。
+func TestSyncLoopKeepsWakingBlocksWhenEmptyAndWakesOnEvent(t *testing.T) {
+	st := newMemStore()
+	st.memories["AGENTS.md"] = "Always verify facts."
+	t1, _ := st.CreateTodo(context.Background(), TodoCreateInput{ID: "T1", Title: "complete me"})
+	t2, _ := st.CreateTodo(context.Background(), TodoCreateInput{ID: "T2", Title: "abandon me"})
+	t3, _ := st.CreateTodo(context.Background(), TodoCreateInput{ID: "T3", Title: "defer me"})
 
 	var calls atomic.Int32
-	var toolDone atomic.Int32
-	var sawBarrier atomic.Bool
-	var sawMemorySnap, sawTodoSnap atomic.Bool
+	var sawMemSnap atomic.Bool
+	var sawWokenEvent atomic.Bool
+	var clockScheduled atomic.Int32
 
 	model := funcModel{fn: func(_ context.Context, req ThinkRequest) (*ThinkResponse, error) {
-		n := calls.Add(1)
-		if strings.Contains(req.System, "Always verify facts.") && strings.Contains(req.System, "prefs.md") {
-			sawMemorySnap.Store(true)
+		if strings.Contains(req.System, "Always verify facts.") {
+			sawMemSnap.Store(true)
 		}
-		if strings.Contains(req.System, "[T1] (doing) Ship refactor") && strings.Contains(req.System, "waiting_for=review") {
-			sawTodoSnap.Store(true)
-		}
-		if n == 1 {
+		switch calls.Add(1) {
+		case 1:
+			// 纯文本输出不会移出队列，主循环必须继续唤醒。
+			return &ThinkResponse{Content: "thinking without resolving"}, nil
+		case 2:
+			// 只读 todo__list 也不会移出队列。
+			return &ThinkResponse{ToolCalls: []ToolCall{{ID: "l1", Name: ToolTodoList}}}, nil
+		case 3:
+			// 分别通过三种结局清空 T1、T2、T3。
 			return &ThinkResponse{ToolCalls: []ToolCall{
-				{ID: "c1", Name: "im__reply", Arguments: json.RawMessage(`{}`)},
-				{ID: "c2", Name: "todo__create", Arguments: json.RawMessage(`{"title":"Follow up"}`)},
-				{ID: "c3", Name: "memory__write", Arguments: json.RawMessage(`{"name":"notes.md","content":"saved"}`)},
+				{ID: "r1", Name: ToolTodoComplete, Arguments: json.RawMessage(`{"id":"` + t1.ID + `","notes":"ok"}`)},
+				{ID: "r2", Name: ToolTodoAbandon, Arguments: json.RawMessage(`{"id":"` + t2.ID + `","reason":"nope"}`)},
+				{ID: "r3", Name: ToolTodoDefer, Arguments: json.RawMessage(`{"id":"` + t3.ID + `","after":"30m","reason":"later"}`)},
 			}}, nil
-		}
-		if n == 2 {
-			store.mu.Lock()
-			memSaved := store.memories["notes.md"] == "saved"
-			todoSaved := len(store.todos) == 2
-			store.mu.Unlock()
-			if toolDone.Load() == 1 && memSaved && todoSaved {
-				sawBarrier.Store(true)
+		default:
+			for _, msg := range req.Messages {
+				if msg.Role == RoleUser && strings.Contains(msg.Content, "wake-after-sleep") {
+					sawWokenEvent.Store(true)
+					return &ThinkResponse{ToolCalls: []ToolCall{
+						{ID: "r4", Name: ToolTodoComplete, Arguments: json.RawMessage(`{"id":"T4"}`)},
+					}}, nil
+				}
 			}
-			return &ThinkResponse{ToolCalls: []ToolCall{
-				{ID: "c4", Name: ToolInboxMarkRead, Arguments: json.RawMessage(`{"event_ids":[1]}`)},
-			}}, nil
+			return &ThinkResponse{Content: "unexpected"}, nil
 		}
-		return &ThinkResponse{Content: "done"}, nil
 	}}
 
-	imTS := funcToolset{specs: []ToolSpec{{Name: "im__reply"}}, fn: func(_ context.Context, c ToolCall) (ToolResult, error) {
-		time.Sleep(30 * time.Millisecond)
-		toolDone.Add(1)
-		return ToolResult{ToolCallID: c.ID, Name: c.Name, Content: "sent"}, nil
-	}}
+	clockTS := funcToolset{
+		specs: []ToolSpec{{Name: toolClockSchedule}},
+		fn: func(_ context.Context, c ToolCall) (ToolResult, error) {
+			clockScheduled.Add(1)
+			return ToolResult{ToolCallID: c.ID, Name: c.Name, Content: `{"id":"alarm-1"}`}, nil
+		},
+	}
 
 	obsCh := make(chan Observation, 1)
-	obsCh <- Observation{EndpointID: "im", EventID: "e1", EventName: "msg", Text: "go"}
-	src := EventSourceFunc(func(ctx context.Context, emit EventSink) error {
+	src := EventSourceFunc(func(ctx context.Context, emit ObservationSink) error {
 		for {
 			select {
 			case <-ctx.Done():
 				return nil
 			case obs := <-obsCh:
-				emit(ctx, Event{Kind: EventExternal, Obs: obs})
+				emit(ctx, obs)
 			}
 		}
 	})
 
 	eng, err := New(Deps{
-		Config:   Config{BotID: "b1"},
-		Store:    store,
-		Memory:   store,
-		Todo:     store,
+		Config:   Config{BotID: "b-loop", RetryBackoff: 5 * time.Millisecond},
+		Timeline: st,
+		Todo:     st,
+		Memory:   st,
 		Sources:  map[string]EventSource{"src": src},
 		Model:    model,
-		Toolsets: map[string]Toolset{"im": imTS},
+		Toolsets: map[string]Toolset{"clock": clockTS},
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -368,115 +399,355 @@ func TestEngineParallelToolsBarrierAndSnapshots(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- eng.Run(ctx) }()
 
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if calls.Load() >= 3 {
-			break
+	waitUntil(t, 2*time.Second, func() bool { return calls.Load() >= 3 }, "expected 3 calls to clear queue")
+	// 给主循环进入 waitWake 的时间，然后采样确认不会忙轮询。
+	time.Sleep(50 * time.Millisecond)
+	listBefore := st.listCalls.Load()
+	modelBefore := calls.Load()
+	time.Sleep(150 * time.Millisecond)
+	if st.listCalls.Load() != listBefore || calls.Load() != modelBefore {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("eng.Run: %v", err)
 		}
-		time.Sleep(15 * time.Millisecond)
+		t.Fatalf("expected idle loop blocked without polling: list %d->%d model %d->%d",
+			listBefore, st.listCalls.Load(), modelBefore, calls.Load())
 	}
+
+	// 后台投递新事件，主循环应被立即唤醒。
+	obsCh <- Observation{EndpointID: "im", EventID: "e-wake", EventName: "msg", Text: "wake-after-sleep"}
+	waitUntil(t, 2*time.Second, func() bool { return sawWokenEvent.Load() && calls.Load() >= 4 }, "expected wake on new event")
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("eng.Run: %v", err)
+	}
+	if !sawMemSnap.Load() {
+		t.Fatal("expected AGENTS.md snapshot injected")
+	}
+	if clockScheduled.Load() != 1 {
+		t.Fatalf("expected clock__schedule called once, got %d", clockScheduled.Load())
+	}
+	if g, _ := st.GetTodo(context.Background(), "T1"); g.Status != TodoDone {
+		t.Fatalf("expected T1 done, got %+v", g)
+	}
+	if g, _ := st.GetTodo(context.Background(), "T2"); g.Status != TodoAbandoned {
+		t.Fatalf("expected T2 abandoned, got %+v", g)
+	}
+	if g, _ := st.GetTodo(context.Background(), "T3"); g.Status != TodoDeferred {
+		t.Fatalf("expected T3 deferred, got %+v", g)
+	}
+}
+
+// 验证：同一步内的工具严格按序串行执行，且结果按 tool_call_id 顺序配对落盘。
+func TestSyncLoopExecutesToolsSeriallyInOrder(t *testing.T) {
+	st := newMemStore()
+	_, _ = st.CreateTodo(context.Background(), TodoCreateInput{ID: "T1", Title: "serial"})
+
+	var mu sync.Mutex
+	var events []string
+	var inFlight atomic.Int32
+	var sawOverlap atomic.Bool
+
+	model := funcModel{fn: func(_ context.Context, _ ThinkRequest) (*ThinkResponse, error) {
+		return &ThinkResponse{ToolCalls: []ToolCall{
+			{ID: "c1", Name: "op__step1"},
+			{ID: "c2", Name: "op__step2"},
+			{ID: "c3", Name: "op__step3"},
+			{ID: "c4", Name: ToolTodoComplete, Arguments: json.RawMessage(`{"id":"T1"}`)},
+		}}, nil
+	}}
+	opTS := funcToolset{
+		specs: []ToolSpec{{Name: "op__step1"}, {Name: "op__step2"}, {Name: "op__step3"}},
+		fn: func(_ context.Context, call ToolCall) (ToolResult, error) {
+			if inFlight.Add(1) > 1 {
+				sawOverlap.Store(true)
+			}
+			mu.Lock()
+			events = append(events, "start:"+call.Name)
+			mu.Unlock()
+			time.Sleep(15 * time.Millisecond)
+			mu.Lock()
+			events = append(events, "end:"+call.Name)
+			mu.Unlock()
+			inFlight.Add(-1)
+			return ToolResult{ToolCallID: call.ID, Name: call.Name, Content: "ok:" + call.ID}, nil
+		},
+	}
+
+	eng, err := New(Deps{
+		Config:   Config{BotID: "b-serial"},
+		Timeline: st,
+		Todo:     st,
+		Model:    model,
+		Toolsets: map[string]Toolset{"op": opTS},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- eng.Run(ctx) }()
+
+	waitUntil(t, 2*time.Second, func() bool {
+		g, _ := st.GetTodo(context.Background(), "T1")
+		return g.Status == TodoDone
+	}, "expected T1 completed")
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatalf("eng.Run: %v", err)
 	}
 
-	if !sawMemorySnap.Load() || !sawTodoSnap.Load() {
-		t.Fatalf("expected snapshots injected into system prompt, mem=%v todo=%v", sawMemorySnap.Load(), sawTodoSnap.Load())
+	if sawOverlap.Load() {
+		t.Fatalf("tools executed concurrently: %v", events)
 	}
-	if !sawBarrier.Load() {
-		t.Fatalf("expected barrier to wait for all 3 tools before second think, toolDone=%d", toolDone.Load())
+	want := []string{
+		"start:op__step1", "end:op__step1",
+		"start:op__step2", "end:op__step2",
+		"start:op__step3", "end:op__step3",
 	}
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	if store.memories["notes.md"] != "saved" {
-		t.Fatalf("expected memory__write persisted, got %q", store.memories["notes.md"])
+	if strings.Join(events, ",") != strings.Join(want, ",") {
+		t.Fatalf("unexpected tool execution order: got %v want %v", events, want)
 	}
-	if len(store.todos) != 2 {
-		t.Fatalf("expected todo__create persisted, got %+v", store.todos)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if len(st.msgs) != 5 || st.msgs[0].Role != RoleAssistant {
+		t.Fatalf("expected 1 assistant + 4 tool results, got %+v", st.msgs)
+	}
+	for i, wantID := range []string{"c1", "c2", "c3", "c4"} {
+		tr := st.msgs[i+1].ToolResult
+		if tr == nil || tr.ToolCallID != wantID {
+			t.Fatalf("tool result %d mismatch: got %+v want %s", i, tr, wantID)
+		}
 	}
 }
 
-func TestEngineActionTimeoutAndSleepGate(t *testing.T) {
-	store := newMemStore()
+// 验证：思考期间新到的待办不会丢失，并会在后续思考中被处理。
+func TestSyncLoopRetainsTodosArrivingDuringThink(t *testing.T) {
+	st := newMemStore()
+	_, _ = st.CreateTodo(context.Background(), TodoCreateInput{ID: "T1", Title: "first"})
+
+	think1Entered := make(chan struct{})
+	releaseThink1 := make(chan struct{})
+	var sawSecond atomic.Bool
 	var calls atomic.Int32
-	var sawTimeoutResult, sawGateNote atomic.Bool
 
 	model := funcModel{fn: func(_ context.Context, req ThinkRequest) (*ThinkResponse, error) {
+		n := calls.Add(1)
+		if n == 1 {
+			close(think1Entered)
+			<-releaseThink1
+			return &ThinkResponse{ToolCalls: []ToolCall{
+				{ID: "c1", Name: ToolTodoComplete, Arguments: json.RawMessage(`{"id":"T1"}`)},
+			}}, nil
+		}
 		for _, m := range req.Messages {
-			if m.ToolResult != nil && strings.Contains(m.ToolResult.Content, "interrupted/timed out") {
-				sawTimeoutResult.Store(true)
-			}
-			if m.Role == RoleUser && strings.Contains(m.Content, SleepGateMarker) {
-				sawGateNote.Store(true)
+			if m.Role == RoleUser && strings.Contains(m.Content, "during-think-event") {
+				sawSecond.Store(true)
+				return &ThinkResponse{ToolCalls: []ToolCall{
+					{ID: "c2", Name: ToolTodoComplete, Arguments: json.RawMessage(`{"id":"T2"}`)},
+				}}, nil
 			}
 		}
-		switch calls.Add(1) {
-		case 1:
-			return &ThinkResponse{ToolCalls: []ToolCall{{ID: "slow-1", Name: "hang__tool"}}}, nil
-		default:
-			// 故意不调用 inbox__mark_read，验证休眠门禁最多驳回 maxSleepGateRejects 次后停止。
-			return &ThinkResponse{Content: "trying to sleep"}, nil
+		return &ThinkResponse{Content: "missing event"}, nil
+	}}
+
+	emitCh := make(chan Observation, 1)
+	src := EventSourceFunc(func(ctx context.Context, emit ObservationSink) error {
+		for {
+			select {
+			case <-ctx.Done():
+				return nil
+			case obs := <-emitCh:
+				emit(ctx, obs)
+			}
 		}
-	}}
-	hangTS := funcToolset{specs: []ToolSpec{{Name: "hang__tool"}}, fn: func(ctx context.Context, c ToolCall) (ToolResult, error) {
-		<-ctx.Done()
-		return ToolResult{ToolCallID: c.ID, Name: c.Name, Content: "cancelled", IsError: true}, ctx.Err()
-	}}
-	src := EventSourceFunc(func(ctx context.Context, emit EventSink) error {
-		emit(ctx, Event{Kind: EventExternal, Obs: Observation{EndpointID: "im", EventID: "e1", EventName: "msg", Text: "run"}})
-		<-ctx.Done()
-		return nil
 	})
 
 	eng, err := New(Deps{
-		Config:   Config{BotID: "b2", ActionTimeout: 80 * time.Millisecond},
-		Store:    store,
-		Sources:  map[string]EventSource{"src": src},
-		Model:    model,
-		Toolsets: map[string]Toolset{"hang": hangTS},
+		Config:  Config{BotID: "b-during"},
+		Timeline: st,
+		Todo:    st,
+		Sources: map[string]EventSource{"src": src},
+		Model:   model,
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- eng.Run(ctx) }()
 
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if calls.Load() >= 4 {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
+	<-think1Entered
+	emitCh <- Observation{EndpointID: "im", EventID: "e-mid", EventName: "msg", Text: "during-think-event"}
+	waitUntil(t, 2*time.Second, func() bool {
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		return len(st.todos) == 2
+	}, "expected second todo persisted during think")
+	close(releaseThink1)
+
+	waitUntil(t, 2*time.Second, func() bool { return sawSecond.Load() && calls.Load() >= 2 }, "expected second think to process arriving todo")
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("eng.Run: %v", err)
 	}
-	time.Sleep(150 * time.Millisecond)
+}
+
+// 验证：时间线持久化失败时，不执行对应工具，也不追加无法配对的工具结果。
+func TestSyncLoopSkipsToolsWhenCommitThinkFails(t *testing.T) {
+	st := newMemStore()
+	st.appendErr = errors.New("disk full")
+	_, _ = st.CreateTodo(context.Background(), TodoCreateInput{ID: "T1", Title: "task"})
+
+	var toolCalls atomic.Int32
+	var thinkCalls atomic.Int32
+	model := funcModel{fn: func(_ context.Context, _ ThinkRequest) (*ThinkResponse, error) {
+		thinkCalls.Add(1)
+		return &ThinkResponse{ToolCalls: []ToolCall{{ID: "c1", Name: "side__effect"}}}, nil
+	}}
+	sideTS := funcToolset{
+		specs: []ToolSpec{{Name: "side__effect"}},
+		fn: func(_ context.Context, c ToolCall) (ToolResult, error) {
+			toolCalls.Add(1)
+			return ToolResult{ToolCallID: c.ID, Name: c.Name, Content: "ran"}, nil
+		},
+	}
+
+	eng, err := New(Deps{
+		Config:   Config{BotID: "b-persist-fail", RetryBackoff: 10 * time.Millisecond},
+		Timeline: st,
+		Todo:     st,
+		Model:    model,
+		Toolsets: map[string]Toolset{"side": sideTS},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- eng.Run(ctx) }()
+
+	waitUntil(t, 2*time.Second, func() bool { return thinkCalls.Load() >= 2 }, "expected retry after persist failure")
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("eng.Run: %v", err)
+	}
+	if toolCalls.Load() != 0 {
+		t.Fatalf("expected 0 tool executions on commitThink failure, got %d", toolCalls.Load())
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if len(st.msgs) != 0 {
+		t.Fatalf("expected no unpaired tool result persisted, got %+v", st.msgs)
+	}
+}
+
+// 验证：启动时恢复全部持久化待办（>50 条）；加载失败直接报错不静默忽略。
+func TestSyncLoopRecoversAllTodosAndFailsOnStartupLoadError(t *testing.T) {
+	ctx := context.Background()
+	st := newMemStore()
+	for i := 1; i <= 65; i++ {
+		_, err := st.CreateTodo(ctx, TodoCreateInput{ID: fmt.Sprintf("T%d", i), Title: fmt.Sprintf("item-%d", i)})
+		if err != nil {
+			t.Fatalf("CreateTodo %d: %v", i, err)
+		}
+	}
+
+	var calls atomic.Int32
+	model := funcModel{fn: func(_ context.Context, req ThinkRequest) (*ThinkResponse, error) {
+		calls.Add(1)
+		// 每轮直接通过 todo__list 获取全部并一次完成所有 pending。
+		pending, _ := st.ListTodos(ctx, TodoPending)
+		var tcs []ToolCall
+		for i, item := range pending {
+			tcs = append(tcs, ToolCall{
+				ID:        fmt.Sprintf("done-%d-%d", calls.Load(), i),
+				Name:      ToolTodoComplete,
+				Arguments: json.RawMessage(`{"id":"` + item.ID + `"}`),
+			})
+		}
+		return &ThinkResponse{ToolCalls: tcs}, nil
+	}}
+
+	eng, err := New(Deps{Config: Config{BotID: "b-65"}, Timeline: st, Todo: st, Model: model})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() { done <- eng.Run(runCtx) }()
+
+	waitUntil(t, 3*time.Second, func() bool {
+		left, _ := st.ListTodos(ctx, TodoPending)
+		return len(left) == 0
+	}, "expected all 65 persisted todos recovered and completed")
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatalf("eng.Run: %v", err)
 	}
 
-	if !sawTimeoutResult.Load() {
-		t.Fatal("expected action timeout synthetic tool result")
+	// 启动加载失败必须直接返回错误，不能静默忽略积压。
+	failStore := newMemStore()
+	failStore.listErr = errors.New("db corrupted")
+	engFail, err := New(Deps{Config: Config{BotID: "b-fail"}, Timeline: failStore, Todo: failStore, Model: model})
+	if err != nil {
+		t.Fatalf("New fail: %v", err)
 	}
-	if !sawGateNote.Load() {
-		t.Fatal("expected sleep gate note injected when unread remains")
-	}
-	// 1(tool) + 1(try sleep) + 2(rejected retries) = 4 total calls.
-	if got := calls.Load(); got != 4 {
-		t.Fatalf("expected exactly 4 think calls (2 sleep gate rejections), got %d", got)
+	if err := engFail.Run(ctx); err == nil || !strings.Contains(err.Error(), "db corrupted") {
+		t.Fatalf("expected startup load error, got %v", err)
 	}
 }
 
+// 验证：思考失败时保留待办并退避重试，恢复后仍能正常处理。
+func TestSyncLoopRetriesAfterThinkFailure(t *testing.T) {
+	st := newMemStore()
+	_, _ = st.CreateTodo(context.Background(), TodoCreateInput{ID: "T1", Title: "survive error"})
+
+	var calls atomic.Int32
+	model := funcModel{fn: func(_ context.Context, _ ThinkRequest) (*ThinkResponse, error) {
+		if calls.Add(1) <= 2 {
+			return nil, errors.New("temporary outage")
+		}
+		return &ThinkResponse{ToolCalls: []ToolCall{
+			{ID: "c1", Name: ToolTodoComplete, Arguments: json.RawMessage(`{"id":"T1"}`)},
+		}}, nil
+	}}
+
+	eng, err := New(Deps{
+		Config:   Config{BotID: "b-retry", RetryBackoff: 5 * time.Millisecond},
+		Timeline: st,
+		Todo:     st,
+		Model:    model,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- eng.Run(ctx) }()
+
+	waitUntil(t, 2*time.Second, func() bool {
+		g, _ := st.GetTodo(context.Background(), "T1")
+		return g.Status == TodoDone
+	}, "expected todo completed after think retries")
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("eng.Run: %v", err)
+	}
+	if calls.Load() != 3 {
+		t.Fatalf("expected 3 think attempts, got %d", calls.Load())
+	}
+}
+
+// 验证：防并发重复启动，退出后允许重新启动。
 func TestEngineRejectsConcurrentRunAndAllowsRestart(t *testing.T) {
-	store := newMemStore()
+	st := newMemStore()
 	var runSeq atomic.Int32
-	var thinkCalls atomic.Int32
 	started1 := make(chan struct{})
 	handled2 := make(chan struct{})
 
 	model := funcModel{fn: func(_ context.Context, req ThinkRequest) (*ThinkResponse, error) {
-		thinkCalls.Add(1)
 		for _, m := range req.Messages {
 			if m.Role == RoleUser && strings.Contains(m.Content, "second-run-event") {
 				select {
@@ -484,36 +755,25 @@ func TestEngineRejectsConcurrentRunAndAllowsRestart(t *testing.T) {
 				default:
 					close(handled2)
 				}
+				return &ThinkResponse{ToolCalls: []ToolCall{
+					{ID: "c1", Name: ToolTodoComplete, Arguments: json.RawMessage(`{"id":"T1"}`)},
+				}}, nil
 			}
 		}
 		return &ThinkResponse{Content: "ok"}, nil
 	}}
-	src := EventSourceFunc(func(ctx context.Context, emit EventSink) error {
-		seq := runSeq.Add(1)
-		if seq == 1 {
+	src := EventSourceFunc(func(ctx context.Context, emit ObservationSink) error {
+		if runSeq.Add(1) == 1 {
 			close(started1)
 			<-ctx.Done()
 			return nil
 		}
-		emit(ctx, Event{
-			Kind: EventExternal,
-			Obs: Observation{
-				EndpointID: "im",
-				EventID:    "e-second",
-				EventName:  "msg",
-				Text:       "second-run-event",
-			},
-		})
+		emit(ctx, Observation{EndpointID: "im", EventID: "e-second", EventName: "msg", Text: "second-run-event"})
 		<-ctx.Done()
 		return nil
 	})
 
-	eng, err := New(Deps{
-		Config:  Config{BotID: "b-reentry"},
-		Store:   store,
-		Sources: map[string]EventSource{"src": src},
-		Model:   model,
-	})
+	eng, err := New(Deps{Config: Config{BotID: "b-reentry"}, Timeline: st, Todo: st, Sources: map[string]EventSource{"src": src}, Model: model})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -522,46 +782,34 @@ func TestEngineRejectsConcurrentRunAndAllowsRestart(t *testing.T) {
 	done1 := make(chan error, 1)
 	go func() { done1 <- eng.Run(ctx1) }()
 
-	select {
-	case <-started1:
-	case <-time.After(2 * time.Second):
-		cancel1()
-		t.Fatal("first Run did not start event source in time")
-	}
-
+	<-started1
 	ctx2, cancel2 := context.WithCancel(context.Background())
 	defer cancel2()
 	if err := eng.Run(ctx2); !errors.Is(err, ErrAlreadyRunning) {
 		cancel1()
 		if runErr := <-done1; runErr != nil {
-			t.Errorf("first Run exited with error: %v", runErr)
+			t.Errorf("first Run: %v", runErr)
 		}
-		t.Fatalf("expected ErrAlreadyRunning for concurrent Run, got %v", err)
+		t.Fatalf("expected ErrAlreadyRunning, got %v", err)
 	}
-
 	cancel1()
 	if err := <-done1; err != nil {
-		t.Fatalf("first Run exited with error: %v", err)
+		t.Fatalf("first Run: %v", err)
 	}
 
 	done2 := make(chan error, 1)
 	go func() { done2 <- eng.Run(ctx2) }()
-
 	select {
 	case <-handled2:
 	case <-time.After(2 * time.Second):
 		cancel2()
 		if runErr := <-done2; runErr != nil {
-			t.Errorf("second Run exited with error: %v", runErr)
+			t.Errorf("second Run: %v", runErr)
 		}
 		t.Fatal("second sequential Run did not process fresh event in time")
 	}
-
 	cancel2()
 	if err := <-done2; err != nil {
-		t.Fatalf("second Run exited with error: %v", err)
-	}
-	if thinkCalls.Load() < 1 {
-		t.Fatalf("expected at least 1 think call during restart, got %d", thinkCalls.Load())
+		t.Fatalf("second Run: %v", err)
 	}
 }

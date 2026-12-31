@@ -2,214 +2,344 @@ package store
 
 import (
 	"context"
-	"encoding/json"
+	"database/sql"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
-	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/SongZihuan/hbot/botcore/internal/engine"
 )
 
-// todoFileState 是 todo.json 的序列化根结构。
-type todoFileState struct {
-	// NextSeq 用于生成自增任务 ID（如 T1、T2）。
-	NextSeq int64 `json:"next_seq"`
-	// Items 按任务 ID 存放全部任务卡片。
-	Items map[string]engine.TodoItem `json:"items"`
+// maxTodoTitleBytes 限制从外部观察自动提取的待办标题字节数。
+const maxTodoTitleBytes = 120
+
+// EnqueueObservation 在单事务内将外部观察幂等写入 todos 表并同步推进游标。
+//
+// 返回值：
+//   - newly == true：这是新事件，已以 [engine.TodoPending] 状态入队。
+//   - newly == false：命中 (source, event_id) 唯一索引的重复事件，仅推进 cursor 后返回零值 item。
+func (s *Store) EnqueueObservation(ctx context.Context, obs engine.Observation) (engine.TodoItem, bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return engine.TodoItem{}, false, fmt.Errorf("store: begin enqueue tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	now := obs.Timestamp
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	id, err := nextTodoIDTx(ctx, tx)
+	if err != nil {
+		return engine.TodoItem{}, false, err
+	}
+	title, detail := observationTitleAndDetail(obs)
+	nowStr := now.UTC().Format(time.RFC3339Nano)
+	res, err := tx.ExecContext(ctx,
+		`INSERT OR IGNORE INTO todos
+		 (id, title, detail, source, event_name, event_id, status, resolution, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?)`,
+		id, title, detail, obs.EndpointID, obs.EventName, obs.EventID,
+		string(engine.TodoPending), nowStr, nowStr,
+	)
+	if err != nil {
+		return engine.TodoItem{}, false, fmt.Errorf("store: insert observation todo: %w", err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return engine.TodoItem{}, false, fmt.Errorf("store: observation rows affected: %w", err)
+	}
+
+	if obs.Cursor != "" && obs.EventName != "" {
+		if err := upsertCursorTx(ctx, tx, engine.CursorRecord{
+			EndpointID: obs.EndpointID,
+			EventName:  obs.EventName,
+			Cursor:     obs.Cursor,
+			UpdatedAt:  now,
+		}); err != nil {
+			return engine.TodoItem{}, false, err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return engine.TodoItem{}, false, fmt.Errorf("store: commit enqueue tx: %w", err)
+	}
+	if affected == 0 {
+		return engine.TodoItem{}, false, nil
+	}
+	return engine.TodoItem{
+		ID:        id,
+		Title:     title,
+		Detail:    detail,
+		Source:    obs.EndpointID,
+		EventName: obs.EventName,
+		EventID:   obs.EventID,
+		Status:    engine.TodoPending,
+		CreatedAt: now.UTC(),
+		UpdatedAt: now.UTC(),
+	}, true, nil
 }
 
-// CreateTodo 创建并持久化一条待办任务卡片；状态为空时默认 doing。
-func (s *Store) CreateTodo(_ context.Context, in engine.TodoCreateInput) (engine.TodoItem, error) {
-	if strings.TrimSpace(in.Title) == "" {
+// CreateTodo 创建并持久化一条 [engine.TodoPending] 待办；显式 ID 已存在时返回错误不覆盖。
+func (s *Store) CreateTodo(ctx context.Context, in engine.TodoCreateInput) (engine.TodoItem, error) {
+	title := strings.TrimSpace(in.Title)
+	if title == "" {
 		return engine.TodoItem{}, errors.New("title is required")
 	}
-	status := strings.ToLower(strings.TrimSpace(in.Status))
-	if status == "" {
-		status = "doing"
-	}
-	if !validTodoStatus(status) {
-		return engine.TodoItem{}, fmt.Errorf("invalid status %q", status)
+	source := strings.TrimSpace(in.Source)
+	if source == "" {
+		source = "self"
 	}
 
-	s.todoMu.Lock()
-	defer s.todoMu.Unlock()
-	id := strings.TrimSpace(in.ID)
-	if _, exists := s.todoState.Items[id]; id != "" && exists {
-		return engine.TodoItem{}, fmt.Errorf("todo %q already exists", id)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return engine.TodoItem{}, fmt.Errorf("store: begin create todo tx: %w", err)
 	}
-	s.todoState.NextSeq++
-	if id == "" {
-		for {
-			id = fmt.Sprintf("T%d", s.todoState.NextSeq)
-			if _, exists := s.todoState.Items[id]; !exists {
-				break
-			}
-			s.todoState.NextSeq++
-		}
+	defer func() { _ = tx.Rollback() }()
+
+	id, err := resolveCreateTodoIDTx(ctx, tx, in.ID)
+	if err != nil {
+		return engine.TodoItem{}, err
 	}
+
 	now := time.Now().UTC()
-	item := engine.TodoItem{
-		ID:           id,
-		Title:        strings.TrimSpace(in.Title),
-		Status:       status,
-		WaitingFor:   strings.TrimSpace(in.WaitingFor),
-		NotifyTarget: strings.TrimSpace(in.NotifyTarget),
-		Notes:        in.Notes,
-		CreatedAt:    now,
-		UpdatedAt:    now,
+	nowStr := now.Format(time.RFC3339Nano)
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO todos
+		 (id, title, detail, source, event_name, event_id, status, resolution, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, '', '', ?, '', ?, ?)`,
+		id, title, in.Detail, source, string(engine.TodoPending), nowStr, nowStr,
+	); err != nil {
+		return engine.TodoItem{}, fmt.Errorf("store: insert todo: %w", err)
 	}
-	s.todoState.Items[id] = item
-	if err := s.saveTodosLocked(); err != nil {
-		return engine.TodoItem{}, err
+	if err := tx.Commit(); err != nil {
+		return engine.TodoItem{}, fmt.Errorf("store: commit create todo tx: %w", err)
 	}
-	return item, nil
+	return engine.TodoItem{
+		ID:        id,
+		Title:     title,
+		Detail:    in.Detail,
+		Source:    source,
+		Status:    engine.TodoPending,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}, nil
 }
 
-// UpdateTodo 按补丁字段更新既有待办任务并原子落盘。
-func (s *Store) UpdateTodo(_ context.Context, in engine.TodoUpdateInput) (engine.TodoItem, error) {
-	s.todoMu.Lock()
-	defer s.todoMu.Unlock()
-	item, ok := s.todoState.Items[in.ID]
-	if !ok {
-		return engine.TodoItem{}, fmt.Errorf("todo %q not found", in.ID)
+// UpdateTodo 按补丁字段更新一条 pending 待办的标题或详情。
+func (s *Store) UpdateTodo(ctx context.Context, in engine.TodoUpdateInput) (engine.TodoItem, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return engine.TodoItem{}, fmt.Errorf("store: begin update todo tx: %w", err)
 	}
-	if err := applyTodoPatch(&item, in); err != nil {
-		return engine.TodoItem{}, err
-	}
-	item.UpdatedAt = time.Now().UTC()
-	s.todoState.Items[item.ID] = item
-	if err := s.saveTodosLocked(); err != nil {
-		return engine.TodoItem{}, err
-	}
-	return item, nil
-}
+	defer func() { _ = tx.Rollback() }()
 
-// applyTodoPatch 把非 nil 的更新字段应用到 item，并校验状态取值。
-func applyTodoPatch(item *engine.TodoItem, in engine.TodoUpdateInput) error {
+	item, err := getTodoTx(ctx, tx, in.ID)
+	if err != nil {
+		return engine.TodoItem{}, err
+	}
+	if item.Status != engine.TodoPending {
+		return engine.TodoItem{}, fmt.Errorf("todo %q is not pending (status=%s)", item.ID, item.Status)
+	}
 	if in.Title != nil {
-		item.Title = strings.TrimSpace(*in.Title)
-	}
-	if in.Status != nil {
-		st := strings.ToLower(strings.TrimSpace(*in.Status))
-		if !validTodoStatus(st) {
-			return fmt.Errorf("invalid status %q", st)
+		trimmed := strings.TrimSpace(*in.Title)
+		if trimmed == "" {
+			return engine.TodoItem{}, errors.New("title cannot be empty")
 		}
-		item.Status = st
+		item.Title = trimmed
 	}
-	if in.WaitingFor != nil {
-		item.WaitingFor = strings.TrimSpace(*in.WaitingFor)
-	}
-	if in.NotifyTarget != nil {
-		item.NotifyTarget = strings.TrimSpace(*in.NotifyTarget)
-	}
-	if in.Notes != nil {
-		item.Notes = *in.Notes
-	}
-	return nil
-}
-
-// CompleteTodo 把目标任务标记为 done 并可选更新备注。
-func (s *Store) CompleteTodo(_ context.Context, id, notes string) (engine.TodoItem, error) {
-	s.todoMu.Lock()
-	defer s.todoMu.Unlock()
-	item, ok := s.todoState.Items[id]
-	if !ok {
-		return engine.TodoItem{}, fmt.Errorf("todo %q not found", id)
-	}
-	item.Status = "done"
-	if notes != "" {
-		item.Notes = notes
+	if in.Detail != nil {
+		item.Detail = *in.Detail
 	}
 	item.UpdatedAt = time.Now().UTC()
-	s.todoState.Items[item.ID] = item
-	if err := s.saveTodosLocked(); err != nil {
-		return engine.TodoItem{}, err
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE todos SET title = ?, detail = ?, updated_at = ? WHERE id = ?`,
+		item.Title, item.Detail, item.UpdatedAt.Format(time.RFC3339Nano), item.ID,
+	); err != nil {
+		return engine.TodoItem{}, fmt.Errorf("store: update todo %q: %w", item.ID, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return engine.TodoItem{}, fmt.Errorf("store: commit update todo tx: %w", err)
 	}
 	return item, nil
 }
 
-// ListTodos 按状态过滤并返回待办任务（默认 active，排除 done）。
-func (s *Store) ListTodos(_ context.Context, status string) ([]engine.TodoItem, error) {
-	filter := strings.ToLower(strings.TrimSpace(status))
-	if filter == "" {
-		filter = "active"
+// ResolveTodo 将一条 pending 待办设为 done、abandoned 或 deferred 并移出活跃队列。
+func (s *Store) ResolveTodo(ctx context.Context, in engine.TodoResolveInput) (engine.TodoItem, error) {
+	if !isTerminalTodoStatus(in.Status) {
+		return engine.TodoItem{}, fmt.Errorf("invalid resolve status %q", in.Status)
 	}
-	s.todoMu.Lock()
-	defer s.todoMu.Unlock()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return engine.TodoItem{}, fmt.Errorf("store: begin resolve todo tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	item, err := getTodoTx(ctx, tx, in.ID)
+	if err != nil {
+		return engine.TodoItem{}, err
+	}
+	if item.Status != engine.TodoPending {
+		return engine.TodoItem{}, fmt.Errorf("todo %q is not pending (status=%s)", item.ID, item.Status)
+	}
+	item.Status = in.Status
+	item.Resolution = in.Resolution
+	item.UpdatedAt = time.Now().UTC()
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE todos SET status = ?, resolution = ?, updated_at = ? WHERE id = ?`,
+		string(item.Status), item.Resolution, item.UpdatedAt.Format(time.RFC3339Nano), item.ID,
+	); err != nil {
+		return engine.TodoItem{}, fmt.Errorf("store: resolve todo %q: %w", item.ID, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return engine.TodoItem{}, fmt.Errorf("store: commit resolve todo tx: %w", err)
+	}
+	return item, nil
+}
+
+// GetTodo 按 ID 读取单条待办；不存在时返回包裹 [engine.ErrNotFound] 的错误。
+func (s *Store) GetTodo(ctx context.Context, id string) (engine.TodoItem, error) {
+	row := s.db.QueryRowContext(ctx,
+		`SELECT id, title, detail, source, event_name, event_id, status, resolution, created_at, updated_at
+		 FROM todos WHERE id = ?`, id,
+	)
+	return scanTodoRow(row, id)
+}
+
+// ListTodos 按 seq 升序全量返回待办；status 为空时返回全部状态。
+func (s *Store) ListTodos(ctx context.Context, status engine.TodoStatus) ([]engine.TodoItem, error) {
+	const cols = `SELECT id, title, detail, source, event_name, event_id, status, resolution, created_at, updated_at FROM todos`
+	var rows *sql.Rows
+	var err error
+	if status == "" {
+		rows, err = s.db.QueryContext(ctx, cols+` ORDER BY seq ASC`)
+	} else {
+		rows, err = s.db.QueryContext(ctx, cols+` WHERE status = ? ORDER BY seq ASC`, string(status))
+	}
+	if err != nil {
+		return nil, fmt.Errorf("store: list todos: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
 	var out []engine.TodoItem
-	for _, item := range s.todoState.Items {
-		switch filter {
-		case "all":
-			out = append(out, item)
-		case "active":
-			if item.Status != "done" {
-				out = append(out, item)
-			}
-		default:
-			if item.Status == filter {
-				out = append(out, item)
-			}
+	for rows.Next() {
+		item, err := scanTodoRow(rows, "")
+		if err != nil {
+			return nil, err
 		}
+		out = append(out, item)
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if !out[i].UpdatedAt.Equal(out[j].UpdatedAt) {
-			return out[i].UpdatedAt.After(out[j].UpdatedAt)
-		}
-		return out[i].ID < out[j].ID
-	})
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: iterate todos: %w", err)
+	}
 	return out, nil
 }
 
-// loadTodos 从 todo.json 装载既有任务；文件不存在时尝试迁移旧版 workboard.json。
-// 两个文件都不存在时保持空集合；迁移后保留旧文件作为备份。
-func (s *Store) loadTodos() error {
-	data, err := os.ReadFile(s.todoPath)
-	legacy := false
-	if errors.Is(err, os.ErrNotExist) {
-		legacy = true
-		data, err = os.ReadFile(filepath.Join(s.dataDir, "workboard.json"))
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-	}
-	if err != nil {
-		return fmt.Errorf("store: read todo: %w", err)
-	}
-	var st todoFileState
-	if err := json.Unmarshal(data, &st); err != nil {
-		return fmt.Errorf("store: decode todo: %w", err)
-	}
-	if st.Items == nil {
-		st.Items = make(map[string]engine.TodoItem)
-	}
-	s.todoState = st
-	if legacy {
-		if err := s.saveTodosLocked(); err != nil {
-			return fmt.Errorf("store: migrate workboard: %w", err)
-		}
-	}
-	return nil
+// getTodoTx 在事务内按 ID 读取待办。
+func getTodoTx(ctx context.Context, tx *sql.Tx, id string) (engine.TodoItem, error) {
+	row := tx.QueryRowContext(ctx,
+		`SELECT id, title, detail, source, event_name, event_id, status, resolution, created_at, updated_at
+		 FROM todos WHERE id = ?`, id,
+	)
+	return scanTodoRow(row, id)
 }
 
-// saveTodosLocked 在持有 [Store.todoMu] 的前提下把任务状态原子写入 todo.json。
-func (s *Store) saveTodosLocked() error {
-	raw, err := json.MarshalIndent(s.todoState, "", "  ")
-	if err != nil {
-		return err
-	}
-	return atomicWriteFile(s.todoPath, append(raw, '\n'), 0o600)
+// todoScanner 统一抽象 *sql.Row 与 *sql.Rows 的 Scan 方法。
+type todoScanner interface {
+	Scan(dest ...any) error
 }
 
-// validTodoStatus 判断任务状态是否属于允许枚举。
-func validTodoStatus(st string) bool {
-	switch st {
-	case "doing", "waiting", "blocked", "done":
-		return true
+// scanTodoRow 把查询行解码为 [engine.TodoItem]。
+func scanTodoRow(sc todoScanner, id string) (engine.TodoItem, error) {
+	var item engine.TodoItem
+	var statusStr, createdStr, updatedStr string
+	err := sc.Scan(
+		&item.ID, &item.Title, &item.Detail, &item.Source,
+		&item.EventName, &item.EventID, &statusStr, &item.Resolution,
+		&createdStr, &updatedStr,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return engine.TodoItem{}, fmt.Errorf("%w: todo %q", engine.ErrNotFound, id)
+	}
+	if err != nil {
+		return engine.TodoItem{}, fmt.Errorf("store: scan todo: %w", err)
+	}
+	item.Status = engine.TodoStatus(statusStr)
+	if t, err := time.Parse(time.RFC3339Nano, createdStr); err == nil {
+		item.CreatedAt = t
+	}
+	if t, err := time.Parse(time.RFC3339Nano, updatedStr); err == nil {
+		item.UpdatedAt = t
+	}
+	return item, nil
+}
+
+// resolveCreateTodoIDTx 校验显式待办 ID 不重复，或自动生成下一个不冲突的 T<n> 编号。
+func resolveCreateTodoIDTx(ctx context.Context, tx *sql.Tx, requested string) (string, error) {
+	id := strings.TrimSpace(requested)
+	if id == "" {
+		return nextTodoIDTx(ctx, tx)
+	}
+	var existing string
+	err := tx.QueryRowContext(ctx, `SELECT id FROM todos WHERE id = ?`, id).Scan(&existing)
+	if err == nil {
+		return "", fmt.Errorf("todo %q already exists", id)
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("store: check todo %q: %w", id, err)
+	}
+	return id, nil
+}
+
+// nextTodoIDTx 基于现有 T<n> 编号计算下一个不冲突的自增 ID。
+func nextTodoIDTx(ctx context.Context, tx *sql.Tx) (string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM todos WHERE id LIKE 'T%'`)
+	if err != nil {
+		return "", fmt.Errorf("store: scan todo ids: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var maxNum int64
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return "", fmt.Errorf("store: scan todo id: %w", err)
+		}
+		if n, err := strconv.ParseInt(strings.TrimPrefix(id, "T"), 10, 64); err == nil && n > maxNum {
+			maxNum = n
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return "", fmt.Errorf("store: iterate todo ids: %w", err)
+	}
+	return fmt.Sprintf("T%d", maxNum+1), nil
+}
+
+// observationTitleAndDetail 从外部观察提取可读标题与完整详情。
+func observationTitleAndDetail(obs engine.Observation) (title, detail string) {
+	text := strings.TrimSpace(obs.Text)
+	if line, _, ok := strings.Cut(text, "\n"); ok {
+		text = strings.TrimSpace(line)
+	}
+	switch {
+	case text != "":
+		title = engine.TruncateUTF8(text, maxTodoTitleBytes)
+	case strings.TrimSpace(obs.EventName) != "":
+		title = strings.TrimSpace(obs.EventName)
 	default:
-		return false
+		title = "external event"
 	}
+	if len(obs.RawData) > 0 {
+		detail = string(obs.RawData)
+	} else {
+		detail = obs.Text
+	}
+	return title, detail
+}
+
+// isTerminalTodoStatus 判断目标状态是否属于关闭待办的合法结局。
+func isTerminalTodoStatus(st engine.TodoStatus) bool {
+	return st == engine.TodoDone || st == engine.TodoAbandoned || st == engine.TodoDeferred
 }

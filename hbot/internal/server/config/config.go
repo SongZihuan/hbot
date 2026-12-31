@@ -141,7 +141,7 @@ func DefaultConfig(homeDir string) Config {
 		Bots: []BotConfig{
 			{
 				ID:               "default",
-				SystemPrompt:     "You are a concise, reliable digital teammate. Track ongoing cross-channel tasks via todo__*, keep long-term rules/knowledge updated via memory__*, and confirm delivered events via inbox__mark_read before sleeping.",
+				SystemPrompt:     "You are a concise, reliable digital teammate. Keep long-term rules/knowledge updated via memory__*, and resolve every pending todo via todo__complete, todo__abandon, or todo__defer.",
 				MaxSteps:         32,
 				TimelineLimit:    40,
 				CompactThreshold: 50,
