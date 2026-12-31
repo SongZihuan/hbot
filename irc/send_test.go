@@ -47,6 +47,72 @@ func TestSendReturnsErrorWhenNickMissing(t *testing.T) {
 	}
 }
 
+func TestSendMultilineBlankLineSucceedsWhenServerRejectsEmptyPrivmsg(t *testing.T) {
+	fake := startFakeIRC(t)
+	svc, ctx, cancel := startSendTestService(t, fake)
+	defer cancel()
+
+	alice := dialPeer(t, fake.addr(), "alice")
+	defer alice.close()
+	waitSendOK(t, ctx, svc, "alice", "warmup")
+
+	msg, err := svc.Send(ctx, "alice", "first\n\nsecond")
+	if err != nil {
+		t.Fatalf("multiline send with blank line failed: %v", err)
+	}
+	if msg.Nick != "alice" || msg.Lines != 3 {
+		t.Fatalf("unexpected send result: %+v", msg)
+	}
+	if !fake.waitInbox("alice", "first", 2*time.Second) || !fake.waitInbox("alice", "second", 2*time.Second) {
+		t.Fatal("alice did not receive both non-empty lines")
+	}
+}
+
+func TestSendBlankLineDoesNotFailConcurrentOnlineSend(t *testing.T) {
+	fake := startFakeIRC(t)
+	svc, ctx, cancel := startSendTestService(t, fake)
+	defer cancel()
+
+	alice := dialPeer(t, fake.addr(), "alice")
+	defer alice.close()
+	bob := dialPeer(t, fake.addr(), "bob")
+	defer bob.close()
+	waitSendOK(t, ctx, svc, "alice", "warmup-alice")
+	waitSendOK(t, ctx, svc, "bob", "warmup-bob")
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := svc.Send(ctx, "alice", "hello\n\nworld")
+		errCh <- err
+	}()
+	msg, err := svc.Send(ctx, "bob", "still here")
+	if err != nil {
+		t.Fatalf("concurrent online send failed: %v", err)
+	}
+	if msg.Nick != "bob" {
+		t.Fatalf("unexpected nick: %+v", msg)
+	}
+	if err := <-errCh; err != nil {
+		t.Fatalf("multiline send with blank line failed: %v", err)
+	}
+}
+
+func TestSendReturnsErrorWhenChannelMissing(t *testing.T) {
+	fake := startFakeIRC(t)
+	svc, ctx, cancel := startSendTestService(t, fake)
+	defer cancel()
+
+	waitConnected(t, ctx, svc)
+
+	_, err := svc.Send(ctx, "#missing", "channel message")
+	if err == nil {
+		t.Fatal("expected error for missing channel")
+	}
+	if !strings.Contains(err.Error(), "403") || !strings.Contains(err.Error(), "ERR_NOSUCHCHANNEL") {
+		t.Fatalf("expected 403 ERR_NOSUCHCHANNEL, got %v", err)
+	}
+}
+
 func TestSendReturnsErrorWhenCannotSendToChan(t *testing.T) {
 	fake := startFakeIRC(t)
 	svc, ctx, cancel := startSendTestService(t, fake)

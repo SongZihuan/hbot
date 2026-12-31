@@ -19,9 +19,21 @@ type sendWaiter struct {
 	ch chan error
 }
 
+// sendReject 是一条已关联到发送确认窗口的服务器拒绝。
+type sendReject struct {
+	// code 是 IRC 数字，例如 401 或 412。
+	code string
+	// text 是交给工具调用方的可读错误。
+	text string
+}
+
+// Error 返回带数字名的发送失败说明。
+func (e *sendReject) Error() string { return e.text }
+
 // sendErrorNumerics 是 PRIVMSG 失败时服务器可能回给发送方的数字。
 var sendErrorNumerics = []string{
 	ircevent.ERR_NOSUCHNICK,
+	ircevent.ERR_NOSUCHCHANNEL,
 	ircevent.ERR_CANNOTSENDTOCHAN,
 	ircevent.ERR_TOOMANYTARGETS,
 	ircevent.ERR_NORECIPIENT,
@@ -34,6 +46,7 @@ var sendErrorNumerics = []string{
 //
 // 每写出一条后，会在 [Config.SendAckTimeout] 内等待针对该目标的失败数字回复。
 // 窗口内没有错误则视为该行已被服务器接受；IRC 对成功 PRIVMSG 通常不回确认。
+// 空行仍会发出以保留段落间隔；若服务器用 412 拒绝空正文，该行不视为整次发送失败。
 func (s *Service) Send(ctx context.Context, nick, text string) (SentMessage, error) {
 	nick = strings.TrimSpace(nick)
 	if nick == "" || strings.TrimSpace(text) == "" {
@@ -54,6 +67,9 @@ func (s *Service) Send(ctx context.Context, nick, text string) (SentMessage, err
 		}
 		sent++
 		if err := s.awaitSendAck(ctx, waiter); err != nil {
+			if line == "" && isSendReject(err, ircevent.ERR_NOTEXTTOSEND) {
+				continue
+			}
 			return SentMessage{}, formatSendError(nick, sent, len(lines), err)
 		}
 	}
@@ -108,48 +124,60 @@ func (s *Service) awaitSendAck(ctx context.Context, w *sendWaiter) error {
 }
 
 // handleSendNumeric 把发送失败数字回复交给正在等待同一目标的 [sendWaiter]。
+//
+// 411/412 通常不带目标。仅当当前只有一次进行中的发送时才交给它，避免误伤并发发送。
 func (s *Service) handleSendNumeric(msg ircmsg.Message) {
 	fail := parseSendNumeric(msg)
-	if fail.target == "" && !fail.broadcast {
-		return
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, w := range s.pending {
-		if fail.broadcast || strings.EqualFold(w.nick, fail.target) {
-			select {
-			case w.ch <- fail.err:
-			default:
-			}
+	if fail.target == "" {
+		if fail.err != nil && len(s.pending) == 1 {
+			s.deliverSendFail(s.pending[0], fail.err)
 		}
+		return
+	}
+	for _, w := range s.pending {
+		if strings.EqualFold(w.nick, fail.target) {
+			s.deliverSendFail(w, fail.err)
+		}
+	}
+}
+
+// deliverSendFail 非阻塞地把失败交给等待中的 Send；缓冲已满时丢弃重复错误。
+func (s *Service) deliverSendFail(w *sendWaiter, err error) {
+	select {
+	case w.ch <- err:
+	default:
 	}
 }
 
 // sendNumeric 是一条已解析的发送失败数字回复。
 type sendNumeric struct {
-	// target 是 401/404 等回复里的目标 nick 或频道；411/412 通常为空。
+	// target 是 401/403/404 等回复里的目标 nick 或频道；411/412 通常为空。
 	target string
-	// broadcast 为 true 时表示该错误没有可靠目标，应通知所有进行中的发送。
-	broadcast bool
 	// err 是交给 [Service.Send] 的可读失败原因。
 	err error
 }
 
-// parseSendNumeric 从 401/404 等回复里取出目标和可读错误。
-//
-// 411/412 通常不带目标 nick，此时 broadcast 为 true，交给所有进行中的发送。
+// parseSendNumeric 从 401/403/404 等回复里取出目标和可读错误。
 func parseSendNumeric(msg ircmsg.Message) sendNumeric {
 	code := msg.Command
 	reason := numericReason(msg)
-	err := fmt.Errorf("%s %s: %s", code, numericName(code), reason)
+	err := &sendReject{code: code, text: fmt.Sprintf("%s %s: %s", code, numericName(code), reason)}
 	switch code {
 	case ircevent.ERR_NORECIPIENT, ircevent.ERR_NOTEXTTOSEND:
-		return sendNumeric{broadcast: true, err: err}
+		return sendNumeric{err: err}
 	}
 	if len(msg.Params) < 2 {
 		return sendNumeric{}
 	}
 	return sendNumeric{target: msg.Params[1], err: err}
+}
+
+// isSendReject 判断 err 是否为指定 IRC 数字的发送拒绝。
+func isSendReject(err error, code string) bool {
+	var rej *sendReject
+	return errors.As(err, &rej) && rej.code == code
 }
 
 // numericReason 取数字回复的最后一个人读参数；缺失时退回整条命令名。
@@ -165,6 +193,8 @@ func numericName(code string) string {
 	switch code {
 	case ircevent.ERR_NOSUCHNICK:
 		return "ERR_NOSUCHNICK"
+	case ircevent.ERR_NOSUCHCHANNEL:
+		return "ERR_NOSUCHCHANNEL"
 	case ircevent.ERR_CANNOTSENDTOCHAN:
 		return "ERR_CANNOTSENDTOCHAN"
 	case ircevent.ERR_TOOMANYTARGETS:

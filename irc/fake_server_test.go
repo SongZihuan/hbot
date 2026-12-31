@@ -108,6 +108,12 @@ func (s *fakeIRC) handle(conn net.Conn) {
 		case "PRIVMSG":
 			target, text := splitCmd(rest)
 			text = strings.TrimPrefix(text, ":")
+			if text == "" {
+				if !s.silentSendErrors {
+					write(":fake.local 412 " + nick + " :No text to send")
+				}
+				continue
+			}
 			if s.deliver(nick, target, text) {
 				continue
 			}
@@ -115,6 +121,10 @@ func (s *fakeIRC) handle(conn net.Conn) {
 				continue
 			}
 			if strings.HasPrefix(target, "#") || strings.HasPrefix(target, "&") {
+				if strings.EqualFold(target, "#missing") {
+					write(":fake.local 403 " + nick + " " + target + " :No such channel")
+					continue
+				}
 				write(":fake.local 404 " + nick + " " + target + " :Cannot send to channel")
 				continue
 			}
