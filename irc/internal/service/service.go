@@ -124,16 +124,14 @@ func (s *Service) newConn() *ircevent.Connection {
 }
 
 // Send 向 nick 发送文本；多行或超长文本会拆成多条 PRIVMSG。
-func (s *Service) Send(_ context.Context, nick, text string) (SentMessage, error) {
+func (s *Service) Send(ctx context.Context, nick, text string) (SentMessage, error) {
 	nick = strings.TrimSpace(nick)
 	if nick == "" || strings.TrimSpace(text) == "" {
 		return SentMessage{}, errors.New("nick and text are required")
 	}
-	s.mu.Lock()
-	conn := s.conn
-	s.mu.Unlock()
-	if conn == nil {
-		return SentMessage{}, errors.New("irc: not connected")
+	conn, err := s.waitConn(ctx)
+	if err != nil {
+		return SentMessage{}, err
 	}
 	lines := splitMessage(text)
 	for _, line := range lines {
@@ -142,6 +140,25 @@ func (s *Service) Send(_ context.Context, nick, text string) (SentMessage, error
 		}
 	}
 	return SentMessage{Nick: nick, Lines: len(lines)}, nil
+}
+
+// waitConn 等到 IRC 连接处于 Connected 状态，避免在重连窗口里发送。
+func (s *Service) waitConn(ctx context.Context) (*ircevent.Connection, error) {
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		s.mu.Lock()
+		conn := s.conn
+		s.mu.Unlock()
+		if conn != nil && conn.Connected() {
+			return conn, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("irc: not connected: %w", ctx.Err())
+		case <-ticker.C:
+		}
+	}
 }
 
 // handlePrivmsg 只接受发给本 nick 的私聊，忽略频道消息和自己发出的回显。
