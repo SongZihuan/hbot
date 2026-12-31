@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ergochat/irc-go/ircevent"
@@ -64,9 +66,12 @@ func Tail(ctx context.Context, opt Options) error {
 		return err
 	}
 	defer sess.close()
+	if opt.Follow {
+		sess.haltOnDown.Store(true)
+	}
 	seen := map[string]bool{}
 	if sess.hasCap("draft/chathistory") {
-		seen, err = sess.history(opt)
+		seen, err = sess.history(opt, seen)
 		if err != nil {
 			return err
 		}
@@ -76,24 +81,7 @@ func Tail(ctx context.Context, opt Options) error {
 	if !opt.Follow {
 		return nil
 	}
-	for {
-		msg, ok := sess.nextLive(ctx)
-		if !ok {
-			return nil
-		}
-		if !related(msg, opt) {
-			continue
-		}
-		if key := stableKey(msg); key != "" {
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-		}
-		if err := writeMessage(opt, msg); err != nil {
-			return err
-		}
-	}
+	return sess.follow(ctx, opt, seen)
 }
 
 func (opt Options) validate() error {
@@ -119,23 +107,31 @@ func (opt Options) noteNoHistory() error {
 }
 
 type session struct {
-	conn      *ircevent.Connection
-	mu        sync.Mutex
-	hist      []Message
-	live      []Message
-	liveWait  chan struct{}
-	batchDone chan error
+	conn       *ircevent.Connection
+	mu         sync.Mutex
+	hist       []Message
+	live       []Message
+	liveWait   chan struct{}
+	batchDone  chan error
+	down       chan struct{} // 连接断开时关闭，供 follow 感知
+	downOnce   sync.Once
+	loopDone   chan struct{} // irc-go Loop 退出后关闭
+	cursor     string        // 最近一条已输出消息的 msgid/time 游标；默认空
+	haltOnDown atomic.Bool   // follow 为 true 时断开后停止库内自动重连，改由本包退避重连
 }
 
 func dial(ctx context.Context, opt Options) (*session, error) {
 	sess := &session{
 		liveWait:  make(chan struct{}, 1),
 		batchDone: make(chan error, 1),
+		down:      make(chan struct{}),
+		loopDone:  make(chan struct{}),
 	}
 	conn := &ircevent.Connection{
 		Server: opt.Addr, Nick: opt.User, User: opt.User, RealName: opt.User,
 		UseTLS: opt.TLS, RequestCaps: []string{"server-time", "message-tags", "batch", "draft/chathistory"},
 		ReconnectFreq: 2 * time.Second,
+		Log:           connLog(opt),
 	}
 	if opt.Password != "" {
 		conn.Password, conn.UseSASL, conn.SASLLogin, conn.SASLPassword, conn.SASLOptional = opt.Password, true, opt.User, opt.Password, true
@@ -144,6 +140,12 @@ func dial(ctx context.Context, opt Options) (*session, error) {
 	conn.AddCallback("FAIL", func(msg ircmsg.Message) {
 		if len(msg.Params) > 0 && strings.EqualFold(msg.Params[0], "CHATHISTORY") {
 			sess.finishBatch(chatHistoryFail(msg))
+		}
+	})
+	conn.AddDisconnectCallback(func(ircmsg.Message) {
+		sess.markDown()
+		if sess.haltOnDown.Load() {
+			conn.Quit()
 		}
 	})
 	conn.AddBatchCallback(func(batch *ircevent.Batch) bool {
@@ -164,9 +166,43 @@ func dial(ctx context.Context, opt Options) (*session, error) {
 		return nil, fmt.Errorf("chat: connect: %w", err)
 	}
 	sess.conn = conn
-	go conn.Loop()
+	go func() {
+		defer close(sess.loopDone)
+		conn.Loop()
+	}()
 	go func() { <-ctx.Done(); conn.Quit() }()
 	return sess, nil
+}
+
+// connLog 把 irc-go 日志导向 stderr；未提供 Err 时丢弃，避免污染 --json 标准输出。
+func connLog(opt Options) *log.Logger {
+	w := opt.Err
+	if w == nil {
+		w = io.Discard
+	}
+	return log.New(w, "", 0)
+}
+
+// markDown 通知 follow：当前连接已经断开。
+func (s *session) markDown() {
+	s.downOnce.Do(func() { close(s.down) })
+	notify(s.liveWait)
+}
+
+// noteCursor 记录可用于 CHATHISTORY AFTER 的游标。
+func (s *session) noteCursor(msg Message) {
+	if cursor := pageCursor(msg); cursor != "" {
+		s.mu.Lock()
+		s.cursor = cursor
+		s.mu.Unlock()
+	}
+}
+
+// lastCursor 返回最近记下的历史游标；尚未输出消息时为空。
+func (s *session) lastCursor() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cursor
 }
 
 func (s *session) hasCap(name string) bool {
@@ -270,24 +306,6 @@ func resetTimer(timer *time.Timer, d time.Duration) {
 		}
 	}
 	timer.Reset(d)
-}
-
-func (s *session) nextLive(ctx context.Context) (Message, bool) {
-	for {
-		if msgs := s.takeLive(); len(msgs) > 0 {
-			s.mu.Lock()
-			if len(msgs) > 1 {
-				s.live = append(msgs[1:], s.live...)
-			}
-			s.mu.Unlock()
-			return msgs[0], true
-		}
-		select {
-		case <-ctx.Done():
-			return Message{}, false
-		case <-s.liveWait:
-		}
-	}
 }
 
 func (s *session) takeLive() []Message {

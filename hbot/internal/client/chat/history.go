@@ -18,9 +18,13 @@ const (
 
 // history 拉取与 bot 的私聊历史。实时 PRIVMSG 只进 live 队列，避免分页时被清掉。
 //
+// seen 是调用方已输出的消息键，重连补读时传入以免重复打印。
+//
 // 返回值是已经打印过的消息键，供 --follow 去重。
-func (s *session) history(opt Options) (map[string]bool, error) {
-	seen := map[string]bool{}
+func (s *session) history(opt Options, seen map[string]bool) (map[string]bool, error) {
+	if seen == nil {
+		seen = map[string]bool{}
+	}
 	since := strings.TrimSpace(opt.Since)
 	prev := ""
 	for pageNo := 0; pageNo < historyMaxPages; pageNo++ {
@@ -51,6 +55,7 @@ func (s *session) history(opt Options) (map[string]bool, error) {
 				seen[key] = true
 			}
 			added++
+			s.noteCursor(msg)
 			if err := writeMessage(opt, msg); err != nil {
 				return seen, err
 			}

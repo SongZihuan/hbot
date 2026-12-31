@@ -406,6 +406,7 @@ func (b *lockedBuffer) String() string {
 
 type fakeIRC struct {
 	ln                net.Listener
+	addrHint          string
 	mu                sync.Mutex
 	clients           map[string]net.Conn
 	hist              []histLine
@@ -436,17 +437,30 @@ func startFake(t *testing.T) *fakeIRC {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &fakeIRC{ln: ln, clients: make(map[string]net.Conn)}
+	s := &fakeIRC{ln: ln, addrHint: ln.Addr().String(), clients: make(map[string]net.Conn)}
 	go s.serve()
-	t.Cleanup(func() { _ = ln.Close() })
+	t.Cleanup(s.shutdown)
 	return s
 }
 
-func (s *fakeIRC) addr() string { return s.ln.Addr().String() }
+func (s *fakeIRC) addr() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ln != nil {
+		return s.ln.Addr().String()
+	}
+	return s.addrHint
+}
 
 func (s *fakeIRC) serve() {
+	s.mu.Lock()
+	ln := s.ln
+	s.mu.Unlock()
+	if ln == nil {
+		return
+	}
 	for {
-		conn, err := s.ln.Accept()
+		conn, err := ln.Accept()
 		if err != nil {
 			return
 		}
@@ -742,4 +756,48 @@ func splitCmd(line string) (cmd, rest string) {
 		return line[:i], strings.TrimSpace(line[i+1:])
 	}
 	return line, ""
+}
+
+func (s *fakeIRC) shutdown() {
+	s.mu.Lock()
+	ln := s.ln
+	s.ln = nil
+	clients := s.clients
+	s.clients = make(map[string]net.Conn)
+	s.mu.Unlock()
+	if ln != nil {
+		_ = ln.Close()
+	}
+	for _, c := range clients {
+		_ = c.Close()
+	}
+}
+
+func (s *fakeIRC) listen(addr string) error {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.ln = ln
+	s.addrHint = addr
+	s.mu.Unlock()
+	go s.serve()
+	return nil
+}
+
+func (s *fakeIRC) deliverLive(from, target, text, msgid string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.hist = append(s.hist, histLine{from: from, target: target, text: text, msgid: msgid})
+	conn := s.clients[strings.ToLower(target)]
+	if conn == nil {
+		return
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if s.noHistory {
+		_, _ = fmt.Fprintf(conn, ":%s!u@fake PRIVMSG %s :%s\r\n", from, target, text)
+		return
+	}
+	_, _ = fmt.Fprintf(conn, "@msgid=%s;time=%s :%s!u@fake PRIVMSG %s :%s\r\n", msgid, now, from, target, text)
 }
