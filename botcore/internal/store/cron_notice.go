@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/SongZihuan/hbot/botcore/internal/engine"
 )
@@ -65,4 +66,42 @@ func scanCronRow(sc todoScanner) (engine.CronEntry, error) {
 	entry.CreatedAt = parseCronTime(createdStr)
 	entry.UpdatedAt = parseCronTime(updatedStr)
 	return entry, nil
+}
+
+// legacyClockForwardEndpoint 是旧 clock 已触发事件补投到自定义待办存储后的转发标记所在端点。
+const legacyClockForwardEndpoint = "clock.legacy.forwarded"
+
+// ListUnforwardedLegacyClockTodos 返回迁移进 SQLite 待办表、尚未补投到自定义待办存储的旧 clock 待办。
+//
+// 只返回仍为 pending 的记录：迁移后已在 SQLite 中办结的旧事件不再补投。
+func (s *Store) ListUnforwardedLegacyClockTodos(ctx context.Context) ([]engine.TodoItem, error) {
+	items, err := s.ListTodos(ctx, engine.TodoPending)
+	if err != nil {
+		return nil, err
+	}
+	var out []engine.TodoItem
+	for _, item := range items {
+		if item.Source != "clock" || item.EventID == "" {
+			continue
+		}
+		mark, err := s.GetEventCursor(ctx, legacyClockForwardEndpoint, item.EventID)
+		if err != nil {
+			return nil, err
+		}
+		if mark != "" {
+			continue
+		}
+		out = append(out, item)
+	}
+	return out, nil
+}
+
+// MarkLegacyClockTodoForwarded 标记某条旧 clock 待办已成功补投到自定义待办存储。
+func (s *Store) MarkLegacyClockTodoForwarded(ctx context.Context, eventID string) error {
+	return s.SaveEventCursor(ctx, engine.CursorRecord{
+		EndpointID: legacyClockForwardEndpoint,
+		EventName:  eventID,
+		Cursor:     "1",
+		UpdatedAt:  time.Now().UTC(),
+	})
 }

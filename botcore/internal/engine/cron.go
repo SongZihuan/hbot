@@ -89,6 +89,10 @@ func (m *cronManager) run(ctx context.Context) {
 	for ctx.Err() == nil {
 		m.drainNotify()
 		res, err := m.store.FireDueCrons(ctx, time.Now().UTC())
+		// 同批中已成功写入待办的条目仍要唤醒主循环，即使后续转发失败。
+		if res.NewlyNotified > 0 && m.onWake != nil {
+			m.onWake()
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				return
@@ -96,9 +100,6 @@ func (m *cronManager) run(ctx context.Context) {
 			m.logger.Error("engine: fire due crons failed", "err", err)
 			m.waitRetry(ctx)
 			continue
-		}
-		if res.NewlyNotified > 0 && m.onWake != nil {
-			m.onWake()
 		}
 		m.waitNext(ctx, res.NextFireAt)
 	}
