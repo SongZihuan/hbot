@@ -30,7 +30,7 @@ func (s *session) follow(ctx context.Context, opt Options, seen map[string]bool)
 			cur = next
 			defer cur.close()
 		case followMessage:
-			if err := printFollow(opt, seen, cur, msg); err != nil {
+			if err := printFollow(opt, seen, msg); err != nil {
 				return err
 			}
 		}
@@ -79,8 +79,8 @@ func (s *session) nextFollow(ctx context.Context) (Message, followState) {
 	}
 }
 
-// printFollow 按 msgid 去重后输出一条 follow 消息，并更新补读游标。
-func printFollow(opt Options, seen map[string]bool, sess *session, msg Message) error {
+// printFollow 按 msgid 去重后输出一条 follow 消息。补读游标只由历史输出推进。
+func printFollow(opt Options, seen map[string]bool, msg Message) error {
 	if !related(msg, opt) {
 		return nil
 	}
@@ -90,7 +90,6 @@ func printFollow(opt Options, seen map[string]bool, sess *session, msg Message) 
 		}
 		seen[key] = true
 	}
-	sess.noteCursor(msg)
 	return writeMessage(opt, msg)
 }
 
