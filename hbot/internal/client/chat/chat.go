@@ -13,6 +13,8 @@ import (
 	"github.com/ergochat/irc-go/ircmsg"
 )
 
+const historyPageSize = 100
+
 // Options 汇总一次 chat 命令的连接与输出参数。密码不得写入日志或标准输出。
 type Options struct {
 	Addr, Password, User, To, Since string
@@ -49,20 +51,7 @@ func Send(ctx context.Context, opt Options, text string) error {
 	if opt.Wait <= 0 {
 		return nil
 	}
-	timer := time.NewTimer(opt.Wait)
-	defer timer.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-timer.C:
-			return fmt.Errorf("chat: timed out waiting for reply")
-		case msg := <-sess.live:
-			if strings.EqualFold(msg.From, opt.To) {
-				return writeMessage(opt, msg)
-			}
-		}
-	}
+	return sess.waitReply(ctx, opt)
 }
 
 // Tail 读取与 bot 的私聊历史；Follow 为 true 时继续输出后续消息。
@@ -70,25 +59,29 @@ func Tail(ctx context.Context, opt Options) error {
 	if err := opt.validate(); err != nil {
 		return err
 	}
-	sess, err := connect(ctx, opt)
+	sess, err := connectHist(ctx, opt)
 	if err != nil {
 		return err
 	}
 	defer sess.close()
-	if err := sess.history(opt); err != nil {
+	seen, err := sess.history(opt)
+	if err != nil {
 		return err
 	}
 	if !opt.Follow {
 		return nil
 	}
 	for {
-		select {
-		case <-ctx.Done():
+		msg, ok := sess.nextLive(ctx)
+		if !ok {
 			return nil
-		case msg := <-sess.live:
-			if err := writeMessage(opt, msg); err != nil {
-				return err
-			}
+		}
+		if !related(msg, opt) || seen[msgKey(msg)] {
+			continue
+		}
+		seen[msgKey(msg)] = true
+		if err := writeMessage(opt, msg); err != nil {
+			return err
 		}
 	}
 }
@@ -108,15 +101,31 @@ func (opt Options) validate() error {
 }
 
 type session struct {
-	conn   *ircevent.Connection
-	live   chan Message
-	histCh chan Message
-	mu     sync.Mutex
-	inHist bool
+	conn      *ircevent.Connection
+	mu        sync.Mutex
+	inHist    bool
+	hist      []Message
+	live      []Message
+	histWait  chan struct{}
+	liveWait  chan struct{}
+	batchDone chan error
 }
 
 func connect(ctx context.Context, opt Options) (*session, error) {
-	sess := &session{live: make(chan Message, 32), histCh: make(chan Message, 128)}
+	return dial(ctx, opt, false)
+}
+
+func connectHist(ctx context.Context, opt Options) (*session, error) {
+	return dial(ctx, opt, true)
+}
+
+func dial(ctx context.Context, opt Options, hist bool) (*session, error) {
+	sess := &session{
+		inHist:    hist,
+		histWait:  make(chan struct{}, 1),
+		liveWait:  make(chan struct{}, 1),
+		batchDone: make(chan error, 1),
+	}
 	conn := &ircevent.Connection{
 		Server: opt.Addr, Nick: opt.User, User: opt.User, RealName: opt.User,
 		UseTLS: opt.TLS, RequestCaps: []string{"server-time", "message-tags", "batch", "draft/chathistory"},
@@ -126,6 +135,11 @@ func connect(ctx context.Context, opt Options) (*session, error) {
 		conn.Password, conn.UseSASL, conn.SASLLogin, conn.SASLPassword, conn.SASLOptional = opt.Password, true, opt.User, opt.Password, true
 	}
 	conn.AddCallback("PRIVMSG", func(msg ircmsg.Message) { sess.push(decode(msg)) })
+	conn.AddCallback("FAIL", func(msg ircmsg.Message) {
+		if len(msg.Params) > 0 && strings.EqualFold(msg.Params[0], "CHATHISTORY") {
+			sess.finishBatch(fmt.Errorf("chat: chathistory failed"))
+		}
+	})
 	conn.AddBatchCallback(func(batch *ircevent.Batch) bool {
 		if batch == nil {
 			return false
@@ -134,6 +148,9 @@ func connect(ctx context.Context, opt Options) (*session, error) {
 			if item != nil && strings.EqualFold(item.Command, "PRIVMSG") {
 				sess.push(decode(item.Message))
 			}
+		}
+		if isHistoryBatch(batch) {
+			sess.finishBatch(nil)
 		}
 		return true
 	})
@@ -157,56 +174,196 @@ func (s *session) push(msg Message) {
 		return
 	}
 	s.mu.Lock()
-	inHist := s.inHist
-	s.mu.Unlock()
-	ch := s.live
-	if inHist {
-		ch = s.histCh
+	if s.inHist {
+		s.hist = append(s.hist, msg)
+		notify(s.histWait)
+	} else {
+		s.live = append(s.live, msg)
+		notify(s.liveWait)
 	}
+	s.mu.Unlock()
+}
+
+func (s *session) finishBatch(err error) {
 	select {
-	case ch <- msg:
+	case s.batchDone <- err:
 	default:
 	}
 }
 
-func (s *session) history(opt Options) error {
+func (s *session) history(opt Options) (map[string]bool, error) {
+	seen := map[string]bool{}
+	since := strings.TrimSpace(opt.Since)
+	for {
+		s.mu.Lock()
+		s.hist = nil
+		s.inHist = true
+		s.mu.Unlock()
+		select {
+		case err := <-s.batchDone:
+			_ = err
+		default:
+		}
+		if err := s.requestHistory(opt.To, since); err != nil {
+			return seen, err
+		}
+		if err := s.waitBatch(); err != nil {
+			return seen, err
+		}
+		page := s.takeHist()
+		for _, msg := range page {
+			if !related(msg, opt) {
+				continue
+			}
+			seen[msgKey(msg)] = true
+			if err := writeMessage(opt, msg); err != nil {
+				return seen, err
+			}
+		}
+		if since == "" || len(page) < historyPageSize {
+			break
+		}
+		last := page[len(page)-1]
+		if last.MsgID != "" {
+			since = "msgid=" + last.MsgID
+		} else if last.Time != "" {
+			since = "timestamp=" + last.Time
+		} else {
+			break
+		}
+	}
 	s.mu.Lock()
-	s.inHist = true
+	s.inHist = false
 	s.mu.Unlock()
-	defer func() { s.mu.Lock(); s.inHist = false; s.mu.Unlock() }()
+	return seen, nil
+}
 
+func (s *session) requestHistory(to, since string) error {
+	limit := fmt.Sprintf("%d", historyPageSize)
 	var err error
-	if strings.TrimSpace(opt.Since) == "" {
-		err = s.conn.Send("CHATHISTORY", "LATEST", opt.To, "*", "100")
+	if strings.TrimSpace(since) == "" {
+		err = s.conn.Send("CHATHISTORY", "LATEST", to, "*", limit)
 	} else {
-		err = s.conn.Send("CHATHISTORY", "AFTER", opt.To, historyRef(opt.Since), "100")
+		err = s.conn.Send("CHATHISTORY", "AFTER", to, historyRef(since), limit)
 	}
 	if err != nil {
 		return fmt.Errorf("chat: chathistory: %w", err)
 	}
-	deadline := time.NewTimer(2 * time.Second)
+	return nil
+}
+
+func (s *session) waitReply(ctx context.Context, opt Options) error {
+	deadline := time.NewTimer(opt.Wait)
 	defer deadline.Stop()
-	idle := time.NewTimer(300 * time.Millisecond)
-	defer idle.Stop()
+	idle := time.NewTimer(time.Hour)
+	idle.Stop()
+	got := false
+	notify(s.liveWait)
 	for {
 		select {
-		case msg := <-s.histCh:
-			if err := writeMessage(opt, msg); err != nil {
-				return err
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-deadline.C:
+			if got {
+				return nil
 			}
-			if !idle.Stop() {
-				select {
-				case <-idle.C:
-				default:
-				}
-			}
-			idle.Reset(300 * time.Millisecond)
+			return fmt.Errorf("chat: timed out waiting for reply")
 		case <-idle.C:
 			return nil
-		case <-deadline.C:
-			return nil
+		case <-s.liveWait:
+			for _, msg := range s.takeLive() {
+				if !strings.EqualFold(msg.From, opt.To) {
+					continue
+				}
+				if err := writeMessage(opt, msg); err != nil {
+					return err
+				}
+				got = true
+				if !idle.Stop() {
+					select {
+					case <-idle.C:
+					default:
+					}
+				}
+				idle.Reset(400 * time.Millisecond)
+			}
 		}
 	}
+}
+
+func (s *session) nextLive(ctx context.Context) (Message, bool) {
+	for {
+		if msgs := s.takeLive(); len(msgs) > 0 {
+			s.mu.Lock()
+			if len(msgs) > 1 {
+				s.live = append(msgs[1:], s.live...)
+			}
+			s.mu.Unlock()
+			return msgs[0], true
+		}
+		select {
+		case <-ctx.Done():
+			return Message{}, false
+		case <-s.liveWait:
+		}
+	}
+}
+
+func (s *session) waitBatch() error {
+	timer := time.NewTimer(10 * time.Second)
+	defer timer.Stop()
+	select {
+	case err := <-s.batchDone:
+		return err
+	case <-timer.C:
+		return fmt.Errorf("chat: timed out waiting for chathistory")
+	}
+}
+
+func (s *session) takeHist() []Message {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := s.hist
+	s.hist = nil
+	return out
+}
+
+func (s *session) takeLive() []Message {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := s.live
+	s.live = nil
+	return out
+}
+
+func notify(ch chan struct{}) {
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+func isHistoryBatch(batch *ircevent.Batch) bool {
+	if strings.Contains(strings.ToLower(batch.Command), "batch") && len(batch.Params) > 1 {
+		return strings.Contains(strings.ToLower(batch.Params[1]), "chathistory")
+	}
+	for _, p := range batch.Params {
+		if strings.Contains(strings.ToLower(p), "chathistory") {
+			return true
+		}
+	}
+	return strings.Contains(strings.ToLower(batch.Command), "chathistory")
+}
+
+func related(msg Message, opt Options) bool {
+	return strings.EqualFold(msg.From, opt.To) || strings.EqualFold(msg.Target, opt.To)
+}
+
+func msgKey(msg Message) string {
+	if msg.MsgID != "" {
+		return msg.MsgID
+	}
+	return msg.Time + "\x00" + msg.From + "\x00" + msg.Text
 }
 
 func historyRef(since string) string {
