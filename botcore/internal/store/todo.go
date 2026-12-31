@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -36,10 +37,19 @@ func (s *Store) CreateTodo(_ context.Context, in engine.TodoCreateInput) (engine
 
 	s.todoMu.Lock()
 	defer s.todoMu.Unlock()
-	s.todoState.NextSeq++
 	id := strings.TrimSpace(in.ID)
+	if _, exists := s.todoState.Items[id]; id != "" && exists {
+		return engine.TodoItem{}, fmt.Errorf("todo %q already exists", id)
+	}
+	s.todoState.NextSeq++
 	if id == "" {
-		id = fmt.Sprintf("T%d", s.todoState.NextSeq)
+		for {
+			id = fmt.Sprintf("T%d", s.todoState.NextSeq)
+			if _, exists := s.todoState.Items[id]; !exists {
+				break
+			}
+			s.todoState.NextSeq++
+		}
 	}
 	now := time.Now().UTC()
 	item := engine.TodoItem{
@@ -154,11 +164,17 @@ func (s *Store) ListTodos(_ context.Context, status string) ([]engine.TodoItem, 
 	return out, nil
 }
 
-// loadTodos 从 todo.json 装载既有任务；文件不存在时保持空集合。
+// loadTodos 从 todo.json 装载既有任务；文件不存在时尝试迁移旧版 workboard.json。
+// 两个文件都不存在时保持空集合；迁移后保留旧文件作为备份。
 func (s *Store) loadTodos() error {
 	data, err := os.ReadFile(s.todoPath)
+	legacy := false
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		legacy = true
+		data, err = os.ReadFile(filepath.Join(s.dataDir, "workboard.json"))
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
 	}
 	if err != nil {
 		return fmt.Errorf("store: read todo: %w", err)
@@ -171,6 +187,11 @@ func (s *Store) loadTodos() error {
 		st.Items = make(map[string]engine.TodoItem)
 	}
 	s.todoState = st
+	if legacy {
+		if err := s.saveTodosLocked(); err != nil {
+			return fmt.Errorf("store: migrate workboard: %w", err)
+		}
+	}
 	return nil
 }
 

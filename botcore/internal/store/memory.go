@@ -48,6 +48,9 @@ func (s *Store) ReadMemory(_ context.Context, name string, names []string) (stri
 
 // WriteMemory 创建或覆盖指定记忆文档并原子落盘。
 func (s *Store) WriteMemory(_ context.Context, name, content string) (string, error) {
+	s.memMu.Lock()
+	defer s.memMu.Unlock()
+
 	norm, path, err := s.resolveMemoryPath(name)
 	if err != nil {
 		return "", err
@@ -60,6 +63,9 @@ func (s *Store) WriteMemory(_ context.Context, name, content string) (string, er
 
 // EditMemory 精确替换指定记忆文档中的首处匹配文本。
 func (s *Store) EditMemory(_ context.Context, in engine.MemoryEditInput) (string, error) {
+	s.memMu.Lock()
+	defer s.memMu.Unlock()
+
 	norm, path, err := s.resolveMemoryPath(in.Name)
 	if err != nil {
 		return "", err
@@ -84,6 +90,9 @@ func (s *Store) EditMemory(_ context.Context, in engine.MemoryEditInput) (string
 
 // AppendMemory 向记忆文档末尾追加文本；文件不存在时会创建。
 func (s *Store) AppendMemory(_ context.Context, name, content string) (string, error) {
+	s.memMu.Lock()
+	defer s.memMu.Unlock()
+
 	norm, path, err := s.resolveMemoryPath(name)
 	if err != nil {
 		return "", err
@@ -181,6 +190,9 @@ func (s *Store) ListMemory(_ context.Context) ([]string, error) {
 
 // DeleteMemory 删除指定记忆文档；文件不存在时视为成功。
 func (s *Store) DeleteMemory(_ context.Context, name string) (string, error) {
+	s.memMu.Lock()
+	defer s.memMu.Unlock()
+
 	norm, path, err := s.resolveMemoryPath(name)
 	if err != nil {
 		return "", err
