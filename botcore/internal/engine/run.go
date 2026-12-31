@@ -23,6 +23,14 @@ const (
 // 唤醒顺序固定为 drainWake -> listPending -> 为空时 waitWake；
 // 后台事件源必须先写持久化待办队列再发 wakeCh 信号，因此检查与睡眠之间不会丢失唤醒。
 func (e *Engine) runLoop(ctx context.Context) error {
+	e.jobs.resetForRun(ctx)
+	defer e.jobs.shutdown()
+	if err := e.jobs.recoverInterrupted(ctx); err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
+		return err
+	}
 	if _, err := e.todo.listPending(ctx); err != nil {
 		if ctx.Err() != nil {
 			return nil
@@ -126,23 +134,17 @@ func (e *Engine) runStep(ctx context.Context, pending []TodoItem) error {
 	return nil
 }
 
-// executeTool 同步执行单个工具调用并补齐配对字段 tool_call_id 与 name。
+// executeTool 按工具前后台超时策略执行单个工具调用并补齐配对字段 tool_call_id 与 name。
 func (e *Engine) executeTool(ctx context.Context, call ToolCall) ToolResult {
-	ts := e.resolveToolset(call.Name)
-	if ts == nil {
+	ts, spec, ok := e.resolveTool(call.Name)
+	if !ok {
 		return toolErrResult(call, "no toolset found for tool "+call.Name)
 	}
-	callCtx, cancel := context.WithTimeout(ctx, e.cfg.ActionTimeout)
-	defer cancel()
-	res, err := ts.Call(callCtx, call)
+	policy, err := e.effectiveToolPolicy(spec)
 	if err != nil {
 		return toolErrResult(call, err.Error())
 	}
-	res.ToolCallID = call.ID
-	if res.Name == "" {
-		res.Name = call.Name
-	}
-	return res
+	return e.jobs.execute(ctx, call, ts, policy)
 }
 
 // observationSink 返回供后台事件源使用的写入回调。

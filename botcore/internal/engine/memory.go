@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 )
 
 const (
@@ -19,6 +20,8 @@ const (
 type memoryService struct {
 	// store 是长期记忆文档持久化端口。
 	store MemoryStore
+	// fgTimeout 是内置记忆工具的前台超时时长。
+	fgTimeout time.Duration
 	// logger 用于记录读取快照时的非致命警告。
 	logger *slog.Logger
 }
@@ -28,7 +31,7 @@ func newMemoryService(store MemoryStore, logger *slog.Logger) *memoryService {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &memoryService{store: store, logger: logger}
+	return &memoryService{store: store, fgTimeout: defaultActionTimeout, logger: logger}
 }
 
 // ContextSnapshot 返回每次思考前注入到系统提示的记忆快照。
@@ -73,43 +76,51 @@ func findPinnedMemory(files []string) string {
 	return ""
 }
 
-// ListTools 返回内置记忆工具集的有序说明。
+// ListTools 返回内置记忆工具集的有序说明，均设为仅允许前台执行。
 func (s *memoryService) ListTools() []ToolSpec {
+	fg := foregroundOnlyPolicy(s.fgTimeout)
 	return []ToolSpec{
 		{
 			Name:        ToolMemoryRead,
 			Description: "Read the exact full content of one or more named Markdown memory files (e.g. AGENTS.md).",
 			InputSchema: json.RawMessage(`{"type":"object","properties":{"name":{"type":"string","description":"Single document name to read (e.g. AGENTS.md)"},"names":{"type":"array","items":{"type":"string"},"description":"Multiple document names to read in order"}}}`),
+			Timeout:     fg,
 		},
 		{
 			Name:        ToolMemoryWrite,
 			Description: "Create or overwrite a named Markdown memory file.",
 			InputSchema: json.RawMessage(`{"type":"object","properties":{"name":{"type":"string","description":"Document name (e.g. AGENTS.md or prefs.md)"},"content":{"type":"string","description":"Full document content"}},"required":["name","content"]}`),
+			Timeout:     fg,
 		},
 		{
 			Name:        ToolMemoryEdit,
 			Description: "Replace an exact text snippet inside an existing named Markdown memory file.",
 			InputSchema: json.RawMessage(`{"type":"object","properties":{"name":{"type":"string"},"old_text":{"type":"string"},"new_text":{"type":"string"}},"required":["name","old_text","new_text"]}`),
+			Timeout:     fg,
 		},
 		{
 			Name:        ToolMemoryAppend,
 			Description: "Append text to the end of a named Markdown memory file (creating it if missing).",
 			InputSchema: json.RawMessage(`{"type":"object","properties":{"name":{"type":"string"},"content":{"type":"string"}},"required":["name","content"]}`),
+			Timeout:     fg,
 		},
 		{
 			Name:        ToolMemorySearch,
 			Description: "Search Markdown memory files by keyword.",
 			InputSchema: json.RawMessage(`{"type":"object","properties":{"query":{"type":"string","description":"Space-separated keywords to search for"},"limit":{"type":"integer","description":"Maximum number of matching files to return (default 5)"}},"required":["query"]}`),
+			Timeout:     fg,
 		},
 		{
 			Name:        ToolMemoryList,
 			Description: "List all available memory filenames.",
 			InputSchema: json.RawMessage(`{"type":"object","properties":{}}`),
+			Timeout:     fg,
 		},
 		{
 			Name:        ToolMemoryDelete,
 			Description: "Delete a named Markdown memory file.",
 			InputSchema: json.RawMessage(`{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}`),
+			Timeout:     fg,
 		},
 	}
 }

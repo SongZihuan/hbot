@@ -37,6 +37,8 @@ type deferScheduleFunc func(ctx context.Context, in deferScheduleInput) (string,
 type todoService struct {
 	// store 是统一待办队列持久化端口。
 	store TodoStore
+	// fgTimeout 是内置待办工具的前台超时时长。
+	fgTimeout time.Duration
 	// deferFn 是推迟到定时唤醒的过渡调度回调。
 	deferFn deferScheduleFunc
 	// cancelDeferFn 可选；推迟标记失败时撤回已安排的定时唤醒。
@@ -50,7 +52,7 @@ func newTodoService(store TodoStore, logger *slog.Logger) *todoService {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &todoService{store: store, logger: logger}
+	return &todoService{store: store, fgTimeout: defaultActionTimeout, logger: logger}
 }
 
 // setDeferScheduler 绑定推迟待办使用的过渡期定时调度器。
@@ -72,38 +74,45 @@ func (s *todoService) listPending(ctx context.Context) ([]TodoItem, error) {
 	return s.store.ListTodos(ctx, TodoPending)
 }
 
-// ListTools 返回内置待办工具集的有序说明。
+// ListTools 返回内置待办工具集的有序说明，均设为仅允许前台执行。
 func (s *todoService) ListTools() []ToolSpec {
+	fg := foregroundOnlyPolicy(s.fgTimeout)
 	return []ToolSpec{
 		{
 			Name:        ToolTodoCreate,
 			Description: "Create a pending item in the unified todo queue.",
 			InputSchema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string","description":"Optional todo ID (auto-generated if omitted)"},"title":{"type":"string","description":"Short todo title"},"detail":{"type":"string","description":"Additional details or context"}},"required":["title"]}`),
+			Timeout:     fg,
 		},
 		{
 			Name:        ToolTodoUpdate,
 			Description: "Update the title or detail of an existing pending todo item.",
 			InputSchema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string","description":"Todo ID to update"},"title":{"type":"string"},"detail":{"type":"string"}},"required":["id"]}`),
+			Timeout:     fg,
 		},
 		{
 			Name:        ToolTodoComplete,
 			Description: "Mark a pending todo item as done and remove it from the active queue.",
 			InputSchema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string","description":"Todo ID to complete"},"notes":{"type":"string","description":"Optional completion note"}},"required":["id"]}`),
+			Timeout:     fg,
 		},
 		{
 			Name:        ToolTodoAbandon,
 			Description: "Abandon a pending todo item that will not be done and remove it from the active queue.",
 			InputSchema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string","description":"Todo ID to abandon"},"reason":{"type":"string","description":"Why the todo is abandoned"}},"required":["id"]}`),
+			Timeout:     fg,
 		},
 		{
 			Name:        ToolTodoDefer,
 			Description: "Defer a pending todo item to a future clock wakeup (provide after duration or at RFC3339). The item stays pending if scheduling fails.",
 			InputSchema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string","description":"Todo ID to defer"},"after":{"type":"string","description":"Relative Go duration (e.g. 30m, 2h)"},"at":{"type":"string","description":"Absolute RFC3339 timestamp"},"reason":{"type":"string","description":"Reminder reason surfaced when woken up"}},"required":["id"]}`),
+			Timeout:     fg,
 		},
 		{
 			Name:        ToolTodoList,
 			Description: "List todo items without removing them from the queue (default status: pending).",
 			InputSchema: json.RawMessage(`{"type":"object","properties":{"status":{"type":"string","description":"Filter: pending (default), done, abandoned, deferred, or all"}}}`),
+			Timeout:     fg,
 		},
 	}
 }

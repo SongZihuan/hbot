@@ -1,0 +1,169 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// ListTools 返回内置 job__* 工具集说明，均设为仅允许前台执行。
+func (m *jobManager) ListTools() []ToolSpec {
+	fg := foregroundOnlyPolicy(m.fgTimeout)
+	return []ToolSpec{
+		{
+			Name:        ToolJobStatus,
+			Description: "Query a background job by job_id or list background jobs filtered by status.",
+			InputSchema: json.RawMessage(`{"type":"object","properties":{"job_id":{"type":"string","description":"Optional background job ID to inspect"},"status":{"type":"string","description":"Optional filter: running, completed, failed, timed_out, cancelled, interrupted, or all"}}}`),
+			Timeout:     fg,
+		},
+		{
+			Name:        ToolJobCancel,
+			Description: "Cancel a running background job. Does not wait for the underlying worker to exit; side effects are uncertain.",
+			InputSchema: json.RawMessage(`{"type":"object","properties":{"job_id":{"type":"string","description":"Running background job ID to cancel"}},"required":["job_id"]}`),
+			Timeout:     fg,
+		},
+	}
+}
+
+// Call 执行内置 job__status 与 job__cancel 调用。
+func (m *jobManager) Call(ctx context.Context, call ToolCall) (ToolResult, error) {
+	switch call.Name {
+	case ToolJobStatus:
+		return m.callStatus(ctx, call), nil
+	case ToolJobCancel:
+		return m.callCancel(ctx, call), nil
+	default:
+		return toolErrResult(call, "unknown job tool "+call.Name), nil
+	}
+}
+
+// callStatus 处理 job__status 调用。
+func (m *jobManager) callStatus(ctx context.Context, call ToolCall) ToolResult {
+	var args struct {
+		JobID  string `json:"job_id"`
+		Status string `json:"status"`
+	}
+	if len(call.Arguments) > 0 {
+		if err := json.Unmarshal(call.Arguments, &args); err != nil {
+			return toolErrResult(call, fmt.Sprintf("invalid arguments JSON: %v", err))
+		}
+	}
+	if id := strings.TrimSpace(args.JobID); id != "" {
+		job, err := m.store.GetJob(ctx, id)
+		if err != nil {
+			return toolErrResult(call, err.Error())
+		}
+		return toolJSONResult(call, job)
+	}
+	filter := strings.ToLower(strings.TrimSpace(args.Status))
+	var status JobStatus
+	if filter != "" && filter != "all" {
+		status = JobStatus(filter)
+	}
+	jobs, err := m.store.ListJobs(ctx, status)
+	if err != nil {
+		return toolErrResult(call, err.Error())
+	}
+	if len(jobs) == 0 {
+		return ToolResult{ToolCallID: call.ID, Name: call.Name, Content: "[]"}
+	}
+	return toolJSONResult(call, jobs)
+}
+
+// callCancel 处理 job__cancel 调用，立即发送取消信号但不等待工作协程退出。
+func (m *jobManager) callCancel(ctx context.Context, call ToolCall) ToolResult {
+	var args struct {
+		JobID string `json:"job_id"`
+	}
+	if err := json.Unmarshal(call.Arguments, &args); err != nil {
+		return toolErrResult(call, fmt.Sprintf("invalid arguments JSON: %v", err))
+	}
+	id := strings.TrimSpace(args.JobID)
+	if id == "" {
+		return toolErrResult(call, "job_id is required")
+	}
+
+	m.mu.Lock()
+	if m.isStoppingLocked() {
+		m.mu.Unlock()
+		return toolErrResult(call, "engine is shutting down")
+	}
+	handle, ok := m.active[id]
+	if !ok || handle.finalized {
+		m.mu.Unlock()
+		job, err := m.store.GetJob(ctx, id)
+		if err != nil {
+			return toolErrResult(call, err.Error())
+		}
+		return toolErrResult(call, fmt.Sprintf("job %s is not running (status=%s)", job.ID, job.Status))
+	}
+	handle.finalized = true
+	if handle.timer != nil {
+		handle.timer.Stop()
+	}
+	cancel := handle.cancel
+	delete(m.active, id)
+	m.dbWG.Add(1)
+	m.mu.Unlock()
+	defer m.dbWG.Done()
+
+	cancel()
+	msg := fmt.Sprintf("后台任务 %s 已被取消，副作用不确定。", id)
+	job, _, err := m.store.CompleteJob(context.Background(), JobCompleteInput{
+		ID:         id,
+		Status:     JobCancelled,
+		Result:     msg,
+		IsError:    true,
+		FinishedAt: time.Now().UTC(),
+	})
+	if err != nil {
+		return toolErrResult(call, fmt.Sprintf("cancel job %s persist failed (signal sent, 副作用不确定): %v", id, err))
+	}
+	return toolJSONResult(call, job)
+}
+
+// normalizeToolResult 补齐 ToolCallID 与 Name，并将调用错误转成 IsError 工具结果。
+func normalizeToolResult(call ToolCall, res ToolResult, err error) ToolResult {
+	if err != nil {
+		return toolErrResult(call, err.Error())
+	}
+	res.ToolCallID = call.ID
+	if res.Name == "" {
+		res.Name = call.Name
+	}
+	return res
+}
+
+// runningReceipt 构造工具转入后台时立即返回给模型的回执。
+func runningReceipt(call ToolCall, job Job) ToolResult {
+	return toolJSONResult(call, jobReceipt{
+		JobID:             job.ID,
+		Status:            JobRunning,
+		ToolName:          job.ToolName,
+		BackgroundTimeout: formatTimeoutValue(job.BackgroundTimeout),
+		Message:           "任务已转入后台运行；完成后结果会作为新事件进入待办队列并唤醒主循环。可用 job__status 查询或 job__cancel 取消。",
+	})
+}
+
+// jobTodoNotice 构造后台任务终态写入统一待办队列的通知载荷。
+func jobTodoNotice(job Job) JobTodoNotice {
+	raw, _ := json.Marshal(map[string]any{
+		"job_id":    job.ID,
+		"tool_name": job.ToolName,
+		"status":    job.Status,
+		"is_error":  job.IsError,
+		"result":    job.Result,
+	})
+	return JobTodoNotice{
+		EventName: "job." + string(job.Status),
+		Title:     fmt.Sprintf("background job %s %s (%s)", job.ID, job.Status, job.ToolName),
+		Detail:    raw,
+	}
+}
+
+// formatInterruptedResult 生成重启中断任务的统一说明文本。
+func formatInterruptedResult(job Job) string {
+	return fmt.Sprintf("后台任务 %s（%s）因进程重启已中断，副作用不确定。", job.ID, job.ToolName)
+}

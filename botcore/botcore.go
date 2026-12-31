@@ -2,6 +2,7 @@ package botcore
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -79,12 +80,14 @@ func New(cfg Config, opts ...Option) (*Instance, error) {
 		memStore = st
 	}
 	todoStore := o.todoStore
+	var jobStore engine.JobStore = st
 	if todoStore == nil {
 		todoStore = st
 	} else {
 		// 自定义待办存储不一定会推进 SQLite 中的事件游标，而 MCP 事件源从 SQLite 恢复游标；
 		// 这里在入队成功后同步推进 SQLite 游标，避免重启后重放旧事件。
 		todoStore = todoStoreWithCursor{TodoStore: todoStore, cursors: st}
+		jobStore = jobStoreWithTodo{JobStore: st, todo: todoStore}
 	}
 
 	hub := mcpclient.NewHub(toMCPEndpoints(o.endpoints), mcpclient.HubOptions{
@@ -93,11 +96,13 @@ func New(cfg Config, opts ...Option) (*Instance, error) {
 	eng, err := engine.New(engine.Deps{
 		Config: engine.Config{
 			BotID: cfg.BotID, SystemPrompt: cfg.SystemPrompt, ActionTimeout: cfg.ActionTimeout,
+			MaxBackgroundJobs: cfg.MaxBackgroundJobs, DefaultToolTimeout: cfg.DefaultToolTimeout,
 			TimelineLimit: cfg.TimelineLimit, CompactThreshold: cfg.CompactThreshold,
 			MaxToolOutputBytes: cfg.MaxToolOutputBytes,
 		},
 		Timeline: st,
 		Todo:     todoStore,
+		Jobs:     jobStore,
 		Memory:   memStore,
 		Sources:  map[string]engine.EventSource{"mcp": hub},
 		Model:    model,
@@ -198,4 +203,57 @@ func (s todoStoreWithCursor) EnqueueObservation(ctx context.Context, obs engine.
 		})
 	}
 	return item, newly, nil
+}
+
+// jobStoreWithTodo 在使用自定义 [TodoStore] 时，把 SQLite 持久化后的后台任务事件同步转发到自定义待办存储。
+type jobStoreWithTodo struct {
+	engine.JobStore
+	// todo 是自定义待办存储端口。
+	todo engine.TodoStore
+}
+
+// CompleteJob 在 SQLite 原子更新完成后，若存在新待办通知则同步写入自定义待办存储。
+func (s jobStoreWithTodo) CompleteJob(ctx context.Context, in engine.JobCompleteInput) (engine.Job, bool, error) {
+	job, newly, err := s.JobStore.CompleteJob(ctx, in)
+	if err != nil || !newly || in.Todo == nil {
+		return job, newly, err
+	}
+	_, _, enqErr := s.todo.EnqueueObservation(ctx, engine.Observation{
+		EndpointID: "job",
+		EventID:    job.ID,
+		EventName:  in.Todo.EventName,
+		Text:       in.Todo.Title,
+		RawData:    in.Todo.Detail,
+		Timestamp:  job.FinishedAt,
+	})
+	return job, newly, enqErr
+}
+
+// InterruptRunningJobs 在 SQLite 原子标记中断后，把中断事件幂等转发到自定义待办存储。
+func (s jobStoreWithTodo) InterruptRunningJobs(ctx context.Context, now time.Time) ([]engine.Job, int, error) {
+	jobs, newly, err := s.JobStore.InterruptRunningJobs(ctx, now)
+	if err != nil {
+		return jobs, newly, err
+	}
+	for _, job := range jobs {
+		raw, _ := json.Marshal(map[string]any{
+			"job_id":    job.ID,
+			"tool_name": job.ToolName,
+			"status":    job.Status,
+			"is_error":  job.IsError,
+			"result":    job.Result,
+		})
+		_, _, enqErr := s.todo.EnqueueObservation(ctx, engine.Observation{
+			EndpointID: "job",
+			EventID:    job.ID,
+			EventName:  "job." + string(job.Status),
+			Text:       fmt.Sprintf("background job %s %s (%s)", job.ID, job.Status, job.ToolName),
+			RawData:    raw,
+			Timestamp:  job.FinishedAt,
+		})
+		if enqErr != nil {
+			return jobs, newly, enqErr
+		}
+	}
+	return jobs, newly, nil
 }

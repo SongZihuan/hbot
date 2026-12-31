@@ -23,8 +23,8 @@ const (
 	stateDBFileName = "state.db"
 	// memoryDirName 是长期记忆 Markdown 文档目录名。
 	memoryDirName = "memory"
-	// schemaVersion 是当前 state.db 的 schema 版本（v4 合并 inbox 与 todo 为统一 todos 表）。
-	schemaVersion = 4
+	// schemaVersion 是当前 state.db 的 schema 版本（v5 新增 background_jobs 后台任务表）。
+	schemaVersion = 5
 )
 
 // Manifest 描述不含凭据的 Bot 轻状态包。
@@ -41,7 +41,7 @@ type Manifest struct {
 
 // Store 统一持久化单个 Bot 的轻状态包（SQLite WAL + memory/ Markdown）。
 //
-// 同时实现 [engine.Store]、[engine.TimelineStore]、[engine.TodoStore]、[engine.CursorReader] 与 [engine.MemoryStore]。
+// 同时实现 [engine.Store]、[engine.TimelineStore]、[engine.TodoStore]、[engine.JobStore]、[engine.CursorReader] 与 [engine.MemoryStore]。
 type Store struct {
 	// botID 是当前 Bot 标识。
 	botID string
@@ -146,8 +146,10 @@ func (s *Store) initSchema(ctx context.Context) error {
 	if err := createSchemaTablesTx(ctx, tx); err != nil {
 		return err
 	}
-	if err := s.migrateLegacyTx(ctx, tx); err != nil {
-		return err
+	if ver < 4 {
+		if err := s.migrateLegacyTx(ctx, tx); err != nil {
+			return err
+		}
 	}
 	if _, err := tx.ExecContext(ctx, fmt.Sprintf(`PRAGMA user_version=%d`, schemaVersion)); err != nil {
 		return fmt.Errorf("store: set user_version: %w", err)
@@ -200,6 +202,23 @@ func createSchemaTablesTx(ctx context.Context, tx *sql.Tx) error {
 			updated_at TEXT NOT NULL,
 			PRIMARY KEY (endpoint_id, event_name)
 		)`,
+		`CREATE TABLE IF NOT EXISTS background_jobs (
+			seq INTEGER PRIMARY KEY AUTOINCREMENT,
+			id TEXT NOT NULL UNIQUE,
+			tool_call_id TEXT NOT NULL,
+			tool_name TEXT NOT NULL,
+			arguments_json TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL DEFAULT 'running',
+			foreground_timeout_ns INTEGER NOT NULL DEFAULT 0,
+			background_timeout_ns INTEGER NOT NULL DEFAULT 0,
+			result TEXT NOT NULL DEFAULT '',
+			is_error INTEGER NOT NULL DEFAULT 0,
+			created_at TEXT NOT NULL,
+			started_background_at TEXT NOT NULL,
+			finished_at TEXT NOT NULL DEFAULT '',
+			updated_at TEXT NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_background_jobs_status ON background_jobs(status, seq)`,
 	}
 	for _, stmt := range stmts {
 		if _, err := tx.ExecContext(ctx, stmt); err != nil {

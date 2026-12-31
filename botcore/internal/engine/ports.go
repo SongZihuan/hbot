@@ -1,6 +1,9 @@
 package engine
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // ObservationSink 是后台事件源协程把外部观察写入持久化待办队列的投递口。
 //
@@ -73,4 +76,16 @@ type Store interface {
 // CursorReader 读取某端点事件流上次保存的 SEP-3415 游标，供 MCP 适配层消费。
 type CursorReader interface {
 	GetEventCursor(ctx context.Context, endpointID, eventName string) (string, error)
+}
+
+// JobStore 定义后台任务表持久化端口。
+//
+// [JobStore.CompleteJob] 与 [JobStore.InterruptRunningJobs] 必须在同一事务内更新任务状态并按需写入待办队列，
+// 避免中途进程退出导致结果丢失或重启后重复投递。
+type JobStore interface {
+	CreateJob(ctx context.Context, in JobCreateInput) (Job, error)
+	GetJob(ctx context.Context, id string) (Job, error)
+	ListJobs(ctx context.Context, status JobStatus) ([]Job, error)
+	CompleteJob(ctx context.Context, in JobCompleteInput) (job Job, newlyNotified bool, err error)
+	InterruptRunningJobs(ctx context.Context, now time.Time) (jobs []Job, newlyNotified int, err error)
 }

@@ -62,6 +62,11 @@ contract/ （仅依赖 Go 标准库的 SEP-3415 MCP 事件线协议模块，仅�
 - **触达即签收**：后台事件源进入 `ObservationSink` 后，在同一 SQLite 事务内按 `(source, event_id)` 幂等写入 `todos(status=pending)` 并推进上游 `cursor`，再向容量为 1 的 `wakeCh` 非阻塞发信号。
 - **零轮询与防丢唤醒**：主循环固定按 `drainWake -> listPending -> 为空时 waitWake` 顺序运行；启动时恢复全部持久化 `pending` 待办，加载失败直接返回错误。
 - **三种结局与串行工具**：每条待办只能通过 `todo__complete`（办完）、`todo__abandon`（放弃）或 `todo__defer`（推迟到定时唤醒，过渡期经 `clock__schedule` 先调度后标记）移出队列；读取不自动移出，队列不空就持续调用模型。同一步内的工具调用按序串行执行；助手消息时间线落盘失败时不执行工具。
+- **任务前后台超时与后台任务管理**：
+  - 每个工具调用都有前台超时与后台超时（均支持注册默认值/上限与模型在上限内覆盖，`foreground_timeout` / `background_timeout` 由引擎在调用前校验并剥离）。`fg=0` 直接转后台；`bg=0` 禁止转后台；`bg=-1` 后台不限时；禁止 `fg<0`、`fg=0 && bg=0` 与其他非法负数。后台超时从转入后台时刻开始计算。
+  - 兼容默认值：未显式声明 `ToolSpec.Timeout` 的外部/MCP 工具继续以 `ActionTimeout`（默认 2 分钟）作为前台默认与上限，后台默认 10 分钟、上限 30 分钟（不小于前台超时）；内置 `memory__*`、`todo__*`、`job__*` 默认仅允许前台执行（`bg=0`）。
+  - 转后台与并发上限：超过前台超时后任务继续运行，引擎立即返回含 `job_id`、`status=running` 及通知说明的回执，不取消任务；只有已转后台的任务并行。并发上限 `MaxBackgroundJobs` 默认 8，超过上限时直接报错（`fg=0` 不启动任务；`fg>0` 前台超时尝试转后台时取消并注明「副作用不确定」）。
+  - 终态原子入队、取消与重启恢复：后台任务表 `background_jobs` 持久化在 SQLite `state.db`（schema v5）。完成、失败、超时在单事务内更新任务状态并写入 `todos`（`(source='job', event_id=job_id)` 幂等去重）后唤醒 `wakeCh`；提供 `job__status` 与 `job__cancel`（取消不等待工作协程退出，明确写「副作用不确定」）。进程退出时不等待工具协程，仅等待在途存储事务；进程重启时原子把残留 `running` 任务标记为 `interrupted` 并写入注明「副作用不确定」的中断待办事件，二次重启不重复产生。
 
 ---
 
@@ -71,14 +76,14 @@ contract/ （仅依赖 Go 标准库的 SEP-3415 MCP 事件线协议模块，仅�
 
 1. **`System`**（稳定区 + 实时内核快照）：内核极简运作协议 + 宿主角色提示 + `[Memory]`（置顶 `AGENTS.md` 与记忆文件索引）。
 2. **`Messages`**（唯一连续时间线 + 临时待办视图）：`timeline_summary`（如有）+ 近期活跃 `timeline` + 当前 `pending` 待办临时视图（仅附带在当次请求末尾，不重复落盘污染 `timeline`；发出前经 `llm` 层 `sanitizeMessages` 修复邻接）。
-3. **`Tools`**（固定字典序）：全部外部 MCP Tools + 内置 `memory__*`、`todo__*` 工具。单条工具返回超长按 UTF-8 字符边界安全截断。
+3. **`Tools`**（固定字典序）：全部外部 MCP Tools + 内置 `memory__*`、`todo__*`、`job__*` 工具（均附带允许范围内的 `foreground_timeout` / `background_timeout` 覆盖参数说明）。单条工具返回超长按 UTF-8 字符边界安全截断。
 
 ### 4.2 轻状态包规范（`~/.hbot/bots/<bot_id>/`）
 
 ```text
 ~/.hbot/bots/<bot_id>/
-├── manifest.json     # Bot 身份标识与 Schema 版本（v4）
-├── state.db          # modernc.org/sqlite：timeline / timeline_summary / todos / event_cursors
+├── manifest.json     # Bot 身份标识与 Schema 版本（v5）
+├── state.db          # modernc.org/sqlite：timeline / timeline_summary / todos / background_jobs / event_cursors
 ├── memory/           # store 管理的 Markdown 长期记忆文档（如 AGENTS.md）
 └── clock.json        # clock 起步 MCP 的闹钟与单调事件游标（过渡期推迟路径依赖）
 ```

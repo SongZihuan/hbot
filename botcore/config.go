@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/SongZihuan/hbot/botcore/internal/engine"
 )
 
 // EndpointConfig 描述一个外部或嵌入式 MCP 端点。
@@ -58,8 +60,15 @@ type Config struct {
 	DataDir string
 	// SystemPrompt 是宿主侧系统提示。
 	SystemPrompt string
-	// ActionTimeout 是单个同步工具调用的最大执行时间；<=0 时默认 2 分钟。
+	// ActionTimeout 是兼容默认前台超时（及内置工具前台上限）；<=0 时默认 2 分钟。
+	//
+	// 未显式声明超时策略的外部/MCP 工具默认以 ActionTimeout 作为前台默认与上限，
+	// 后台默认 10 分钟、上限 30 分钟（不小于 ActionTimeout）。
 	ActionTimeout time.Duration
+	// MaxBackgroundJobs 是允许同时运行的后台任务上限；0 时默认 8，负数返回 [ErrInvalidConfig]。
+	MaxBackgroundJobs int
+	// DefaultToolTimeout 可选；覆盖未声明超时策略的外部/MCP 工具默认值与上限。
+	DefaultToolTimeout *ToolTimeoutPolicy
 	// MaxSteps 映射为模型层带外调用窗口限制；<=0 表示不限制。
 	MaxSteps int
 	// MaxTokens 映射为模型层带外 Token 窗口限制；<=0 表示不限制。
@@ -105,6 +114,17 @@ func (c *Config) Validate() error {
 	}
 	if c.ActionTimeout <= 0 {
 		c.ActionTimeout = 2 * time.Minute
+	}
+	if c.MaxBackgroundJobs < 0 {
+		return fmt.Errorf("%w: max background jobs must be >= 0", ErrInvalidConfig)
+	}
+	if c.MaxBackgroundJobs == 0 {
+		c.MaxBackgroundJobs = 8
+	}
+	if c.DefaultToolTimeout != nil {
+		if err := engine.ValidateToolTimeoutPolicy(*c.DefaultToolTimeout); err != nil {
+			return err
+		}
 	}
 	return nil
 }
