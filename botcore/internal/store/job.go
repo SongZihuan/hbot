@@ -327,3 +327,43 @@ func scanJobRow(sc todoScanner, id string) (engine.Job, error) {
 	}
 	return job, nil
 }
+
+// ListUnforwardedJobNotices 返回已结束（completed、failed、timed_out、interrupted）且尚未标记通知已转发的后台任务。
+func (s *Store) ListUnforwardedJobNotices(ctx context.Context) ([]engine.Job, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, tool_call_id, tool_name, arguments_json, status,
+		        foreground_timeout_ns, background_timeout_ns, result, is_error,
+		        created_at, started_background_at, finished_at, updated_at
+		 FROM background_jobs
+		 WHERE notice_forwarded = 0 AND status IN (?, ?, ?, ?)
+		 ORDER BY seq ASC`,
+		string(engine.JobCompleted), string(engine.JobFailed), string(engine.JobTimedOut), string(engine.JobInterrupted),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("store: list unforwarded job notices: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []engine.Job
+	for rows.Next() {
+		job, err := scanJobRow(rows, "")
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, job)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: iterate unforwarded job notices: %w", err)
+	}
+	return out, nil
+}
+
+// MarkJobNoticeForwarded 标记某后台任务的终态通知已成功转发到待办队列。
+func (s *Store) MarkJobNoticeForwarded(ctx context.Context, id string) error {
+	if _, err := s.db.ExecContext(ctx,
+		`UPDATE background_jobs SET notice_forwarded = 1 WHERE id = ?`, id,
+	); err != nil {
+		return fmt.Errorf("store: mark job notice forwarded %q: %w", id, err)
+	}
+	return nil
+}

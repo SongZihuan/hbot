@@ -331,6 +331,10 @@ func (m *jobManager) finalizeWorkerResult(handle *jobHandle, res ToolResult) {
 	if res.IsError {
 		status = JobFailed
 	}
+	// 先记下协程结果：若后台超时已抢占终态但落盘失败，可用它补写真实结果。
+	m.mu.Lock()
+	handle.workerResult = &jobFinishInput{handle: handle, status: status, content: res.Content, isError: res.IsError}
+	m.mu.Unlock()
 	m.finalizeBackground(jobFinishInput{
 		handle:  handle,
 		status:  status,
@@ -373,13 +377,7 @@ func (m *jobManager) finalizeBackground(in jobFinishInput) {
 	})
 	if err != nil {
 		m.logger.Error("engine: complete background job failed", "job_id", finished.ID, "status", in.status, "err", err)
-		// 落盘失败时把句柄放回活跃表，任务在存储中仍为 running，允许 job__cancel 继续管理或稍后重试。
-		m.mu.Lock()
-		if !m.shuttingDown {
-			in.handle.finalized = false
-			m.active[in.handle.job.ID] = in.handle
-		}
-		m.mu.Unlock()
+		m.recoverFailedFinish(in)
 		return
 	}
 	if newly && m.onWake != nil {

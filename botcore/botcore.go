@@ -212,21 +212,44 @@ type jobStoreWithTodo struct {
 	todo engine.TodoStore
 }
 
+// jobNoticeForwarder 是 SQLite 存储提供的通知转发进度记录能力。
+type jobNoticeForwarder interface {
+	ListUnforwardedJobNotices(ctx context.Context) ([]engine.Job, error)
+	MarkJobNoticeForwarded(ctx context.Context, id string) error
+}
+
+// forwardJobNotice 把一条后台任务通知幂等写入自定义待办存储，成功后在 SQLite 中标记已转发。
+func (s jobStoreWithTodo) forwardJobNotice(ctx context.Context, job engine.Job, notice engine.JobTodoNotice) (bool, error) {
+	_, newly, err := s.todo.EnqueueObservation(ctx, engine.Observation{
+		EndpointID: "job",
+		EventID:    job.ID,
+		EventName:  notice.EventName,
+		Text:       notice.Title,
+		RawData:    notice.Detail,
+		Timestamp:  job.FinishedAt,
+	})
+	if err != nil {
+		return false, err
+	}
+	if fw, ok := s.JobStore.(jobNoticeForwarder); ok {
+		if err := fw.MarkJobNoticeForwarded(ctx, job.ID); err != nil {
+			return newly, err
+		}
+	}
+	return newly, nil
+}
+
 // CompleteJob 在 SQLite 原子更新完成后，若存在新待办通知则同步写入自定义待办存储。
 func (s jobStoreWithTodo) CompleteJob(ctx context.Context, in engine.JobCompleteInput) (engine.Job, bool, error) {
 	job, newly, err := s.JobStore.CompleteJob(ctx, in)
 	if err != nil || !newly || in.Todo == nil {
 		return job, newly, err
 	}
-	_, _, enqErr := s.todo.EnqueueObservation(ctx, engine.Observation{
-		EndpointID: "job",
-		EventID:    job.ID,
-		EventName:  in.Todo.EventName,
-		Text:       in.Todo.Title,
-		RawData:    in.Todo.Detail,
-		Timestamp:  job.FinishedAt,
-	})
-	return job, newly, enqErr
+	forwarded, enqErr := s.forwardJobNotice(ctx, job, *in.Todo)
+	if enqErr != nil {
+		return job, newly, enqErr
+	}
+	return job, forwarded, nil
 }
 
 // InterruptRunningJobs 在 SQLite 原子标记中断后，把中断事件幂等转发到自定义待办存储。
@@ -236,59 +259,28 @@ func (s jobStoreWithTodo) InterruptRunningJobs(ctx context.Context, now time.Tim
 		return jobs, newly, err
 	}
 	for _, job := range jobs {
-		raw, _ := json.Marshal(map[string]any{
-			"job_id":    job.ID,
-			"tool_name": job.ToolName,
-			"status":    job.Status,
-			"is_error":  job.IsError,
-			"result":    job.Result,
-		})
-		_, _, enqErr := s.todo.EnqueueObservation(ctx, engine.Observation{
-			EndpointID: "job",
-			EventID:    job.ID,
-			EventName:  "job." + string(job.Status),
-			Text:       fmt.Sprintf("background job %s %s (%s)", job.ID, job.Status, job.ToolName),
-			RawData:    raw,
-			Timestamp:  job.FinishedAt,
-		})
-		if enqErr != nil {
+		if _, enqErr := s.forwardJobNotice(ctx, job, jobNotice(job)); enqErr != nil {
 			return jobs, newly, enqErr
 		}
 	}
 	return jobs, newly, nil
 }
 
-// SyncJobNotices 在启动时把 SQLite 中已结束（completed、failed、timed_out、interrupted）的后台任务通知
-// 幂等补投到自定义待办存储，修复上次转发失败或进程在转发前退出造成的通知缺失。
+// SyncJobNotices 在启动时把尚未成功转发到自定义待办存储的终态通知补投一次。
 //
-// 已被模型办完、放弃或推迟的通知仍保留在待办存储中，幂等键会阻止重复写入。
+// 只补投 SQLite 中标记为未转发的任务，已转发过的通知即使后来被自定义存储办结或删除，也不会再次写入。
 func (s jobStoreWithTodo) SyncJobNotices(ctx context.Context) (int, error) {
-	jobs, err := s.ListJobs(ctx, "")
+	fw, ok := s.JobStore.(jobNoticeForwarder)
+	if !ok {
+		return 0, nil
+	}
+	jobs, err := fw.ListUnforwardedJobNotices(ctx)
 	if err != nil {
 		return 0, err
 	}
 	newlyCount := 0
 	for _, job := range jobs {
-		switch job.Status {
-		case engine.JobCompleted, engine.JobFailed, engine.JobTimedOut, engine.JobInterrupted:
-		default:
-			continue
-		}
-		raw, _ := json.Marshal(map[string]any{
-			"job_id":    job.ID,
-			"tool_name": job.ToolName,
-			"status":    job.Status,
-			"is_error":  job.IsError,
-			"result":    job.Result,
-		})
-		_, newly, enqErr := s.todo.EnqueueObservation(ctx, engine.Observation{
-			EndpointID: "job",
-			EventID:    job.ID,
-			EventName:  "job." + string(job.Status),
-			Text:       fmt.Sprintf("background job %s %s (%s)", job.ID, job.Status, job.ToolName),
-			RawData:    raw,
-			Timestamp:  job.FinishedAt,
-		})
+		newly, enqErr := s.forwardJobNotice(ctx, job, jobNotice(job))
 		if enqErr != nil {
 			return newlyCount, enqErr
 		}
@@ -297,4 +289,20 @@ func (s jobStoreWithTodo) SyncJobNotices(ctx context.Context) (int, error) {
 		}
 	}
 	return newlyCount, nil
+}
+
+// jobNotice 生成后台任务终态通知的待办内容。
+func jobNotice(job engine.Job) engine.JobTodoNotice {
+	raw, _ := json.Marshal(map[string]any{
+		"job_id":    job.ID,
+		"tool_name": job.ToolName,
+		"status":    job.Status,
+		"is_error":  job.IsError,
+		"result":    job.Result,
+	})
+	return engine.JobTodoNotice{
+		EventName: "job." + string(job.Status),
+		Title:     fmt.Sprintf("background job %s %s (%s)", job.ID, job.Status, job.ToolName),
+		Detail:    raw,
+	}
 }
