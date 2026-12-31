@@ -165,6 +165,8 @@ type ThinkRequest struct {
 type ThinkResponse struct {
 	// Content 是模型文本输出。
 	Content string `json:"content,omitempty"`
+	// Reasoning 是模型推理或 thinking 全文；提供方未返回时为空。
+	Reasoning string `json:"reasoning,omitempty"`
 	// ToolCalls 是模型请求的动作列表。
 	ToolCalls []ToolCall `json:"tool_calls,omitempty"`
 	// Usage 是本次调用的 Token 消耗。

@@ -70,6 +70,7 @@ hbot/ (go.work)
 | 了解设计理念、双运行模式、伴生模块愿景与典型场景 | [VISION.md](./VISION.md) |
 | 了解五模块拓扑、4 个对称微内核包、纯 Go 主循环与依赖边界 | [ARCHITECTURE.md](./ARCHITECTURE.md) |
 | 查阅项目统一核心术语与分层命名 | [GLOSSARY.md](./GLOSSARY.md) |
+| 查看结构化运行事件日志的位置、字段与 jq / DuckDB 查询 | [docs/event-log.md](./docs/event-log.md) |
 
 ## 常驻运行（macOS Mac mini / Linux）
 

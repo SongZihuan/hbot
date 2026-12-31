@@ -59,6 +59,12 @@ type timelineManager struct {
 	logger *slog.Logger
 	// lastPendingKey 是最近一次已落盘的待办视图指纹，用于避免连续重复写入相同视图。
 	lastPendingKey string
+	// lastSystem 是最近一次已写入事件日志的系统提示词全文。
+	lastSystem string
+	// lastLoggedMsgID 是最近一次 round_messages 已覆盖的最大时间线消息编号。
+	lastLoggedMsgID int64
+	// events 是可选的结构化运行事件槽。
+	events EventSink
 }
 
 // newTimelineManager 构造 [timelineManager]。
@@ -240,8 +246,9 @@ func (m *timelineManager) compactOlder(ctx context.Context, model Model, older [
 	if prevSum != nil {
 		steps += prevSum.StepCount
 	}
+	summary := TruncateUTF8(strings.TrimSpace(resp.Content), 2048)
 	if err := m.store.CompactTimeline(ctx, cutID, TimelineSummary{
-		Summary:       TruncateUTF8(strings.TrimSpace(resp.Content), 2048),
+		Summary:       summary,
 		CompactedUpTo: cutID,
 		StepCount:     steps,
 		UpdatedAt:     time.Now().UTC(),
@@ -249,6 +256,7 @@ func (m *timelineManager) compactOlder(ctx context.Context, model Model, older [
 		m.logger.Warn("engine: persist compacted summary failed", "err", err)
 		return false
 	}
+	m.emitCompact(summary)
 	return true
 }
 

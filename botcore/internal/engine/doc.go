@@ -1,6 +1,7 @@
 // Package engine 实现 botcore 的单一主体核心域：同步常驻主循环、统一待办队列、时间线、记忆及共享契约。
 //
 // 本包仅依赖 Go 标准库，不导入任何同级 internal 包或 contract。
+// 运行事件经可选的 [EventSink] 送出，不进入模型工具列表，也不改变思考与执行流程。
 // 外部适配器（internal/store、internal/llm、internal/mcp）
 // 单向依赖本包导出的端口接口、值类型与哨兵错误，形成经典六边形架构。
 //
@@ -13,6 +14,7 @@
 //   - errors.go：统一哨兵错误
 //   - types.go：核心值类型、待办状态与内置工具常量
 //   - ports.go：外部适配器实现的最小端口接口
+//   - events.go：运行事件槽与模型/工具埋点辅助
 //   - engine.go：[Engine] 实体、[New] 装配与公开入口
 //   - run.go：同步常驻主循环、唤醒信号与串行工具执行
 //   - timeout.go：工具前后台超时策略、校验、Schema 注入与参数剥离

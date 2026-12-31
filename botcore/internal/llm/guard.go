@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -25,6 +26,8 @@ type GuardConfig struct {
 	RetryDelay time.Duration
 	// Now 可选，用于测试注入时钟；为空时使用 time.Now。
 	Now func() time.Time
+	// Events 可选；重试时写入 model_retry，为空时不记录。
+	Events engine.EventSink
 }
 
 // guardedModel 是挂在 [engine.Model] 外层的带外限流与重试装饰器。
@@ -104,6 +107,7 @@ func (g *guardedModel) Generate(ctx context.Context, req engine.ThinkRequest) (*
 		if ctx.Err() != nil || i == attempts-1 {
 			break
 		}
+		g.emitRetry(i+1, err)
 		if err := waitRetry(ctx, g.cfg.RetryDelay); err != nil {
 			return nil, err
 		}
@@ -145,6 +149,17 @@ func (g *guardedModel) rollWindowLocked() {
 		g.calls = 0
 		g.tokens = 0
 	}
+}
+
+// emitRetry 记录一次即将发生的模型重试；事件槽为空时忽略。
+func (g *guardedModel) emitRetry(attempt int, err error) {
+	if g.cfg.Events == nil || err == nil {
+		return
+	}
+	g.cfg.Events.Emit("model_retry",
+		slog.Int("attempt", attempt),
+		slog.String("error", err.Error()),
+	)
 }
 
 // waitRetry 在重试前短暂等待，并响应 ctx 取消。

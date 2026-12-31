@@ -130,6 +130,10 @@ func (e *Engine) runStep(ctx context.Context, pending []TodoItem, reminded map[s
 	if err != nil {
 		return fmt.Errorf("build request: %w", err)
 	}
+	e.beginRound()
+	e.emitSystemPrompt(req.System)
+	e.emitRoundMessages(req.Messages)
+	started := time.Now()
 	resp, err := e.model.Generate(ctx, req)
 	if err != nil {
 		return fmt.Errorf("model generate: %w", err)
@@ -137,6 +141,7 @@ func (e *Engine) runStep(ctx context.Context, pending []TodoItem, reminded map[s
 	if resp == nil {
 		return nil
 	}
+	e.emitThink(resp, started)
 	if err := e.timeline.commitThink(ctx, pending, resp.Content, resp.ToolCalls); err != nil {
 		return fmt.Errorf("commit think: %w", err)
 	}
@@ -193,6 +198,8 @@ func (e *Engine) runToolCalls(ctx context.Context, calls []ToolCall) error {
 			return ctx.Err()
 		}
 		var res ToolResult
+		e.emitToolCall(tc)
+		toolStarted := time.Now()
 		if urgentTriggered || hasUrgentSignal(urgentCh) {
 			urgentTriggered = true
 			res = skippedToolResult(tc)
@@ -203,6 +210,7 @@ func (e *Engine) runToolCalls(ctx context.Context, calls []ToolCall) error {
 				urgentTriggered = true
 			}
 		}
+		e.emitToolDone(tc, res, toolStarted)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}

@@ -66,6 +66,8 @@ type Deps struct {
 	Toolsets map[string]Toolset
 	// Logger 可选；为空时使用 slog.Default。
 	Logger *slog.Logger
+	// Events 可选；结构化运行事件槽，为空时不记录事件。
+	Events EventSink
 }
 
 // Engine 是同步常驻主循环实体，在 [New] 时完成静态装配，在 [Engine.Run] 期间驱动统一待办队列。
@@ -92,6 +94,12 @@ type Engine struct {
 	timeline *timelineManager
 	// logger 是结构化日志器。
 	logger *slog.Logger
+	// events 是可选的结构化运行事件槽。
+	events EventSink
+	// roundSeq 是本进程内递增的轮次序号。
+	roundSeq uint64
+	// roundID 保存当前轮次编号，供同轮事件串联。
+	roundID atomic.Value
 	// wakeCh 是容量为 1 的唤醒通道，由后台事件源与后台任务在持久化入队后非阻塞发信号。
 	wakeCh chan struct{}
 	// urgentMu 保护前台工具执行期间的突发思考通知通道 urgentCh；持锁期间不得调用外部回调或获取其他锁。
@@ -192,8 +200,10 @@ func New(deps Deps) (*Engine, error) {
 		cron:     cronMgr,
 		timeline: tlMgr,
 		logger:   logger,
+		events:   deps.Events,
 		wakeCh:   make(chan struct{}, 1),
 	}
+	tlMgr.events = deps.Events
 	if err := eng.validateRegisteredTools(); err != nil {
 		return nil, err
 	}

@@ -76,8 +76,10 @@ func New(cfg Config, opts ...Option) (*Instance, error) {
 		_ = closeEventLog(events)
 		return nil, err
 	}
+	sink := engineEvents{lg: events}
 	model := llm.WithGuard(baseModel, llm.GuardConfig{
 		MaxCallsPerWindow: cfg.MaxSteps, MaxTokensPerWindow: cfg.MaxTokens, Window: time.Minute,
+		Events: sink,
 	})
 	memStore := o.memoryStore
 	if memStore == nil {
@@ -115,6 +117,7 @@ func New(cfg Config, opts ...Option) (*Instance, error) {
 		Model:    model,
 		Toolsets: map[string]engine.Toolset{"mcp": hub},
 		Logger:   logger,
+		Events:   sink,
 	})
 	if err != nil {
 		_ = st.Close()
@@ -141,6 +144,20 @@ func openEventLog(cfg Config, logger *slog.Logger) *eventlog.Logger {
 		return nil
 	}
 	return lg
+}
+
+// engineEvents 把 [eventlog.Logger] 适配为 [engine.EventSink]。
+type engineEvents struct {
+	// lg 是底层事件日志；为空时 Emit 直接返回。
+	lg *eventlog.Logger
+}
+
+// Emit 把引擎事件转交给事件日志；日志为空时忽略。
+func (s engineEvents) Emit(event string, attrs ...slog.Attr) {
+	if s.lg == nil {
+		return
+	}
+	s.lg.Emit(event, attrs...)
 }
 
 // closeEventLog 关闭事件日志；lg 为空时直接返回。
