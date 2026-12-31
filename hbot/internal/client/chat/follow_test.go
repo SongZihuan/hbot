@@ -265,6 +265,75 @@ func TestFollowQuietReconnectKeepsCatchUpCursor(t *testing.T) {
 	t.Fatalf("quiet reconnect lost catch-up cursor: %q", out.String())
 }
 
+func TestFollowInterruptedHistoryDoesNotSkip(t *testing.T) {
+	fake := startFake(t)
+	fake.pageLimit = 1
+	fake.historyDelay = 400 * time.Millisecond
+	fake.liveDuringHistory = "live-now"
+	fake.seed("hbot", "alice", "before", "m-before")
+	fake.seed("hbot", "alice", "mid", "m-mid")
+	fake.seed("hbot", "alice", "tailmsg", "m-tail")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	out := &lockedBuffer{}
+	opt := Options{Addr: fake.addr(), User: "alice", To: "hbot", Follow: true, Out: out, Err: &lockedBuffer{}}
+
+	done := make(chan error, 1)
+	go func() { done <- Tail(ctx, opt) }()
+	waitForOutput(t, out, "before", 5*time.Second)
+	addr := fake.addr()
+	fake.shutdown()
+	time.Sleep(300 * time.Millisecond)
+	fake.historyDelay = 0
+	fake.liveDuringHistory = ""
+	if err := fake.listen(addr); err != nil {
+		t.Fatalf("relisten: %v", err)
+	}
+
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		got := out.String()
+		if strings.Contains(got, "mid") && strings.Contains(got, "tailmsg") {
+			cancel()
+			if err := <-done; err != nil {
+				t.Fatalf("Tail follow: %v", err)
+			}
+			return
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("Tail exited after interrupted history: %v out=%q", err, got)
+		default:
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+	cancel()
+	t.Fatalf("interrupted history skipped messages: %q", out.String())
+}
+
+func TestFollowHistoryCancelReturnsSuccess(t *testing.T) {
+	fake := startFake(t)
+	fake.historyDelay = 2 * time.Second
+	fake.seed("hbot", "alice", "before", "m-before")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	opt := Options{Addr: fake.addr(), User: "alice", To: "hbot", Follow: true, Out: &lockedBuffer{}, Err: &lockedBuffer{}}
+	done := make(chan error, 1)
+	go func() { done <- Tail(ctx, opt) }()
+	time.Sleep(200 * time.Millisecond)
+	cancel()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("cancel during history: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("cancel during history did not return")
+	}
+}
+
 func TestFollowRecoversWhenHistoryDisconnects(t *testing.T) {
 	fake := startFake(t)
 	fake.historyDelay = 800 * time.Millisecond

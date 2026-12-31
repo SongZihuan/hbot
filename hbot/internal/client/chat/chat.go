@@ -72,7 +72,10 @@ func Tail(ctx context.Context, opt Options) error {
 	seen := map[string]bool{}
 	if sess.hasCap("draft/chathistory") {
 		seen, err = sess.history(ctx, opt, seen)
-		if err != nil && (!opt.Follow || !sess.isDown() || ctx.Err() != nil) {
+		if err != nil && opt.Follow && ctx.Err() != nil {
+			return nil
+		}
+		if err != nil && (!opt.Follow || !sess.isDown()) {
 			return err
 		}
 	} else if err := opt.noteNoHistory(); err != nil {
