@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/SongZihuan/hbot/botcore/internal/engine"
+	"github.com/SongZihuan/hbot/botcore/internal/eventlog"
 	"github.com/SongZihuan/hbot/botcore/internal/llm"
 	mcpclient "github.com/SongZihuan/hbot/botcore/internal/mcp"
 	"github.com/SongZihuan/hbot/botcore/internal/store"
@@ -25,6 +26,8 @@ type Instance struct {
 	logger *slog.Logger
 	// store 是本实例持有的轻状态包持久化存储。
 	store *store.Store
+	// events 是结构化运行事件日志；关闭或打开失败时为 nil，不影响主流程。
+	events *eventlog.Logger
 	// hub 管理全部外部及嵌入式 MCP 端点会话与事件采集。
 	hub *mcpclient.Hub
 	// eng 是负责同步常驻主循环、统一待办队列、时间线与记忆的核心引擎实体。
@@ -62,6 +65,7 @@ func New(cfg Config, opts ...Option) (*Instance, error) {
 	if err != nil {
 		return nil, err
 	}
+	events := openEventLog(cfg, logger)
 	baseModel, err := llm.NewModel(llm.Config{
 		Provider: cfg.LLM.Provider, Model: cfg.LLM.Model, BaseURL: cfg.LLM.BaseURL,
 		WireMode: cfg.LLM.WireMode, MaxTokens: cfg.LLM.MaxTokens,
@@ -69,6 +73,7 @@ func New(cfg Config, opts ...Option) (*Instance, error) {
 	})
 	if err != nil {
 		_ = st.Close()
+		_ = closeEventLog(events)
 		return nil, err
 	}
 	model := llm.WithGuard(baseModel, llm.GuardConfig{
@@ -113,9 +118,37 @@ func New(cfg Config, opts ...Option) (*Instance, error) {
 	})
 	if err != nil {
 		_ = st.Close()
+		_ = closeEventLog(events)
 		return nil, err
 	}
-	return &Instance{cfg: cfg, logger: logger, store: st, hub: hub, eng: eng}, nil
+	return &Instance{cfg: cfg, logger: logger, store: st, events: events, hub: hub, eng: eng}, nil
+}
+
+// openEventLog 按配置打开事件日志；关闭或失败时返回 nil，只在普通日志里告警。
+func openEventLog(cfg Config, logger *slog.Logger) *eventlog.Logger {
+	if cfg.EventLogDisabled {
+		return nil
+	}
+	lg, err := eventlog.Open(eventlog.Options{
+		BotID:      cfg.BotID,
+		DataDir:    cfg.DataDir,
+		RetainDays: cfg.EventLogRetainDays,
+		Secrets:    cfg.EventLogSecrets,
+		Warn:       logger,
+	})
+	if err != nil {
+		logger.Warn("botcore: event log unavailable", "bot_id", cfg.BotID, "err", err)
+		return nil
+	}
+	return lg
+}
+
+// closeEventLog 关闭事件日志；lg 为空时直接返回。
+func closeEventLog(lg *eventlog.Logger) error {
+	if lg == nil {
+		return nil
+	}
+	return lg.Close()
 }
 
 // toMCPEndpoints 把公开 [EndpointConfig] 转换为内部 MCP 端点配置。
@@ -157,9 +190,9 @@ func (i *Instance) Run(ctx context.Context) error {
 	return i.eng.Run(ctx)
 }
 
-// Close 关闭 MCP 会话与状态存储。
+// Close 关闭 MCP 会话、状态存储与事件日志。
 //
-// 重复调用是安全的；若 Hub 与状态库都失败，返回第一个错误。
+// 重复调用是安全的；若多项关闭失败，返回第一个错误。
 func (i *Instance) Close() error {
 	i.mu.Lock()
 	if i.closed {
@@ -177,6 +210,9 @@ func (i *Instance) Close() error {
 		if err := i.store.Close(); err != nil && firstErr == nil {
 			firstErr = fmt.Errorf("botcore: close store: %w", err)
 		}
+	}
+	if err := closeEventLog(i.events); err != nil && firstErr == nil {
+		firstErr = fmt.Errorf("botcore: close event log: %w", err)
 	}
 	return firstErr
 }

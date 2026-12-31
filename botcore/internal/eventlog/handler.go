@@ -1,0 +1,108 @@
+package eventlog
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"time"
+)
+
+// handlerOptions 配置 JSON 事件 Handler。
+type handlerOptions struct {
+	// botID 写入每条记录的 bot_id。
+	botID string
+	// writer 接收已经编码好的 JSON 行。
+	writer io.Writer
+	// secrets 是写入前要替换的已知密钥值。
+	secrets []string
+	// attrs 是 WithAttrs 累积的公共属性。
+	attrs []slog.Attr
+}
+
+// jsonHandler 把 slog 记录编码成单行 JSON，字段名保持稳定以便外部工具分析。
+type jsonHandler struct {
+	opts handlerOptions
+}
+
+// newJSONHandler 构造并发安全的 JSON 事件 Handler。
+func newJSONHandler(opts handlerOptions) *jsonHandler {
+	return &jsonHandler{opts: opts}
+}
+
+// Enabled 始终接收事件记录；运行事件日志不按 slog 级别过滤。
+func (h *jsonHandler) Enabled(context.Context, slog.Level) bool { return true }
+
+// Handle 编码一条记录并写入底层 Writer。
+func (h *jsonHandler) Handle(_ context.Context, rec slog.Record) error {
+	payload := make(map[string]any, 8+len(h.opts.attrs)+rec.NumAttrs())
+	ts := rec.Time
+	if ts.IsZero() {
+		ts = time.Now()
+	}
+	payload[FieldTime] = ts.UTC().Format(time.RFC3339Nano)
+	payload[FieldBotID] = h.opts.botID
+	payload[FieldEvent] = rec.Message
+	for _, attr := range h.opts.attrs {
+		h.putAttr(payload, attr)
+	}
+	rec.Attrs(func(attr slog.Attr) bool {
+		h.putAttr(payload, attr)
+		return true
+	})
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	raw = append(raw, '\n')
+	_, err = h.opts.writer.Write(raw)
+	return err
+}
+
+// WithAttrs 返回带附加属性的 Handler 副本。
+func (h *jsonHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	next := h.opts
+	next.attrs = append(append([]slog.Attr{}, h.opts.attrs...), attrs...)
+	return &jsonHandler{opts: next}
+}
+
+// WithGroup 对事件日志无分组语义，返回自身以保持接口完整。
+func (h *jsonHandler) WithGroup(string) slog.Handler { return h }
+
+// putAttr 把一条 slog 属性写入 payload，并对字符串做脱敏。
+func (h *jsonHandler) putAttr(payload map[string]any, attr slog.Attr) {
+	if attr.Key == "" {
+		return
+	}
+	payload[attr.Key] = redactValue(attrValue(attr.Value), h.opts.secrets)
+}
+
+// attrValue 把 slog.Value 转成可 JSON 编码的 Go 值。
+func attrValue(v slog.Value) any {
+	v = v.Resolve()
+	switch v.Kind() {
+	case slog.KindString:
+		return v.String()
+	case slog.KindBool:
+		return v.Bool()
+	case slog.KindInt64:
+		return v.Int64()
+	case slog.KindUint64:
+		return v.Uint64()
+	case slog.KindFloat64:
+		return v.Float64()
+	case slog.KindDuration:
+		return v.Duration().Milliseconds()
+	case slog.KindTime:
+		return v.Time().UTC().Format(time.RFC3339Nano)
+	case slog.KindGroup:
+		group := v.Group()
+		out := make(map[string]any, len(group))
+		for _, attr := range group {
+			out[attr.Key] = attrValue(attr.Value)
+		}
+		return out
+	default:
+		return v.Any()
+	}
+}

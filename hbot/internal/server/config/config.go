@@ -52,6 +52,11 @@ type BotConfig struct {
 	LLM              LLMConfig        `koanf:"llm" yaml:"llm"`
 	Telegram         TelegramConfig   `koanf:"telegram" yaml:"telegram,omitempty"`
 	Endpoints        []EndpointConfig `koanf:"endpoints" yaml:"endpoints,omitempty"`
+	// EventLogDisabled turns off structured runtime event logs. Default false keeps logging on.
+	EventLogDisabled bool `koanf:"event_log_disabled" yaml:"event_log_disabled,omitempty"`
+	// EventLogRetainDays is how many calendar days of JSONL files to keep.
+	// 0 means the botcore default of 30; negative means keep forever.
+	EventLogRetainDays int `koanf:"event_log_retain_days" yaml:"event_log_retain_days,omitempty"`
 }
 
 // LLMConfig describes the model communication endpoint for a bot.

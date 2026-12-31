@@ -48,6 +48,30 @@ func TestSaveDefaultAndLoad(t *testing.T) {
 	}
 }
 
+func TestLoadEventLogConfig(t *testing.T) {
+	home := t.TempDir()
+	cfgPath := filepath.Join(home, DefaultConfigFileName)
+	raw := `home_dir: ` + home + `
+bots:
+  - id: default
+    event_log_retain_days: -1
+    event_log_disabled: true
+    llm:
+      provider: openai
+      model: gpt-4o-mini
+`
+	if err := os.WriteFile(cfgPath, []byte(raw), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	cfg, err := Load(home, cfgPath)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Bots[0].EventLogRetainDays != -1 || !cfg.Bots[0].EventLogDisabled {
+		t.Fatalf("unexpected event log config: %+v", cfg.Bots[0])
+	}
+}
+
 func TestLoadIgnoresLegacyStarterClockField(t *testing.T) {
 	home := t.TempDir()
 	cfgPath := filepath.Join(home, DefaultConfigFileName)
