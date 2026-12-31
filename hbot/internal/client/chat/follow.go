@@ -6,14 +6,8 @@ import (
 	"time"
 )
 
-// followRetryMin 是 --follow 断线后的首次重连等待。测试可改短。
-var followRetryMin = 250 * time.Millisecond
-
-// followRetryMax 是 --follow 重连等待上限。
-var followRetryMax = 4 * time.Second
-
-// followRetryLimit 是连续重连失败后放弃并返回错误的次数。
-var followRetryLimit = 10
+// followRetryMin、followRetryMax、followRetryLimit 分别是首次等待、上限和放弃次数。测试可改短。
+var followRetryMin, followRetryMax, followRetryLimit = 250 * time.Millisecond, 4 * time.Second, 10
 
 // follow 在历史输出之后持续打印新消息；断线时退避重连，失败达到上限则返回错误。
 func (s *session) follow(ctx context.Context, opt Options, seen map[string]bool) error {
@@ -52,28 +46,32 @@ const (
 	followCanceled
 )
 
+// popLive 取出一条已入队的实时消息。
+func (s *session) popLive() (Message, bool) {
+	msgs := s.takeLive()
+	if len(msgs) == 0 {
+		return Message{}, false
+	}
+	if len(msgs) > 1 {
+		s.mu.Lock()
+		s.live = append(msgs[1:], s.live...)
+		s.mu.Unlock()
+	}
+	return msgs[0], true
+}
+
 // nextFollow 取出下一条实时消息；连接断开或上下文取消时返回对应状态。
 func (s *session) nextFollow(ctx context.Context) (Message, followState) {
 	for {
-		if msgs := s.takeLive(); len(msgs) > 0 {
-			s.mu.Lock()
-			if len(msgs) > 1 {
-				s.live = append(msgs[1:], s.live...)
-			}
-			s.mu.Unlock()
-			return msgs[0], followMessage
+		if msg, ok := s.popLive(); ok {
+			return msg, followMessage
 		}
 		select {
 		case <-ctx.Done():
 			return Message{}, followCanceled
 		case <-s.down:
-			if msgs := s.takeLive(); len(msgs) > 0 {
-				s.mu.Lock()
-				if len(msgs) > 1 {
-					s.live = append(msgs[1:], s.live...)
-				}
-				s.mu.Unlock()
-				return msgs[0], followMessage
+			if msg, ok := s.popLive(); ok {
+				return msg, followMessage
 			}
 			return Message{}, followDown
 		case <-s.liveWait:
@@ -97,9 +95,6 @@ func printFollow(opt Options, seen map[string]bool, sess *session, msg Message) 
 }
 
 // recover 关闭旧连接并按上限退避重连；成功后尽量用 chathistory 补上断线窗口。
-//
-// 返回值：
-//   - *session：已经重新注册、可继续 follow 的新会话。
 func (s *session) recover(ctx context.Context, opt Options, seen map[string]bool) (*session, error) {
 	cursor := s.lastCursor()
 	s.close()
@@ -120,7 +115,11 @@ func (s *session) recover(ctx context.Context, opt Options, seen map[string]bool
 			continue
 		}
 		next.haltOnDown.Store(true)
-		next.setCursor(cursor)
+		if cursor != "" {
+			next.mu.Lock()
+			next.cursor = cursor
+			next.mu.Unlock()
+		}
 		if err := next.catchUp(ctx, opt, seen, cursor); err != nil {
 			if c := next.lastCursor(); c != "" {
 				cursor = c
@@ -182,14 +181,10 @@ func sleepFollow(ctx context.Context, delay time.Duration) error {
 
 // nextFollowDelay 把重连等待加倍，但不超过 [followRetryMax]。
 func nextFollowDelay(delay time.Duration) time.Duration {
-	next := delay * 2
-	if next > followRetryMax {
-		return followRetryMax
+	if next := delay * 2; next > 0 && next < followRetryMax {
+		return next
 	}
-	if next <= 0 {
-		return followRetryMin
-	}
-	return next
+	return followRetryMax
 }
 
 // noteFollow 把重连过程写到 stderr；未提供 Err 时忽略。
