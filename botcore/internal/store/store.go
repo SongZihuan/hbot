@@ -56,6 +56,8 @@ type Store struct {
 	// db 是底层 SQLite 连接句柄。
 	db *sql.DB
 
+	// memMu 串行化记忆文档的写入、编辑、追加和删除，避免并发读改写丢失更新。
+	memMu sync.Mutex
 	// todoMu 保护内存中 todoState 的并发读写与原子落盘。
 	todoMu sync.Mutex
 	// todoState 是 todo.json 对应的内存镜像。
@@ -215,13 +217,22 @@ func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, perm); err != nil {
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
+	if err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
+	tmp := f.Name()
+	defer func() { _ = os.Remove(tmp) }()
+	if err := f.Chmod(perm); err != nil {
+		_ = f.Close()
 		return err
 	}
-	return nil
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
