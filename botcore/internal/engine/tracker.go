@@ -23,7 +23,7 @@ type runningAction struct {
 
 // taskTracker 对称跟踪全部活跃的 O（事件源）、T（思考）、A（动作）三类协程。
 //
-// 仅在 [runContext] 单协程事件循环内使用，无需互斥锁。
+// 仅在 [Engine.Run] 单协程事件循环内使用，无需互斥锁。
 type taskTracker struct {
 	// actionTimeout 是登记新动作协程时使用的默认超时时长。
 	actionTimeout time.Duration

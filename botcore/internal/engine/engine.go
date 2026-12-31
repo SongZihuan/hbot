@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"maps"
 	"sort"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -56,7 +58,7 @@ type Deps struct {
 	Logger *slog.Logger
 }
 
-// Engine 是不可变的核心调度实体，在 [New] 时完成静态装配；每次 [Engine.Run] 现场创建 [runContext]。
+// Engine 是核心调度实体，在 [New] 时完成静态装配，并在 [Engine.Run] 期间维护单实例运行态与生命周期控制。
 type Engine struct {
 	// cfg 是已填充默认值的基础运行参数。
 	cfg Config
@@ -76,6 +78,17 @@ type Engine struct {
 	timeline *timelineManager
 	// logger 是结构化日志器。
 	logger *slog.Logger
+
+	// running 是原子运行门卫，防止同一 [Engine] 被并发重复调用 [Engine.Run]。
+	running atomic.Bool
+	// track 对称跟踪本次运行派生的活跃 O/T/A 协程句柄与动作超时（仅事件循环单协程读写）。
+	track *taskTracker
+	// eventCh 汇聚本次运行全部 O/T/A 协程与内部定时/自举事件。
+	eventCh chan Event
+	// wg 等待本次运行派生的全部 O/T/A 协程退出完毕。
+	wg sync.WaitGroup
+	// gateRejects 统计本次运行连续触发 [SleepGateMarker] 驳回的次数（仅事件循环单协程读写）。
+	gateRejects int
 }
 
 // New 校验必填端口并构造不可变 [Engine] 实体。
@@ -146,17 +159,18 @@ func registerDefaultToolsets(ext map[string]Toolset, inbox *inboxService, mem *m
 	return out
 }
 
-// Run 为本次执行装配独立 [runContext]，重装未读观察并驱动 O/T/A 主循环直至 ctx 取消。
+// Run 初始化单实例运行态，重装未读观察并驱动 O/T/A 主循环直至 ctx 取消。
+//
+// 若引擎已在运行中，会立即返回 [ErrAlreadyRunning]。
 func (e *Engine) Run(ctx context.Context) error {
-	rc := e.newRunContext()
-
-	e.inbox.reset()
-	if n, err := e.inbox.loadUnread(ctx); err != nil {
-		e.logger.Warn("engine: load unread inbox failed", "err", err)
-	} else if n > 0 {
-		rc.enqueueEvent(Event{Kind: EventInternal, Name: EventNameKick})
+	if !e.running.CompareAndSwap(false, true) {
+		return ErrAlreadyRunning
 	}
-	return rc.run(ctx)
+	defer e.running.Store(false)
+
+	e.initLoop()
+	defer e.shutdownLoop()
+	return e.runLoop(ctx)
 }
 
 // listTools 聚合全部已注册 [Toolset] 的工具并按名称排序去重。

@@ -467,3 +467,101 @@ func TestEngineActionTimeoutAndSleepGate(t *testing.T) {
 		t.Fatalf("expected exactly 4 think calls (2 sleep gate rejections), got %d", got)
 	}
 }
+
+func TestEngineRejectsConcurrentRunAndAllowsRestart(t *testing.T) {
+	store := newMemStore()
+	var runSeq atomic.Int32
+	var thinkCalls atomic.Int32
+	started1 := make(chan struct{})
+	handled2 := make(chan struct{})
+
+	model := funcModel{fn: func(_ context.Context, req ThinkRequest) (*ThinkResponse, error) {
+		thinkCalls.Add(1)
+		for _, m := range req.Messages {
+			if m.Role == RoleUser && strings.Contains(m.Content, "second-run-event") {
+				select {
+				case <-handled2:
+				default:
+					close(handled2)
+				}
+			}
+		}
+		return &ThinkResponse{Content: "ok"}, nil
+	}}
+	src := EventSourceFunc(func(ctx context.Context, emit EventSink) error {
+		seq := runSeq.Add(1)
+		if seq == 1 {
+			close(started1)
+			<-ctx.Done()
+			return nil
+		}
+		emit(ctx, Event{
+			Kind: EventExternal,
+			Obs: Observation{
+				EndpointID: "im",
+				EventID:    "e-second",
+				EventName:  "msg",
+				Text:       "second-run-event",
+			},
+		})
+		<-ctx.Done()
+		return nil
+	})
+
+	eng, err := New(Deps{
+		Config:  Config{BotID: "b-reentry"},
+		Store:   store,
+		Sources: map[string]EventSource{"src": src},
+		Model:   model,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	done1 := make(chan error, 1)
+	go func() { done1 <- eng.Run(ctx1) }()
+
+	select {
+	case <-started1:
+	case <-time.After(2 * time.Second):
+		cancel1()
+		t.Fatal("first Run did not start event source in time")
+	}
+
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	if err := eng.Run(ctx2); !errors.Is(err, ErrAlreadyRunning) {
+		cancel1()
+		if runErr := <-done1; runErr != nil {
+			t.Errorf("first Run exited with error: %v", runErr)
+		}
+		t.Fatalf("expected ErrAlreadyRunning for concurrent Run, got %v", err)
+	}
+
+	cancel1()
+	if err := <-done1; err != nil {
+		t.Fatalf("first Run exited with error: %v", err)
+	}
+
+	done2 := make(chan error, 1)
+	go func() { done2 <- eng.Run(ctx2) }()
+
+	select {
+	case <-handled2:
+	case <-time.After(2 * time.Second):
+		cancel2()
+		if runErr := <-done2; runErr != nil {
+			t.Errorf("second Run exited with error: %v", runErr)
+		}
+		t.Fatal("second sequential Run did not process fresh event in time")
+	}
+
+	cancel2()
+	if err := <-done2; err != nil {
+		t.Fatalf("second Run exited with error: %v", err)
+	}
+	if thinkCalls.Load() < 1 {
+		t.Fatalf("expected at least 1 think call during restart, got %d", thinkCalls.Load())
+	}
+}
