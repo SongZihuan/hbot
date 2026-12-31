@@ -63,8 +63,10 @@ type timelineManager struct {
 	lastSystem string
 	// lastLoggedMsgID 是最近一次成功落盘的 round_messages 已覆盖的最大时间线消息编号。
 	lastLoggedMsgID int64
-	// lastEphemeral 是最近一次成功落盘时 ID 为 0 的临时消息指纹。
-	lastEphemeral string
+	// lastSummary 是最近一次成功落盘时写入 round_messages 的滚动摘要。
+	lastSummary string
+	// lastPendingView 是最近一次成功落盘时待办临时视图的指纹，不含时钟行。
+	lastPendingView string
 	// events 是可选的结构化运行事件槽。
 	events EventSink
 }

@@ -126,12 +126,12 @@ func (e *Engine) collectRoundMessages(msgs []Message) ([]Message, []int64) {
 	ids := make([]int64, 0, len(msgs))
 	var added []Message
 	var last int64
-	var lastEphemeral string
+	var lastSummary, lastPending string
 	if e.timeline != nil {
 		last = e.timeline.lastLoggedMsgID
-		lastEphemeral = e.timeline.lastEphemeral
+		lastSummary = e.timeline.lastSummary
+		lastPending = e.timeline.lastPendingView
 	}
-	ephemeral := ephemeralFingerprint(msgs)
 	for _, msg := range msgs {
 		if msg.ID > 0 {
 			ids = append(ids, msg.ID)
@@ -140,7 +140,16 @@ func (e *Engine) collectRoundMessages(msgs []Message) ([]Message, []int64) {
 			added = append(added, msg)
 			continue
 		}
-		if msg.ID == 0 && ephemeral != lastEphemeral {
+		if msg.ID != 0 {
+			continue
+		}
+		if isPendingView(msg) {
+			if pendingViewKey(msg.Content) != lastPending {
+				added = append(added, msg)
+			}
+			continue
+		}
+		if msg.Content != lastSummary {
 			added = append(added, msg)
 		}
 	}
@@ -159,22 +168,33 @@ func (e *Engine) commitRoundMessages(msgs []Message) {
 		}
 	}
 	e.timeline.lastLoggedMsgID = last
-	e.timeline.lastEphemeral = ephemeralFingerprint(msgs)
-}
-
-// ephemeralFingerprint 汇总本轮 ID 为 0 的临时消息，用来判断摘要或待办视图是否变化。
-func ephemeralFingerprint(msgs []Message) string {
-	var b strings.Builder
+	e.timeline.lastSummary = ""
+	e.timeline.lastPendingView = ""
 	for _, msg := range msgs {
 		if msg.ID != 0 {
 			continue
 		}
-		b.WriteString(string(msg.Role))
-		b.WriteByte(0)
-		b.WriteString(msg.Content)
-		b.WriteByte(1)
+		if isPendingView(msg) {
+			e.timeline.lastPendingView = pendingViewKey(msg.Content)
+			continue
+		}
+		e.timeline.lastSummary = msg.Content
 	}
-	return b.String()
+}
+
+// isPendingView 判断消息是否为本轮附带的待办临时视图。
+func isPendingView(msg Message) bool {
+	return strings.Contains(msg.Content, "[Pending Todos:")
+}
+
+// pendingViewKey 去掉待办视图里的时钟行，避免秒级时间变化被当成新消息。
+func pendingViewKey(content string) string {
+	if strings.HasPrefix(content, "[now:") {
+		if i := strings.IndexByte(content, '\n'); i >= 0 {
+			return content[i+1:]
+		}
+	}
+	return content
 }
 
 // emitThink 记录模型思考全文、推理内容、用量与耗时。
