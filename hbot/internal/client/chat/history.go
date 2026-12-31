@@ -6,11 +6,14 @@ import (
 	"time"
 
 	"github.com/ergochat/irc-go/ircevent"
+	"github.com/ergochat/irc-go/ircmsg"
 )
 
 const (
 	historyPageSize = 100
 	historyMaxPages = 1000
+	// chatHistoryTimeLayout 是 IRCv3 CHATHISTORY 时间选择器要求的 UTC 毫秒格式。
+	chatHistoryTimeLayout = "2006-01-02T15:04:05.000Z"
 )
 
 // history 拉取与 bot 的私聊历史。实时 PRIVMSG 只进 live 队列，避免分页时被清掉。
@@ -69,6 +72,9 @@ func pageCursor(msg Message) string {
 	if msg.MsgID != "" {
 		return "msgid=" + msg.MsgID
 	}
+	if stamp := canonicalChatHistoryTime(msg.Time); stamp != "" {
+		return "timestamp=" + stamp
+	}
 	if msg.Time != "" {
 		return "timestamp=" + msg.Time
 	}
@@ -120,13 +126,61 @@ func isHistoryBatch(batch *ircevent.Batch) bool {
 	return strings.Contains(strings.ToLower(batch.Command), "chathistory")
 }
 
+// historyRef 把 --since 转成 CHATHISTORY 选择器。
+//
+// RFC3339 时间以及 timestamp= 前缀会规范成 UTC 毫秒；msgid 与 msgid= 保持原样。
 func historyRef(since string) string {
 	since = strings.TrimSpace(since)
-	if _, err := time.Parse(time.RFC3339, since); err == nil {
-		return "timestamp=" + since
+	if stamp := canonicalChatHistoryTime(since); stamp != "" {
+		return "timestamp=" + stamp
 	}
-	if strings.HasPrefix(since, "timestamp=") || strings.HasPrefix(since, "msgid=") {
+	if raw, ok := strings.CutPrefix(since, "timestamp="); ok {
+		if stamp := canonicalChatHistoryTime(raw); stamp != "" {
+			return "timestamp=" + stamp
+		}
+		return since
+	}
+	if strings.HasPrefix(since, "msgid=") {
 		return since
 	}
 	return "msgid=" + since
+}
+
+// canonicalChatHistoryTime 把可解析时间收成 CHATHISTORY 要求的 UTC 毫秒串。
+//
+// 无法解析时返回空串，调用方再决定是原样发送还是改走 msgid。
+func canonicalChatHistoryTime(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		parsed, err = time.Parse(time.RFC3339, raw)
+	}
+	if err != nil {
+		return ""
+	}
+	return parsed.UTC().Format(chatHistoryTimeLayout)
+}
+
+// chatHistoryFail 把 CHATHISTORY 的 FAIL 回复收成错误，带上服务器 code 与 description。
+func chatHistoryFail(msg ircmsg.Message) error {
+	code, desc := "", ""
+	if len(msg.Params) > 1 {
+		code = strings.TrimSpace(msg.Params[1])
+	}
+	if len(msg.Params) > 2 {
+		desc = strings.TrimSpace(msg.Params[len(msg.Params)-1])
+	}
+	switch {
+	case code != "" && desc != "":
+		return fmt.Errorf("chat: chathistory failed: %s: %s", code, desc)
+	case code != "":
+		return fmt.Errorf("chat: chathistory failed: %s", code)
+	case desc != "":
+		return fmt.Errorf("chat: chathistory failed: %s", desc)
+	default:
+		return fmt.Errorf("chat: chathistory failed")
+	}
 }
