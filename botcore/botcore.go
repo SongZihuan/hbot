@@ -81,6 +81,10 @@ func New(cfg Config, opts ...Option) (*Instance, error) {
 	todoStore := o.todoStore
 	if todoStore == nil {
 		todoStore = st
+	} else {
+		// 自定义待办存储不一定会推进 SQLite 中的事件游标，而 MCP 事件源从 SQLite 恢复游标；
+		// 这里在入队成功后同步推进 SQLite 游标，避免重启后重放旧事件。
+		todoStore = todoStoreWithCursor{TodoStore: todoStore, cursors: st}
 	}
 
 	hub := mcpclient.NewHub(toMCPEndpoints(o.endpoints), mcpclient.HubOptions{
@@ -168,4 +172,30 @@ func (i *Instance) Close() error {
 		}
 	}
 	return firstErr
+}
+
+// todoStoreWithCursor 包装自定义统一待办队列存储，在外部观察入队成功后推进默认 SQLite 存储中的事件游标。
+type todoStoreWithCursor struct {
+	engine.TodoStore
+	// cursors 是保存事件游标的默认 SQLite 存储。
+	cursors *store.Store
+}
+
+// EnqueueObservation 先写入自定义待办存储，成功后再推进 SQLite 事件游标。
+//
+// 游标推进失败只影响重启后的重放位置，事件本身已入队，因此不作为入队失败返回。
+func (s todoStoreWithCursor) EnqueueObservation(ctx context.Context, obs engine.Observation) (engine.TodoItem, bool, error) {
+	item, newly, err := s.TodoStore.EnqueueObservation(ctx, obs)
+	if err != nil {
+		return item, newly, err
+	}
+	if obs.Cursor != "" && obs.EventName != "" {
+		_ = s.cursors.SaveEventCursor(ctx, engine.CursorRecord{
+			EndpointID: obs.EndpointID,
+			EventName:  obs.EventName,
+			Cursor:     obs.Cursor,
+			UpdatedAt:  obs.Timestamp,
+		})
+	}
+	return item, newly, nil
 }

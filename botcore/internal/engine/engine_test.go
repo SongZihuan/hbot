@@ -511,11 +511,12 @@ func TestSyncLoopExecutesToolsSeriallyInOrder(t *testing.T) {
 	}
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	if len(st.msgs) != 5 || st.msgs[0].Role != RoleAssistant {
-		t.Fatalf("expected 1 assistant + 4 tool results, got %+v", st.msgs)
+	if len(st.msgs) != 6 || st.msgs[0].Role != RoleUser || !strings.Contains(st.msgs[0].Content, "id=T1") ||
+		st.msgs[1].Role != RoleAssistant {
+		t.Fatalf("expected pending todo snapshot + 1 assistant + 4 tool results, got %+v", st.msgs)
 	}
 	for i, wantID := range []string{"c1", "c2", "c3", "c4"} {
-		tr := st.msgs[i+1].ToolResult
+		tr := st.msgs[i+2].ToolResult
 		if tr == nil || tr.ToolCallID != wantID {
 			t.Fatalf("tool result %d mismatch: got %+v want %s", i, tr, wantID)
 		}

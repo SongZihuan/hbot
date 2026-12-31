@@ -51,6 +51,8 @@ type timelineManager struct {
 	store TimelineStore
 	// logger 是结构化日志器。
 	logger *slog.Logger
+	// lastPendingKey 是最近一次已落盘的待办视图指纹，用于避免连续重复写入相同视图。
+	lastPendingKey string
 }
 
 // newTimelineManager 构造 [timelineManager]。
@@ -111,8 +113,16 @@ func (m *timelineManager) build(ctx context.Context, pending []TodoItem, tools [
 	return ThinkRequest{System: system, Messages: msgs, Tools: tools}, nil
 }
 
-// commitThink 在思考成功后把助手消息落盘；若内容与工具调用均为空则跳过。
-func (m *timelineManager) commitThink(ctx context.Context, thought string, calls []ToolCall) error {
+// commitThink 在思考成功后依次落盘本次看到的待办视图与助手消息。
+//
+// 待办视图只作为临时消息交给模型，若不落盘，待办被关闭后其内容只存在于工具结果中；
+// 工具结果写入失败或进程中断时，事件内容会从后续上下文中消失。因此这里先把视图写入时间线，
+// 与上一次已落盘的视图相同时跳过。视图落盘失败时直接返回，调用方不会执行对应工具。
+// 助手内容与工具调用均为空时不写入空助手消息。
+func (m *timelineManager) commitThink(ctx context.Context, pending []TodoItem, thought string, calls []ToolCall) error {
+	if err := m.persistPendingSnapshot(ctx, pending); err != nil {
+		return err
+	}
 	if strings.TrimSpace(thought) == "" && len(calls) == 0 {
 		return nil
 	}
@@ -123,6 +133,36 @@ func (m *timelineManager) commitThink(ctx context.Context, thought string, calls
 		CreatedAt: time.Now().UTC(),
 	})
 	return err
+}
+
+// persistPendingSnapshot 把本次思考看到的待办视图作为 user 消息写入时间线；视图未变化时跳过。
+func (m *timelineManager) persistPendingSnapshot(ctx context.Context, pending []TodoItem) error {
+	if len(pending) == 0 {
+		return nil
+	}
+	key := pendingSnapshotKey(pending)
+	if key == m.lastPendingKey {
+		return nil
+	}
+	if _, err := m.store.AppendTimeline(ctx, Message{
+		Role:      RoleUser,
+		Content:   formatPendingTodos(time.Now().Format(time.RFC3339), pending),
+		CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		return fmt.Errorf("engine: persist pending todo snapshot: %w", err)
+	}
+	m.lastPendingKey = key
+	return nil
+}
+
+// pendingSnapshotKey 生成与当前时间无关的待办视图指纹。
+func pendingSnapshotKey(pending []TodoItem) string {
+	var b strings.Builder
+	for _, item := range pending {
+		fmt.Fprintf(&b, "%s\x00%s\x00%s\x00%s\x00%s\x00%s\x01",
+			item.ID, item.Source, item.EventName, item.EventID, item.Title, item.Detail)
+	}
+	return b.String()
 }
 
 // appendToolResult 按字节上限截断工具输出并写入时间线。
@@ -136,20 +176,35 @@ func (m *timelineManager) appendToolResult(ctx context.Context, tr ToolResult) e
 	return err
 }
 
-// compact 在活跃时间线超过阈值时使用 model 把较早一半压缩进滚动摘要；失败只记警告日志。
+// compact 在活跃时间线超过阈值时反复把最早一半压缩进滚动摘要，直至不超过阈值；失败只记警告日志。
+//
+// 读取全部未压缩记录而不是最近一段，保证被标记为已压缩的每条记录都进入过摘要，
+// 即使待办长期未关闭、压缩被推迟导致时间线积压，也不会丢失未摘要的历史。
 func (m *timelineManager) compact(ctx context.Context, model Model) {
 	if m.cfg.compactThreshold <= 0 || model == nil {
 		return
 	}
-	active, err := m.store.ListActiveTimeline(ctx, m.cfg.compactThreshold+1)
-	if err != nil || len(active) <= m.cfg.compactThreshold {
-		return
+	for ctx.Err() == nil {
+		active, err := m.store.ListActiveTimeline(ctx, 0)
+		if err != nil {
+			m.logger.Warn("engine: list active timeline for compaction failed", "err", err)
+			return
+		}
+		if len(active) <= m.cfg.compactThreshold {
+			return
+		}
+		cut := len(active) / 2
+		if cut <= 0 {
+			return
+		}
+		if !m.compactOlder(ctx, model, active[:cut]) {
+			return
+		}
 	}
-	cut := len(active) / 2
-	if cut <= 0 {
-		return
-	}
-	older := active[:cut]
+}
+
+// compactOlder 用 model 摘要 older 并把其中最晚一条及更早的记录标记为已压缩；失败返回 false。
+func (m *timelineManager) compactOlder(ctx context.Context, model Model, older []Message) bool {
 	cutID := older[len(older)-1].ID
 	prevSum, _ := m.store.LoadSummary(ctx)
 	prompt := buildCompactPrompt(prevSum, older)
@@ -163,7 +218,7 @@ func (m *timelineManager) compact(ctx context.Context, model Model) {
 	})
 	if err != nil || resp == nil || strings.TrimSpace(resp.Content) == "" {
 		m.logger.Warn("engine: timeline compaction skipped", "err", err)
-		return
+		return false
 	}
 	steps := 1
 	if prevSum != nil {
@@ -176,7 +231,9 @@ func (m *timelineManager) compact(ctx context.Context, model Model) {
 		UpdatedAt:     time.Now().UTC(),
 	}); err != nil {
 		m.logger.Warn("engine: persist compacted summary failed", "err", err)
+		return false
 	}
+	return true
 }
 
 // buildCompactPrompt 构造合并旧摘要与待压缩时间线的提示词。

@@ -35,14 +35,14 @@ func TestTimelineBuildCommitAndCompact(t *testing.T) {
 	}
 
 	// 空内容且无工具调用时不写入空助手消息。
-	if err := mgr.commitThink(ctx, "   ", nil); err != nil {
+	if err := mgr.commitThink(ctx, nil, "   ", nil); err != nil {
 		t.Fatalf("commitThink empty: %v", err)
 	}
 	if len(st.msgs) != 0 {
 		t.Fatalf("expected no message persisted for empty think, got %+v", st.msgs)
 	}
 
-	if err := mgr.commitThink(ctx, "thought", []ToolCall{{ID: "c1", Name: "t"}}); err != nil {
+	if err := mgr.commitThink(ctx, nil, "thought", []ToolCall{{ID: "c1", Name: "t"}}); err != nil {
 		t.Fatalf("commitThink: %v", err)
 	}
 	if len(st.msgs) != 1 || st.msgs[0].Role != RoleAssistant {
@@ -55,7 +55,7 @@ func TestTimelineBuildCommitAndCompact(t *testing.T) {
 		t.Fatalf("expected truncated tool result, got %q", st.msgs[1].ToolResult.Content)
 	}
 	// 再追加一条以超过 compactThreshold=2。
-	if err := mgr.commitThink(ctx, "more", nil); err != nil {
+	if err := mgr.commitThink(ctx, nil, "more", nil); err != nil {
 		t.Fatalf("commitThink 2: %v", err)
 	}
 	mgr.compact(ctx, funcModel{fn: func(_ context.Context, _ ThinkRequest) (*ThinkResponse, error) {
