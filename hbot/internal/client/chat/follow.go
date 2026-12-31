@@ -30,7 +30,7 @@ func (s *session) follow(ctx context.Context, opt Options, seen map[string]bool)
 			cur = next
 			defer cur.close()
 		case followMessage:
-			if err := printFollow(opt, seen, msg); err != nil {
+			if err := printFollow(opt, seen, cur, msg); err != nil {
 				return err
 			}
 		}
@@ -79,8 +79,8 @@ func (s *session) nextFollow(ctx context.Context) (Message, followState) {
 	}
 }
 
-// printFollow 按 msgid 去重后输出一条 follow 消息。补读游标只由历史输出推进。
-func printFollow(opt Options, seen map[string]bool, msg Message) error {
+// printFollow 按 msgid 去重后输出一条 follow 消息；历史完整后才推进补读游标。
+func printFollow(opt Options, seen map[string]bool, sess *session, msg Message) error {
 	if !related(msg, opt) {
 		return nil
 	}
@@ -90,12 +90,17 @@ func printFollow(opt Options, seen map[string]bool, msg Message) error {
 		}
 		seen[key] = true
 	}
+	if sess.histReady {
+		sess.noteCursor(msg)
+	}
 	return writeMessage(opt, msg)
 }
 
 // recover 关闭旧连接并按上限退避重连；成功后尽量用 chathistory 补上断线窗口。
 func (s *session) recover(ctx context.Context, opt Options, seen map[string]bool) (*session, error) {
-	cursor := s.lastCursor()
+	s.mu.Lock()
+	cursor := s.cursor
+	s.mu.Unlock()
 	s.close()
 	s.waitLoop(ctx)
 	noteFollow(opt, "chat: disconnected, reconnecting")
@@ -120,9 +125,11 @@ func (s *session) recover(ctx context.Context, opt Options, seen map[string]bool
 			next.mu.Unlock()
 		}
 		if err := next.catchUp(ctx, opt, seen, cursor); err != nil {
-			if c := next.lastCursor(); c != "" {
-				cursor = c
+			next.mu.Lock()
+			if next.cursor != "" {
+				cursor = next.cursor
 			}
+			next.mu.Unlock()
 			next.close()
 			next.waitLoop(ctx)
 			lastErr = err
@@ -130,6 +137,7 @@ func (s *session) recover(ctx context.Context, opt Options, seen map[string]bool
 			delay = nextFollowDelay(delay)
 			continue
 		}
+		next.histReady = true
 		noteFollow(opt, "chat: reconnected")
 		return next, nil
 	}

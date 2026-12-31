@@ -78,8 +78,12 @@ func Tail(ctx context.Context, opt Options) error {
 		if err != nil && (!opt.Follow || !sess.isDown()) {
 			return err
 		}
+		sess.histReady = err == nil
 	} else if err := opt.noteNoHistory(); err != nil {
 		return err
+	}
+	if !sess.hasCap("draft/chathistory") {
+		sess.histReady = true
 	}
 	if !opt.Follow {
 		return nil
@@ -121,6 +125,7 @@ type session struct {
 	loopDone   chan struct{} // irc-go Loop 退出后关闭
 	cursor     string        // 最近一条已输出消息的 msgid/time 游标；默认空
 	haltOnDown atomic.Bool   // follow 为 true 时断开后停止库内自动重连，改由本包退避重连
+	histReady  bool          // 初始历史已完整输出后，实时消息才推进补读游标
 }
 
 func dial(ctx context.Context, opt Options) (*session, error) {
@@ -130,11 +135,15 @@ func dial(ctx context.Context, opt Options) (*session, error) {
 		down:      make(chan struct{}),
 		loopDone:  make(chan struct{}),
 	}
+	errW := opt.Err
+	if errW == nil {
+		errW = io.Discard
+	}
 	conn := &ircevent.Connection{
 		Server: opt.Addr, Nick: opt.User, User: opt.User, RealName: opt.User,
 		UseTLS: opt.TLS, RequestCaps: []string{"server-time", "message-tags", "batch", "draft/chathistory"},
 		ReconnectFreq: 2 * time.Second,
-		Log:           connLog(opt),
+		Log:           log.New(errW, "", 0),
 	}
 	if opt.Password != "" {
 		conn.Password, conn.UseSASL, conn.SASLLogin, conn.SASLPassword, conn.SASLOptional = opt.Password, true, opt.User, opt.Password, true
@@ -177,15 +186,6 @@ func dial(ctx context.Context, opt Options) (*session, error) {
 	return sess, nil
 }
 
-// connLog 把 irc-go 日志导向 stderr；未提供 Err 时丢弃，避免污染 --json 标准输出。
-func connLog(opt Options) *log.Logger {
-	w := opt.Err
-	if w == nil {
-		w = io.Discard
-	}
-	return log.New(w, "", 0)
-}
-
 // markDown 通知 follow：当前连接已经断开。
 func (s *session) markDown() {
 	s.downOnce.Do(func() { close(s.down) })
@@ -199,13 +199,6 @@ func (s *session) noteCursor(msg Message) {
 		s.cursor = cursor
 		s.mu.Unlock()
 	}
-}
-
-// lastCursor 返回最近记下的历史游标；尚未输出消息时为空。
-func (s *session) lastCursor() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.cursor
 }
 
 // isDown 报告当前会话是否已经收到断开信号。
