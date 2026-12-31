@@ -83,6 +83,20 @@ func OpenSecretStore(homeDir string) (*secret.Service, error) {
 	})
 }
 
+// secretValues collects decrypted credential values for botID so event logs can redact them.
+func secretValues(s *secret.Service, botID string) []string {
+	names := s.ListNames(botID)
+	out := make([]string, 0, len(names))
+	for _, name := range names {
+		val, err := s.Get(botID, name)
+		if err != nil || strings.TrimSpace(val) == "" {
+			continue
+		}
+		out = append(out, val)
+	}
+	return out
+}
+
 func buildLLMConfig(s *secret.Service, botID string, lc config.LLMConfig) (botcore.LLMConfig, error) {
 	provider := strings.ToLower(strings.TrimSpace(lc.Provider))
 	inj, err := s.BearerInjector(botID, lc.SecretScope)
@@ -193,15 +207,18 @@ func (a *App) buildBotInstance(bc config.BotConfig) (*botcore.Instance, error) {
 	}
 
 	inst, err := botcore.New(botcore.Config{
-		BotID:            bc.ID,
-		DataDir:          botDir,
-		SystemPrompt:     bc.SystemPrompt,
-		MaxSteps:         bc.MaxSteps,
-		MaxTokens:        bc.MaxTokens,
-		TimelineLimit:    bc.TimelineLimit,
-		CompactThreshold: bc.CompactThreshold,
-		PollInterval:     pollInterval,
-		LLM:              llmCfg,
+		BotID:              bc.ID,
+		DataDir:            botDir,
+		SystemPrompt:       bc.SystemPrompt,
+		MaxSteps:           bc.MaxSteps,
+		MaxTokens:          bc.MaxTokens,
+		TimelineLimit:      bc.TimelineLimit,
+		CompactThreshold:   bc.CompactThreshold,
+		PollInterval:       pollInterval,
+		LLM:                llmCfg,
+		EventLogDisabled:   bc.EventLogDisabled,
+		EventLogRetainDays: bc.EventLogRetainDays,
+		EventLogSecrets:    secretValues(a.secrets, bc.ID),
 	}, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("app: create bot %q: %w", bc.ID, err)
