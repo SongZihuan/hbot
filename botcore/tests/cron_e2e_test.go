@@ -2,6 +2,7 @@ package tests
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/SongZihuan/hbot/botcore"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	_ "modernc.org/sqlite"
 )
 
 func TestBotCoreE2ECronScheduleDeferWakeAndRestart(t *testing.T) {
@@ -123,7 +125,8 @@ func TestBotCoreE2ECronScheduleDeferWakeAndRestart(t *testing.T) {
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
-	time.Sleep(60 * time.Millisecond)
+	waitCronStatus(t, dir, "keep-cron", "pending", 2*time.Second)
+	waitCronStatus(t, dir, "drop-cron", "cancelled", 2*time.Second)
 	cancel1()
 	if err := <-errCh1; err != nil {
 		t.Fatalf("Run 1: %v", err)
@@ -460,4 +463,24 @@ func TestBotCoreE2ELegacyClockJSONMigration(t *testing.T) {
 	if unconsumedCount != 1 || futureCount != 1 {
 		t.Fatalf("expected each migrated clock item delivered once, got unconsumed=%d future=%d", unconsumedCount, futureCount)
 	}
+}
+
+// waitCronStatus 等到 state.db 中指定 cron 条目达到目标状态，避免在工具尚未落盘时取消主循环。
+func waitCronStatus(t *testing.T, dir, id, status string, timeout time.Duration) {
+	t.Helper()
+	db, err := sql.Open("sqlite", filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatalf("open state.db: %v", err)
+	}
+	defer db.Close()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		var got string
+		err := db.QueryRow(`SELECT status FROM cron_jobs WHERE id = ?`, id).Scan(&got)
+		if err == nil && got == status {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("cron %s did not reach status %s", id, status)
 }
