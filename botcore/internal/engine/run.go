@@ -24,6 +24,9 @@ const (
 // 后台事件源必须先写持久化待办队列再发 wakeCh 信号，因此检查与睡眠之间不会丢失唤醒。
 func (e *Engine) runLoop(ctx context.Context) error {
 	if _, err := e.todo.listPending(ctx); err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
 		return fmt.Errorf("engine: load pending todos: %w", err)
 	}
 
@@ -105,7 +108,7 @@ func (e *Engine) runStep(ctx context.Context, pending []TodoItem) error {
 	if resp == nil {
 		return nil
 	}
-	if err := e.timeline.commitThink(ctx, resp.Content, resp.ToolCalls); err != nil {
+	if err := e.timeline.commitThink(ctx, pending, resp.Content, resp.ToolCalls); err != nil {
 		return fmt.Errorf("commit think: %w", err)
 	}
 	for _, tc := range resp.ToolCalls {
@@ -186,6 +189,7 @@ func (e *Engine) deferViaClock(ctx context.Context, in deferScheduleInput) (stri
 		return "", err
 	}
 	argsRaw, err := json.Marshal(map[string]string{
+		"id":      deferAlarmID(in.Todo.ID),
 		"after":   in.After,
 		"at":      in.At,
 		"reason":  reason,
@@ -256,5 +260,32 @@ func waitBackoff(ctx context.Context, d time.Duration) {
 	select {
 	case <-ctx.Done():
 	case <-timer.C:
+	}
+}
+
+// deferAlarmPrefix 是推迟待办所用定时闹钟 ID 的固定前缀。
+const deferAlarmPrefix = "defer-todo-"
+
+// deferAlarmID 返回某条待办推迟时使用的确定性闹钟 ID，便于标记失败时撤回或重试时覆盖同一闹钟。
+func deferAlarmID(todoID string) string {
+	return deferAlarmPrefix + todoID
+}
+
+// cancelDeferredAlarm 尽力撤回推迟待办时安排的闹钟；撤回失败只记警告日志。
+func (e *Engine) cancelDeferredAlarm(ctx context.Context, todoID string) {
+	ts := e.resolveToolset("clock__cancel")
+	if ts == nil {
+		e.logger.Warn("engine: clock__cancel tool not registered; deferred alarm may fire again", "todo_id", todoID)
+		return
+	}
+	argsRaw, err := json.Marshal(map[string]string{"id": deferAlarmID(todoID)})
+	if err != nil {
+		return
+	}
+	callCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), e.cfg.ActionTimeout)
+	defer cancel()
+	res, err := ts.Call(callCtx, ToolCall{ID: "defer-cancel-" + todoID, Name: "clock__cancel", Arguments: argsRaw})
+	if err != nil || res.IsError {
+		e.logger.Warn("engine: cancel deferred alarm failed", "todo_id", todoID, "err", err, "result", res.Content)
 	}
 }

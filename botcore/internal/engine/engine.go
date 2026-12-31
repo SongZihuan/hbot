@@ -130,7 +130,7 @@ func New(deps Deps) (*Engine, error) {
 		logger:   logger,
 		wakeCh:   make(chan struct{}, 1),
 	}
-	todoSvc.setDeferScheduler(eng.deferViaClock)
+	todoSvc.setDeferScheduler(eng.deferViaClock, eng.cancelDeferredAlarm)
 	return eng, nil
 }
 

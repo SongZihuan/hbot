@@ -21,6 +21,9 @@ type deferScheduleInput struct {
 	Reason string
 }
 
+// deferCancelFunc 在推迟标记失败时撤回已安排的定时唤醒，避免同一事项产生重复待办。
+type deferCancelFunc func(ctx context.Context, todoID string)
+
 // deferScheduleFunc 在 cron 并入引擎前，把待办安全调度到外部定时组件。
 //
 // 返回值：
@@ -34,6 +37,8 @@ type todoService struct {
 	store TodoStore
 	// deferFn 是推迟到定时唤醒的过渡调度回调。
 	deferFn deferScheduleFunc
+	// cancelDeferFn 可选；推迟标记失败时撤回已安排的定时唤醒。
+	cancelDeferFn deferCancelFunc
 	// logger 用于记录非致命日志。
 	logger *slog.Logger
 }
@@ -47,8 +52,9 @@ func newTodoService(store TodoStore, logger *slog.Logger) *todoService {
 }
 
 // setDeferScheduler 绑定推迟待办使用的过渡期定时调度器。
-func (s *todoService) setDeferScheduler(fn deferScheduleFunc) {
+func (s *todoService) setDeferScheduler(fn deferScheduleFunc, cancelFn deferCancelFunc) {
 	s.deferFn = fn
+	s.cancelDeferFn = cancelFn
 }
 
 // enqueueObservation 将外部观察幂等写入统一待办队列。
@@ -231,7 +237,11 @@ func (s *todoService) callDefer(ctx context.Context, call ToolCall) ToolResult {
 		Resolution: resolution,
 	})
 	if err != nil {
-		return toolErrResult(call, err.Error())
+		// 闹钟已安排但待办仍为 pending，撤回闹钟，避免到点后又生成一条重复待办。
+		if s.cancelDeferFn != nil {
+			s.cancelDeferFn(ctx, item.ID)
+		}
+		return toolErrResult(call, fmt.Sprintf("defer mark failed (todo remains pending, scheduled wakeup cancelled): %v", err))
 	}
 	return toolJSONResult(call, resolved)
 }

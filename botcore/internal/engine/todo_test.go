@@ -101,7 +101,7 @@ func TestTodoDeferSafety(t *testing.T) {
 	// 缺少 after 与 at 时报错并保留 pending。
 	svc.setDeferScheduler(func(_ context.Context, _ deferScheduleInput) (string, error) {
 		return "alarm-1", nil
-	})
+	}, nil)
 	res, _ = svc.Call(ctx, ToolCall{
 		ID: "d2", Name: ToolTodoDefer,
 		Arguments: json.RawMessage(`{"id":"` + item.ID + `"}`),
@@ -113,7 +113,7 @@ func TestTodoDeferSafety(t *testing.T) {
 	// 调度器失败时报错并保留 pending。
 	svc.setDeferScheduler(func(_ context.Context, _ deferScheduleInput) (string, error) {
 		return "", errors.New("clock offline")
-	})
+	}, nil)
 	res, _ = svc.Call(ctx, ToolCall{
 		ID: "d3", Name: ToolTodoDefer,
 		Arguments: json.RawMessage(`{"id":"` + item.ID + `","after":"10m"}`),
@@ -130,7 +130,7 @@ func TestTodoDeferSafety(t *testing.T) {
 	svc.setDeferScheduler(func(_ context.Context, in deferScheduleInput) (string, error) {
 		captured = in
 		return `{"id":"alarm-42"}`, nil
-	})
+	}, nil)
 	res, _ = svc.Call(ctx, ToolCall{
 		ID: "d4", Name: ToolTodoDefer,
 		Arguments: json.RawMessage(`{"id":"` + item.ID + `","after":"15m","reason":"follow up"}`),
