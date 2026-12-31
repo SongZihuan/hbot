@@ -50,13 +50,55 @@ func (h *jsonHandler) Handle(_ context.Context, rec slog.Record) error {
 		h.putAttr(payload, attr)
 		return true
 	})
+	truncateResult(payload)
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}
-	raw = append(raw, '\n')
-	_, err = h.opts.writer.Write(raw)
+	line := Redact(string(raw), h.opts.secrets)
+	if !json.Valid([]byte(line)) {
+		return errInvalidRedactedJSON
+	}
+	_, err = h.opts.writer.Write(append([]byte(line), '\n'))
 	return err
+}
+
+// errInvalidRedactedJSON 表示脱敏后的事件行不再是合法 JSON，调用方应丢弃该行。
+var errInvalidRedactedJSON = errString("eventlog: redacted line is not valid JSON")
+
+// errString 是不分配额外状态的错误字符串。
+type errString string
+
+// Error 返回错误文本。
+func (e errString) Error() string { return string(e) }
+
+// truncateResult 在序列化前截断工具结果字段，并记录原始字节长度。
+func truncateResult(payload map[string]any) {
+	text, ok := resultText(payload[FieldResult])
+	if !ok {
+		return
+	}
+	out, orig, cut := Truncate(text)
+	if !cut {
+		return
+	}
+	payload[FieldResult] = out
+	payload[FieldResultBytes] = orig
+	payload[FieldTruncated] = true
+}
+
+// resultText 把工具结果收成可截断文本；无法识别的类型保持原样。
+func resultText(v any) (string, bool) {
+	switch x := v.(type) {
+	case string:
+		return x, true
+	case []byte:
+		return string(x), true
+	case json.RawMessage:
+		return string(x), true
+	default:
+		return "", false
+	}
 }
 
 // WithAttrs 返回带附加属性的 Handler 副本。
@@ -69,12 +111,12 @@ func (h *jsonHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 // WithGroup 对事件日志无分组语义，返回自身以保持接口完整。
 func (h *jsonHandler) WithGroup(string) slog.Handler { return h }
 
-// putAttr 把一条 slog 属性写入 payload，并对字符串做脱敏。
+// putAttr 把一条 slog 属性按原样写入 payload，脱敏留到整行序列化之后。
 func (h *jsonHandler) putAttr(payload map[string]any, attr slog.Attr) {
 	if attr.Key == "" {
 		return
 	}
-	payload[attr.Key] = redactValue(attrValue(attr.Value), h.opts.secrets)
+	payload[attr.Key] = attrValue(attr.Value)
 }
 
 // attrValue 把 slog.Value 转成可 JSON 编码的 Go 值。
