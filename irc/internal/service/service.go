@@ -51,11 +51,11 @@ type Service struct {
 	cfg    Config
 	logger *slog.Logger
 
-	mu     sync.Mutex
-	conn   *ircevent.Connection
-	nextID uint64
-	events []Recorded
-	notify chan struct{}
+	mu         sync.Mutex
+	conn       *ircevent.Connection
+	lastCursor uint64
+	events     []Recorded
+	notify     chan struct{}
 }
 
 // New 构造 IRC 服务。它不会立刻连接服务器。
@@ -208,8 +208,12 @@ func (s *Service) handlePrivmsg(msg ircmsg.Message) {
 	raw, _ := json.Marshal(payload)
 
 	s.mu.Lock()
-	s.nextID++
-	cur := strconv.FormatUint(s.nextID, 10)
+	curNum := uint64(ts.UnixNano())
+	if curNum <= s.lastCursor {
+		curNum = s.lastCursor + 1
+	}
+	s.lastCursor = curNum
+	cur := strconv.FormatUint(curNum, 10)
 	s.events = append(s.events, Recorded{
 		EventID:   eventID(from, msgid, ts, text),
 		EventName: EventMessage,
