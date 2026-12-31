@@ -85,6 +85,9 @@ func (m *cronManager) noteFired(ctx context.Context, fired []CronEntry) {
 
 // emitUrgent 记录突发打断及因此跳过的工具调用编号。
 func (e *Engine) emitUrgent(skipped []string) {
+	if skipped == nil {
+		skipped = []string{}
+	}
 	e.emit(eventUrgentInterrupt,
 		e.roundAttr(),
 		slog.Any(fieldSkipped, skipped),
