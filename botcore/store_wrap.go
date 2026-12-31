@@ -238,13 +238,13 @@ func (s cronStoreWithTodo) forwardLegacyClockTodos(ctx context.Context) (int, er
 			EventName:  item.EventName,
 			Text:       item.Title,
 			RawData:    json.RawMessage(item.Detail),
+			Timestamp:  item.CreatedAt,
 		})
 		if enqErr != nil {
 			return newlyCount, enqErr
 		}
-		if markErr := fw.MarkLegacyClockTodoForwarded(ctx, item.EventID); markErr != nil {
-			return newlyCount, markErr
-		}
+		// 事件已写入自定义待办存储；标记失败不影响本次投递，最多导致下次启动再幂等补投一次。
+		_ = fw.MarkLegacyClockTodoForwarded(ctx, item.EventID)
 		if newly {
 			newlyCount++
 		}
