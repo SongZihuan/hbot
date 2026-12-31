@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -155,7 +157,8 @@ type e2eLLMServer struct {
 	srv            *httptest.Server
 	mu             sync.Mutex
 	seenHistory    []string
-	sawStarNote    bool
+	sawAgentsMD    bool
+	sawTodoRestart bool
 	sawDynamicTool bool
 	calledStep     int
 	sawCrossEp     bool
@@ -197,8 +200,11 @@ func newE2ELLMServer(t *testing.T) *e2eLLMServer {
 		var resp any
 		if len(req.Messages) > 0 {
 			for _, msg := range req.Messages {
-				if strings.Contains(msg.Content, "STAR_POLICY_CONTEXT_OK") {
-					m.sawStarNote = true
+				if msg.Role == "system" && strings.Contains(msg.Content, "PINNED_AGENTS_RULE") {
+					m.sawAgentsMD = true
+				}
+				if msg.Role == "system" && strings.Contains(msg.Content, "E2E Tracked Task") {
+					m.sawTodoRestart = true
 				}
 			}
 			last := req.Messages[len(req.Messages)-1]
@@ -225,6 +231,16 @@ func newE2ELLMServer(t *testing.T) *e2eLLMServer {
 										"id":       "t1",
 										"type":     "function",
 										"function": map[string]any{"name": "im__send_message", "arguments": `{"text":"hello back"}`},
+									},
+									{
+										"id":       "td1",
+										"type":     "function",
+										"function": map[string]any{"name": "todo__create", "arguments": `{"title":"E2E Tracked Task"}`},
+									},
+									{
+										"id":       "mem1",
+										"type":     "function",
+										"function": map[string]any{"name": "memory__write", "arguments": `{"name":"log.md","content":"remembered"}`},
 									},
 									{
 										"id":       "m1",
@@ -292,34 +308,16 @@ func newE2ELLMServer(t *testing.T) *e2eLLMServer {
 	return m
 }
 
-const e2eStarProgram = `def on_event(state, event):
-    kind = event["kind"]
-    if kind == "external":
-        if not state["thinking"] and state["active_actions"] == 0:
-            return [
-                {"kind": "note", "text": "STAR_POLICY_CONTEXT_OK"},
-                {"kind": "think"},
-            ]
-        return []
-    if kind == "think_done":
-        calls = event["tool_calls"]
-        if len(calls) > 0:
-            return [
-                {"kind": "act", "call_id": tc["id"], "tool": tc["name"], "args": tc["arguments"]}
-                for tc in calls
-            ]
-        return [{"kind": "compact"}]
-    if kind == "action_done" or kind == "action_failed":
-        if state["active_actions"] == 0 and not state["thinking"]:
-            return [{"kind": "think"}]
-    if kind == "internal" and event["name"] == "kick":
-        if not state["thinking"] and state["active_actions"] == 0 and len(state["unread_ids"]) > 0:
-            return [{"kind": "think"}]
-    return []
-`
-
-func TestBotCoreE2ESingleMindRestartStarAndDynamicTools(t *testing.T) {
+func TestBotCoreE2ESingleMindMemoryTodoAndRestart(t *testing.T) {
 	dir := t.TempDir()
+	memDir := filepath.Join(dir, "memory")
+	if err := os.MkdirAll(memDir, 0o700); err != nil {
+		t.Fatalf("mkdir memory: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(memDir, "AGENTS.md"), []byte("PINNED_AGENTS_RULE"), 0o600); err != nil {
+		t.Fatalf("write AGENTS.md: %v", err)
+	}
+
 	imMock := newMockMCPServer(t, "im", "msg.received")
 	workMock := newMockMCPServer(t, "work", "task.updated")
 	imMock.push("evt-1", "msg.received", "1", "first ping")
@@ -345,7 +343,6 @@ func TestBotCoreE2ESingleMindRestartStarAndDynamicTools(t *testing.T) {
 	},
 		botcore.WithEmbeddedMCP("im", imMock),
 		botcore.WithEmbeddedMCP("work", workMock),
-		botcore.WithProgram(e2eStarProgram),
 	)
 	if err != nil {
 		t.Fatalf("botcore.New 1: %v", err)
@@ -397,6 +394,14 @@ func TestBotCoreE2ESingleMindRestartStarAndDynamicTools(t *testing.T) {
 		t.Fatalf("inst1.Close: %v", err)
 	}
 
+	// 验证 memory/log.md 与 todo.json 已落盘。
+	if _, err := os.Stat(filepath.Join(dir, "todo.json")); err != nil {
+		t.Fatalf("expected todo.json persisted: %v", err)
+	}
+	if raw, err := os.ReadFile(filepath.Join(memDir, "log.md")); err != nil || string(raw) != "remembered" {
+		t.Fatalf("expected memory/log.md='remembered', got %q err=%v", string(raw), err)
+	}
+
 	// 在同一 DataDir 上重启实例；经真实 MCP 通道重放 evt-1（新游标，去重），并从另一个端点推送 evt-2。
 	imMock.push("evt-1", "msg.received", "3", "first ping")
 	workMock.push("evt-2", "task.updated", "1", "do you remember im?")
@@ -411,7 +416,6 @@ func TestBotCoreE2ESingleMindRestartStarAndDynamicTools(t *testing.T) {
 	},
 		botcore.WithEmbeddedMCP("im", imMock),
 		botcore.WithEmbeddedMCP("work", workMock),
-		botcore.WithProgram(e2eStarProgram),
 	)
 	if err != nil {
 		t.Fatalf("botcore.New 2: %v", err)
@@ -439,8 +443,11 @@ func TestBotCoreE2ESingleMindRestartStarAndDynamicTools(t *testing.T) {
 
 	model.mu.Lock()
 	defer model.mu.Unlock()
-	if !model.sawStarNote {
-		t.Fatal("expected Starlark policy note STAR_POLICY_CONTEXT_OK")
+	if !model.sawAgentsMD {
+		t.Fatal("expected AGENTS.md pinned into system prompt")
+	}
+	if !model.sawTodoRestart {
+		t.Fatal("expected persisted active todo injected into system prompt after restart")
 	}
 	if !model.sawCrossEp {
 		t.Fatalf("expected single-mind timeline continuity across endpoints (im -> work), history=%v", model.seenHistory)

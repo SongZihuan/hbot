@@ -1,4 +1,4 @@
-package state
+package store
 
 import (
 	"context"
@@ -15,7 +15,7 @@ import (
 // 返回值：
 //   - 已有记录：返回保存的 cursor。
 //   - 没有记录：返回空字符串，而不是错误。
-func (s *SQLiteStore) GetEventCursor(ctx context.Context, endpointID, eventName string) (string, error) {
+func (s *Store) GetEventCursor(ctx context.Context, endpointID, eventName string) (string, error) {
 	var cursor string
 	err := s.db.QueryRowContext(ctx,
 		`SELECT cursor FROM event_cursors WHERE endpoint_id = ? AND event_name = ?`,
@@ -25,13 +25,13 @@ func (s *SQLiteStore) GetEventCursor(ctx context.Context, endpointID, eventName 
 		return "", nil
 	}
 	if err != nil {
-		return "", fmt.Errorf("state: get cursor: %w", err)
+		return "", fmt.Errorf("store: get cursor: %w", err)
 	}
 	return cursor, nil
 }
 
 // SaveEventCursor 保存指定端点事件流的最新 cursor。
-func (s *SQLiteStore) SaveEventCursor(ctx context.Context, cursor engine.CursorRecord) error {
+func (s *Store) SaveEventCursor(ctx context.Context, cursor engine.CursorRecord) error {
 	return upsertCursorExec(ctx, s.db, cursor)
 }
 
@@ -50,7 +50,7 @@ func upsertCursorTx(ctx context.Context, tx *sql.Tx, cursor engine.CursorRecord)
 		cursor.EndpointID, cursor.EventName, cursor.Cursor, ts.UTC().Format(time.RFC3339Nano),
 	)
 	if err != nil {
-		return fmt.Errorf("state: save cursor: %w", err)
+		return fmt.Errorf("store: save cursor: %w", err)
 	}
 	return nil
 }
@@ -70,7 +70,7 @@ func upsertCursorExec(ctx context.Context, db *sql.DB, cursor engine.CursorRecor
 		cursor.EndpointID, cursor.EventName, cursor.Cursor, ts.UTC().Format(time.RFC3339Nano),
 	)
 	if err != nil {
-		return fmt.Errorf("state: save cursor: %w", err)
+		return fmt.Errorf("store: save cursor: %w", err)
 	}
 	return nil
 }

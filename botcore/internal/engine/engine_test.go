@@ -3,6 +3,9 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,12 +21,18 @@ type memStore struct {
 	nextInboxID int64
 	rows        map[int64]InboxRecord
 	dedup       map[string]struct{}
+
+	memories map[string]string
+	nextTodo int64
+	todos    map[string]TodoItem
 }
 
 func newMemStore() *memStore {
 	return &memStore{
-		rows:  make(map[int64]InboxRecord),
-		dedup: make(map[string]struct{}),
+		rows:     make(map[int64]InboxRecord),
+		dedup:    make(map[string]struct{}),
+		memories: make(map[string]string),
+		todos:    make(map[string]TodoItem),
 	}
 }
 
@@ -122,11 +131,147 @@ func (m *memStore) RecordInboxFailure(_ context.Context, ids []int64, errMsg str
 	return nil
 }
 
-type funcProgram struct {
-	fn func(StateView, Event) ([]Directive, error)
+func (m *memStore) ReadMemory(_ context.Context, name string, names []string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	all := append([]string(nil), names...)
+	if name != "" {
+		all = append([]string{name}, all...)
+	}
+	var out []string
+	for _, n := range all {
+		if v, ok := m.memories[n]; ok {
+			out = append(out, v)
+		}
+	}
+	return strings.Join(out, "\n\n"), nil
 }
 
-func (p funcProgram) Decide(s StateView, ev Event) ([]Directive, error) { return p.fn(s, ev) }
+func (m *memStore) WriteMemory(_ context.Context, name, content string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.memories[name] = content
+	return "wrote " + name, nil
+}
+
+func (m *memStore) EditMemory(_ context.Context, in MemoryEditInput) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	orig, ok := m.memories[in.Name]
+	if !ok {
+		return "", errors.New("not found")
+	}
+	m.memories[in.Name] = strings.Replace(orig, in.OldText, in.NewText, 1)
+	return "edited " + in.Name, nil
+}
+
+func (m *memStore) AppendMemory(_ context.Context, name, content string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.memories[name] = m.memories[name] + "\n" + content
+	return "appended " + name, nil
+}
+
+func (m *memStore) SearchMemory(_ context.Context, query string, _ int) ([]MemoryHit, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var hits []MemoryHit
+	for k, v := range m.memories {
+		if strings.Contains(v, query) {
+			hits = append(hits, MemoryHit{Name: k, Score: 1, Content: v})
+		}
+	}
+	return hits, nil
+}
+
+func (m *memStore) ListMemory(_ context.Context) ([]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	names := make([]string, 0, len(m.memories))
+	for k := range m.memories {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
+func (m *memStore) DeleteMemory(_ context.Context, name string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.memories, name)
+	return "deleted " + name, nil
+}
+
+func (m *memStore) CreateTodo(_ context.Context, in TodoCreateInput) (TodoItem, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.nextTodo++
+	id := in.ID
+	if id == "" {
+		id = fmt.Sprintf("T%d", m.nextTodo)
+	}
+	st := in.Status
+	if st == "" {
+		st = "doing"
+	}
+	item := TodoItem{ID: id, Title: in.Title, Status: st, WaitingFor: in.WaitingFor, NotifyTarget: in.NotifyTarget, Notes: in.Notes}
+	m.todos[id] = item
+	return item, nil
+}
+
+func (m *memStore) UpdateTodo(_ context.Context, in TodoUpdateInput) (TodoItem, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	item, ok := m.todos[in.ID]
+	if !ok {
+		return TodoItem{}, errors.New("not found")
+	}
+	if in.Title != nil {
+		item.Title = *in.Title
+	}
+	if in.Status != nil {
+		item.Status = *in.Status
+	}
+	if in.Notes != nil {
+		item.Notes = *in.Notes
+	}
+	m.todos[item.ID] = item
+	return item, nil
+}
+
+func (m *memStore) CompleteTodo(_ context.Context, id, notes string) (TodoItem, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	item, ok := m.todos[id]
+	if !ok {
+		return TodoItem{}, errors.New("not found")
+	}
+	item.Status = "done"
+	if notes != "" {
+		item.Notes = notes
+	}
+	m.todos[id] = item
+	return item, nil
+}
+
+func (m *memStore) ListTodos(_ context.Context, status string) ([]TodoItem, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []TodoItem
+	for _, it := range m.todos {
+		if status == "" || status == "active" {
+			if it.Status != "done" {
+				out = append(out, it)
+			}
+			continue
+		}
+		if status == "all" || it.Status == status {
+			out = append(out, it)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
 
 type funcModel struct {
 	fn func(context.Context, ThinkRequest) (*ThinkResponse, error)
@@ -146,181 +291,179 @@ func (t funcToolset) Call(ctx context.Context, call ToolCall) (ToolResult, error
 	return t.fn(ctx, call)
 }
 
-func TestEngineMultipleModelsToolsetsAndTargetedCancel(t *testing.T) {
-	var fastCancelled, deepFinished, sawIM, sawLocal atomic.Bool
-	fastStarted := make(chan struct{})
-	deepGate := make(chan struct{})
+func TestEngineParallelToolsBarrierAndSnapshots(t *testing.T) {
+	store := newMemStore()
+	store.memories["AGENTS.md"] = "Always verify facts."
+	store.memories["prefs.md"] = "Prefer concise replies."
+	_, _ = store.CreateTodo(context.Background(), TodoCreateInput{ID: "T1", Title: "Ship refactor", WaitingFor: "review"})
 
-	prog := funcProgram{fn: func(s StateView, ev Event) ([]Directive, error) {
-		switch ev.Kind {
-		case EventExternal:
-			if ev.Obs.Text == "start" {
-				return []Directive{{Kind: DirectiveThink, Model: "fast"}, {Kind: DirectiveThink, Model: "deep"}}, nil
-			}
-			if ev.Obs.Text == "kill-fast" {
-				for _, th := range s.ActiveThinks {
-					if th.Model == "fast" {
-						return []Directive{{Kind: DirectiveCancelThink, ThinkID: th.ID}}, nil
-					}
-				}
-			}
-		case EventThinkDone:
-			out := make([]Directive, 0, len(ev.ToolCalls))
-			for _, tc := range ev.ToolCalls {
-				out = append(out, Directive{Kind: DirectiveAct, CallID: tc.ID, Tool: tc.Name, Args: tc.Arguments})
-			}
-			return out, nil
+	var calls atomic.Int32
+	var toolDone atomic.Int32
+	var sawBarrier atomic.Bool
+	var sawMemorySnap, sawTodoSnap atomic.Bool
+
+	model := funcModel{fn: func(_ context.Context, req ThinkRequest) (*ThinkResponse, error) {
+		n := calls.Add(1)
+		if strings.Contains(req.System, "Always verify facts.") && strings.Contains(req.System, "prefs.md") {
+			sawMemorySnap.Store(true)
 		}
-		return nil, nil
+		if strings.Contains(req.System, "[T1] (doing) Ship refactor") && strings.Contains(req.System, "waiting_for=review") {
+			sawTodoSnap.Store(true)
+		}
+		if n == 1 {
+			return &ThinkResponse{ToolCalls: []ToolCall{
+				{ID: "c1", Name: "im__reply", Arguments: json.RawMessage(`{}`)},
+				{ID: "c2", Name: "todo__create", Arguments: json.RawMessage(`{"title":"Follow up"}`)},
+				{ID: "c3", Name: "memory__write", Arguments: json.RawMessage(`{"name":"notes.md","content":"saved"}`)},
+			}}, nil
+		}
+		if n == 2 {
+			store.mu.Lock()
+			memSaved := store.memories["notes.md"] == "saved"
+			todoSaved := len(store.todos) == 2
+			store.mu.Unlock()
+			if toolDone.Load() == 1 && memSaved && todoSaved {
+				sawBarrier.Store(true)
+			}
+			return &ThinkResponse{ToolCalls: []ToolCall{
+				{ID: "c4", Name: ToolInboxMarkRead, Arguments: json.RawMessage(`{"event_ids":[1]}`)},
+			}}, nil
+		}
+		return &ThinkResponse{Content: "done"}, nil
 	}}
 
-	fastModel := funcModel{fn: func(ctx context.Context, _ ThinkRequest) (*ThinkResponse, error) {
-		close(fastStarted)
-		<-ctx.Done()
-		fastCancelled.Store(true)
-		return nil, ctx.Err()
-	}}
-	deepModel := funcModel{fn: func(_ context.Context, _ ThinkRequest) (*ThinkResponse, error) {
-		<-deepGate
-		deepFinished.Store(true)
-		return &ThinkResponse{ToolCalls: []ToolCall{
-			{ID: "t1", Name: "im__reply", Arguments: json.RawMessage(`{}`)},
-			{ID: "t2", Name: "local__ping", Arguments: json.RawMessage(`{}`)},
-		}}, nil
-	}}
 	imTS := funcToolset{specs: []ToolSpec{{Name: "im__reply"}}, fn: func(_ context.Context, c ToolCall) (ToolResult, error) {
-		sawIM.Store(true)
-		return ToolResult{ToolCallID: c.ID, Name: c.Name, Content: "ok"}, nil
-	}}
-	localTS := funcToolset{specs: []ToolSpec{{Name: "local__ping"}}, fn: func(_ context.Context, c ToolCall) (ToolResult, error) {
-		sawLocal.Store(true)
-		return ToolResult{ToolCallID: c.ID, Name: c.Name, Content: "ok"}, nil
+		time.Sleep(30 * time.Millisecond)
+		toolDone.Add(1)
+		return ToolResult{ToolCallID: c.ID, Name: c.Name, Content: "sent"}, nil
 	}}
 
-	obsCh := make(chan Observation, 4)
+	obsCh := make(chan Observation, 1)
+	obsCh <- Observation{EndpointID: "im", EventID: "e1", EventName: "msg", Text: "go"}
 	src := EventSourceFunc(func(ctx context.Context, emit EventSink) error {
 		for {
 			select {
 			case <-ctx.Done():
 				return nil
 			case obs := <-obsCh:
-				if !emit(ctx, Event{Kind: EventExternal, Obs: obs}) {
-					return nil
-				}
+				emit(ctx, Event{Kind: EventExternal, Obs: obs})
 			}
 		}
 	})
 
 	eng, err := New(Deps{
 		Config:   Config{BotID: "b1"},
-		Store:    newMemStore(),
-		Sources:  map[string]EventSource{"test": src},
-		Models:   map[string]Model{"fast": fastModel, "deep": deepModel},
-		Toolsets: map[string]Toolset{"im": imTS, "local": localTS},
-		Program:  prog,
+		Store:    store,
+		Memory:   store,
+		Todo:     store,
+		Sources:  map[string]EventSource{"src": src},
+		Model:    model,
+		Toolsets: map[string]Toolset{"im": imTS},
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
+
+	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- eng.Run(ctx) }()
-	obsCh <- Observation{EndpointID: "u", EventID: "e1", Text: "start"}
-	<-fastStarted
-	obsCh <- Observation{EndpointID: "u", EventID: "e2", Text: "kill-fast"}
-	time.Sleep(20 * time.Millisecond)
-	close(deepGate)
 
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) && (!sawIM.Load() || !sawLocal.Load() || !fastCancelled.Load()) {
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if calls.Load() >= 3 {
+			break
+		}
 		time.Sleep(15 * time.Millisecond)
 	}
 	cancel()
 	if err := <-done; err != nil {
-		t.Fatalf("Run: %v", err)
+		t.Fatalf("eng.Run: %v", err)
 	}
-	if !fastCancelled.Load() || !deepFinished.Load() || !sawIM.Load() || !sawLocal.Load() {
-		t.Fatalf("unexpected result: fastCancelled=%v deepFinished=%v sawIM=%v sawLocal=%v",
-			fastCancelled.Load(), deepFinished.Load(), sawIM.Load(), sawLocal.Load())
+
+	if !sawMemorySnap.Load() || !sawTodoSnap.Load() {
+		t.Fatalf("expected snapshots injected into system prompt, mem=%v todo=%v", sawMemorySnap.Load(), sawTodoSnap.Load())
+	}
+	if !sawBarrier.Load() {
+		t.Fatalf("expected barrier to wait for all 3 tools before second think, toolDone=%d", toolDone.Load())
+	}
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if store.memories["notes.md"] != "saved" {
+		t.Fatalf("expected memory__write persisted, got %q", store.memories["notes.md"])
+	}
+	if len(store.todos) != 2 {
+		t.Fatalf("expected todo__create persisted, got %+v", store.todos)
 	}
 }
 
-func TestEngineActionTimeoutAndStaleResult(t *testing.T) {
-	var step atomic.Int32
-	var sawTimeout atomic.Bool
+func TestEngineActionTimeoutAndSleepGate(t *testing.T) {
+	store := newMemStore()
+	var calls atomic.Int32
+	var sawTimeoutResult, sawGateNote atomic.Bool
 
-	prog := funcProgram{fn: func(s StateView, ev Event) ([]Directive, error) {
-		switch ev.Kind {
-		case EventExternal:
-			if !s.Thinking && s.ActiveActions == 0 {
-				return []Directive{{Kind: DirectiveThink}}, nil
-			}
-		case EventThinkDone:
-			if len(ev.ToolCalls) > 0 {
-				return []Directive{{Kind: DirectiveAct, CallID: ev.ToolCalls[0].ID, Tool: ev.ToolCalls[0].Name}}, nil
-			}
-		case EventActionDone, EventActionFailed:
-			if s.ActiveActions == 0 && !s.Thinking {
-				return []Directive{{Kind: DirectiveThink}}, nil
-			}
-		case EventInternal:
-			if ev.Name == EventNameActionTimeout {
-				return []Directive{{Kind: DirectiveCancelAction, CallID: ev.CallID}}, nil
-			}
-		}
-		return nil, nil
-	}}
-	doneThink := make(chan struct{}, 1)
 	model := funcModel{fn: func(_ context.Context, req ThinkRequest) (*ThinkResponse, error) {
-		if step.Add(1) == 1 {
-			return &ThinkResponse{ToolCalls: []ToolCall{{ID: "h1", Name: "hang"}}}, nil
-		}
 		for _, m := range req.Messages {
-			if m.ToolResult != nil && strings.Contains(m.ToolResult.Content, "timed out") {
-				sawTimeout.Store(true)
+			if m.ToolResult != nil && strings.Contains(m.ToolResult.Content, "interrupted/timed out") {
+				sawTimeoutResult.Store(true)
+			}
+			if m.Role == RoleUser && strings.Contains(m.Content, SleepGateMarker) {
+				sawGateNote.Store(true)
 			}
 		}
-		select {
-		case doneThink <- struct{}{}:
+		switch calls.Add(1) {
+		case 1:
+			return &ThinkResponse{ToolCalls: []ToolCall{{ID: "slow-1", Name: "hang__tool"}}}, nil
 		default:
+			// 故意不调用 inbox__mark_read，验证休眠门禁最多驳回 maxSleepGateRejects 次后停止。
+			return &ThinkResponse{Content: "trying to sleep"}, nil
 		}
-		return &ThinkResponse{Content: "done"}, nil
 	}}
-	ts := funcToolset{specs: []ToolSpec{{Name: "hang"}}, fn: func(ctx context.Context, _ ToolCall) (ToolResult, error) {
+	hangTS := funcToolset{specs: []ToolSpec{{Name: "hang__tool"}}, fn: func(ctx context.Context, c ToolCall) (ToolResult, error) {
 		<-ctx.Done()
-		return ToolResult{}, ctx.Err()
+		return ToolResult{ToolCallID: c.ID, Name: c.Name, Content: "cancelled", IsError: true}, ctx.Err()
 	}}
 	src := EventSourceFunc(func(ctx context.Context, emit EventSink) error {
-		emit(ctx, Event{Kind: EventExternal, Obs: Observation{EndpointID: "u", EventID: "e1", Text: "go"}})
+		emit(ctx, Event{Kind: EventExternal, Obs: Observation{EndpointID: "im", EventID: "e1", EventName: "msg", Text: "run"}})
 		<-ctx.Done()
 		return nil
 	})
+
 	eng, err := New(Deps{
-		Config:   Config{BotID: "b1", ActionTimeout: 80 * time.Millisecond},
-		Store:    newMemStore(),
-		Sources:  map[string]EventSource{"test": src},
-		Models:   map[string]Model{"default": model},
-		Toolsets: map[string]Toolset{"local": ts},
-		Program:  prog,
+		Config:   Config{BotID: "b2", ActionTimeout: 80 * time.Millisecond},
+		Store:    store,
+		Sources:  map[string]EventSource{"src": src},
+		Model:    model,
+		Toolsets: map[string]Toolset{"hang": hangTS},
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	runDone := make(chan error, 1)
-	go func() { runDone <- eng.Run(ctx) }()
-	select {
-	case <-doneThink:
-	case <-ctx.Done():
-		t.Fatal("timed out waiting for second think")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- eng.Run(ctx) }()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if calls.Load() >= 4 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
+	time.Sleep(150 * time.Millisecond)
 	cancel()
-	if err := <-runDone; err != nil {
-		t.Fatalf("Run: %v", err)
+	if err := <-done; err != nil {
+		t.Fatalf("eng.Run: %v", err)
 	}
-	if !sawTimeout.Load() {
-		t.Fatal("expected timed out tool result fed back to think")
+
+	if !sawTimeoutResult.Load() {
+		t.Fatal("expected action timeout synthetic tool result")
+	}
+	if !sawGateNote.Load() {
+		t.Fatal("expected sleep gate note injected when unread remains")
+	}
+	// 1(tool) + 1(try sleep) + 2(rejected retries) = 4 total calls.
+	if got := calls.Load(); got != 4 {
+		t.Fatalf("expected exactly 4 think calls (2 sleep gate rejections), got %d", got)
 	}
 }

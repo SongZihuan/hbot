@@ -33,11 +33,6 @@ type Toolset interface {
 	Call(ctx context.Context, call ToolCall) (ToolResult, error)
 }
 
-// Program 是驱动 [Engine] 编排决策的可编程程序端口。
-type Program interface {
-	Decide(state StateView, ev Event) ([]Directive, error)
-}
-
 // TimelineStore 定义时间线与滚动摘要持久化端口。
 type TimelineStore interface {
 	AppendTimeline(ctx context.Context, msg Message) (int64, error)
@@ -54,6 +49,25 @@ type InboxStore interface {
 	RecordInboxFailure(ctx context.Context, ids []int64, errMsg string, maxAttempts int) error
 }
 
+// MemoryStore 定义长期记忆文档持久化端口。
+type MemoryStore interface {
+	ReadMemory(ctx context.Context, name string, names []string) (string, error)
+	WriteMemory(ctx context.Context, name, content string) (string, error)
+	EditMemory(ctx context.Context, in MemoryEditInput) (string, error)
+	AppendMemory(ctx context.Context, name, content string) (string, error)
+	SearchMemory(ctx context.Context, query string, limit int) ([]MemoryHit, error)
+	ListMemory(ctx context.Context) ([]string, error)
+	DeleteMemory(ctx context.Context, name string) (string, error)
+}
+
+// TodoStore 定义待办任务卡片持久化端口。
+type TodoStore interface {
+	CreateTodo(ctx context.Context, in TodoCreateInput) (TodoItem, error)
+	UpdateTodo(ctx context.Context, in TodoUpdateInput) (TodoItem, error)
+	CompleteTodo(ctx context.Context, id, notes string) (TodoItem, error)
+	ListTodos(ctx context.Context, status string) ([]TodoItem, error)
+}
+
 // Store 是 [Engine] 消费的组合存储端口，同时包含时间线与收件箱能力。
 type Store interface {
 	TimelineStore
@@ -63,10 +77,4 @@ type Store interface {
 // CursorReader 读取某端点事件流上次保存的 SEP-3415 游标，供 MCP 适配层消费。
 type CursorReader interface {
 	GetEventCursor(ctx context.Context, endpointID, eventName string) (string, error)
-}
-
-// ProgramStore 读写持久化 Starlark 编排程序，供编排沙箱工具集消费。
-type ProgramStore interface {
-	GetProgram(ctx context.Context, name string) (*ProgramRecord, error)
-	PutProgram(ctx context.Context, name, source string) (version int, err error)
 }

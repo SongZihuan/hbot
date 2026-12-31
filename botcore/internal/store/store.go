@@ -1,4 +1,4 @@
-package state
+package store
 
 import (
 	"context"
@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/SongZihuan/hbot/botcore/internal/engine"
@@ -20,9 +21,11 @@ const (
 	manifestFileName = "manifest.json"
 	// stateDBFileName 是轻状态包 SQLite 数据库文件名。
 	stateDBFileName = "state.db"
-	// memoryDirName 是供外部笔记模块存放 Markdown 的目录名，本包只负责创建。
+	// memoryDirName 是长期记忆 Markdown 文档目录名。
 	memoryDirName = "memory"
-	// schemaVersion 是当前 state.db 的 schema 版本（v3 新增 programs 表）。
+	// todoFileName 是持久化待办任务卡片文件名。
+	todoFileName = "todo.json"
+	// schemaVersion 是当前 state.db 的 schema 版本。
 	schemaVersion = 3
 )
 
@@ -38,34 +41,42 @@ type Manifest struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-// SQLiteStore 基于 state.db（WAL 模式）持久化单个 Bot 的运行期状态。
+// Store 统一持久化单个 Bot 的轻状态包（SQLite + memory/ Markdown + todo.json）。
 //
-// 同时实现 [engine.Store]、[engine.CursorReader] 与 [engine.ProgramStore]。
-// <dataDir>/memory/ 下的 Markdown 文件由外部笔记模块管理，本类型不读写其中内容。
-type SQLiteStore struct {
+// 同时实现 [engine.Store]、[engine.CursorReader]、[engine.MemoryStore] 与 [engine.TodoStore]。
+type Store struct {
 	// botID 是当前 Bot 标识。
 	botID string
 	// dataDir 是轻状态包目录路径。
 	dataDir string
+	// memDir 是长期记忆 Markdown 文件目录路径。
+	memDir string
+	// todoPath 是 todo.json 文件路径。
+	todoPath string
 	// db 是底层 SQLite 连接句柄。
 	db *sql.DB
+
+	// todoMu 保护内存中 todoState 的并发读写与原子落盘。
+	todoMu sync.Mutex
+	// todoState 是 todo.json 对应的内存镜像。
+	todoState todoFileState
 }
 
-// Open 打开（或初始化/迁移）dataDir 下单一主体 Bot 的轻状态包。
+// Open 打开（或初始化）dataDir 下单一主体 Bot 的轻状态包。
 //
 // 参数：
 //   - botID：Bot 标识，写入 manifest。
-//   - dataDir：轻状态包目录；会创建 memory/、manifest.json 与 state.db。
-func Open(botID, dataDir string) (*SQLiteStore, error) {
+//   - dataDir：轻状态包目录；会创建 memory/、manifest.json 与 state.db，并按需读取 todo.json。
+func Open(botID, dataDir string) (*Store, error) {
 	if strings.TrimSpace(botID) == "" {
-		return nil, fmt.Errorf("%w: state botID is required", engine.ErrInvalidConfig)
+		return nil, fmt.Errorf("%w: store botID is required", engine.ErrInvalidConfig)
 	}
 	if strings.TrimSpace(dataDir) == "" {
-		return nil, fmt.Errorf("%w: state dataDir is required", engine.ErrInvalidConfig)
+		return nil, fmt.Errorf("%w: store dataDir is required", engine.ErrInvalidConfig)
 	}
 	memDir := filepath.Join(dataDir, memoryDirName)
 	if err := os.MkdirAll(memDir, 0o700); err != nil {
-		return nil, fmt.Errorf("state: create dir: %w", err)
+		return nil, fmt.Errorf("store: create memory dir: %w", err)
 	}
 	if err := ensureManifest(botID, dataDir); err != nil {
 		return nil, err
@@ -74,12 +85,23 @@ func Open(botID, dataDir string) (*SQLiteStore, error) {
 	dbPath := filepath.Join(dataDir, stateDBFileName)
 	db, err := sql.Open("sqlite", dbPath)
 	if err != nil {
-		return nil, fmt.Errorf("state: open sqlite: %w", err)
+		return nil, fmt.Errorf("store: open sqlite: %w", err)
 	}
 	db.SetMaxOpenConns(1)
 
-	s := &SQLiteStore{botID: botID, dataDir: dataDir, db: db}
+	s := &Store{
+		botID:     botID,
+		dataDir:   dataDir,
+		memDir:    memDir,
+		todoPath:  filepath.Join(dataDir, todoFileName),
+		db:        db,
+		todoState: todoFileState{Items: make(map[string]engine.TodoItem)},
+	}
 	if err := s.initSchema(context.Background()); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := s.loadTodos(); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -92,22 +114,22 @@ func ensureManifest(botID, dataDir string) error {
 	if _, err := os.Stat(path); err == nil {
 		return nil
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("state: stat manifest: %w", err)
+		return fmt.Errorf("store: stat manifest: %w", err)
 	}
 	now := time.Now().UTC()
 	m := Manifest{BotID: botID, SchemaVersion: schemaVersion, CreatedAt: now, UpdatedAt: now}
 	raw, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
-		return fmt.Errorf("state: marshal manifest: %w", err)
+		return fmt.Errorf("store: marshal manifest: %w", err)
 	}
-	if err := os.WriteFile(path, append(raw, '\n'), 0o600); err != nil {
-		return fmt.Errorf("state: write manifest: %w", err)
+	if err := atomicWriteFile(path, append(raw, '\n'), 0o600); err != nil {
+		return fmt.Errorf("store: write manifest: %w", err)
 	}
 	return nil
 }
 
-// initSchema 设置 WAL 并以幂等方式创建/升级所需表结构。
-func (s *SQLiteStore) initSchema(ctx context.Context) error {
+// initSchema 设置 WAL 并以幂等方式创建所需表结构。
+func (s *Store) initSchema(ctx context.Context) error {
 	pragmas := []string{
 		`PRAGMA journal_mode=WAL`,
 		`PRAGMA busy_timeout=5000`,
@@ -115,13 +137,13 @@ func (s *SQLiteStore) initSchema(ctx context.Context) error {
 	}
 	for _, p := range pragmas {
 		if _, err := s.db.ExecContext(ctx, p); err != nil {
-			return fmt.Errorf("state: %s: %w", p, err)
+			return fmt.Errorf("store: %s: %w", p, err)
 		}
 	}
 
 	var ver int
 	if err := s.db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&ver); err != nil {
-		return fmt.Errorf("state: read user_version: %w", err)
+		return fmt.Errorf("store: read user_version: %w", err)
 	}
 	if ver >= schemaVersion {
 		return nil
@@ -169,27 +191,37 @@ func (s *SQLiteStore) initSchema(ctx context.Context) error {
 			updated_at TEXT NOT NULL,
 			PRIMARY KEY (endpoint_id, event_name)
 		)`,
-		`CREATE TABLE IF NOT EXISTS programs (
-			name TEXT PRIMARY KEY,
-			source TEXT NOT NULL,
-			version INTEGER NOT NULL DEFAULT 1,
-			updated_at TEXT NOT NULL
-		)`,
 		fmt.Sprintf(`PRAGMA user_version=%d`, schemaVersion),
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
-			return fmt.Errorf("state: migrate: %w", err)
+			return fmt.Errorf("store: migrate: %w", err)
 		}
 	}
 	return nil
 }
 
-// Close 关闭 [SQLiteStore] 持有的数据库连接，并尽量做 WAL checkpoint。
-func (s *SQLiteStore) Close() error {
+// Close 关闭 [Store] 持有的数据库连接，并尽量做 WAL checkpoint。
+func (s *Store) Close() error {
 	if s.db == nil {
 		return nil
 	}
 	_, _ = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
 	return s.db.Close()
+}
+
+// atomicWriteFile 先写同目录临时文件再 rename 覆盖目标路径，保证写入原子性。
+func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, perm); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }

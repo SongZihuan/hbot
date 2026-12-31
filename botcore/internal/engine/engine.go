@@ -10,15 +10,17 @@ import (
 )
 
 const (
-	// defaultModelKey 是未显式指定模型时优先选用的注册名。
-	defaultModelKey = "default"
 	// defaultInboxToolsetKey 是内置收件箱工具集的默认注册名。
 	defaultInboxToolsetKey = "inbox"
+	// defaultMemoryToolsetKey 是内置记忆工具集的默认注册名。
+	defaultMemoryToolsetKey = "memory"
+	// defaultTodoToolsetKey 是内置待办工具集的默认注册名。
+	defaultTodoToolsetKey = "todo"
 )
 
 // Config 配置 [Engine] 的调度、时间线与收件箱参数。
 type Config struct {
-	// BotID 是当前 Bot 标识，传入状态视图与日志。
+	// BotID 是当前 Bot 标识，用于日志关联。
 	BotID string
 	// SystemPrompt 是宿主侧角色系统提示。
 	SystemPrompt string
@@ -40,14 +42,16 @@ type Deps struct {
 	Config Config
 	// Store 必填；组合时间线与收件箱持久化存储。
 	Store Store
+	// Memory 可选；长期记忆持久化存储，非空时自动注入快照并注册 memory__* 工具集。
+	Memory MemoryStore
+	// Todo 可选；待办任务持久化存储，非空时自动注入活跃快照并注册 todo__* 工具集。
+	Todo TodoStore
 	// Sources 可选；按名称注册 0..N 个独立事件源。
 	Sources map[string]EventSource
-	// Models 必填；至少注册 1 个非空 [Model]。
-	Models map[string]Model
-	// Toolsets 可选；按名称注册 0..N 个工具集，未提供 "inbox" 时自动注册内置收件箱工具集。
+	// Model 必填；推理模型端口。
+	Model Model
+	// Toolsets 可选；按名称注册 0..N 个外部工具集。
 	Toolsets map[string]Toolset
-	// Program 必填；编排决策程序端口。
-	Program Program
 	// Logger 可选；为空时使用 slog.Default。
 	Logger *slog.Logger
 }
@@ -58,16 +62,16 @@ type Engine struct {
 	cfg Config
 	// sources 是按名称注册的事件源集合。
 	sources map[string]EventSource
-	// models 是按名称注册的推理模型集合。
-	models map[string]Model
-	// defaultModel 是指令未显式指定模型名时使用的默认注册名。
-	defaultModel string
-	// toolsets 是按名称注册的全部工具集（含自动挂载的内置收件箱工具集）。
+	// model 是必填推理模型端口。
+	model Model
+	// toolsets 是按名称注册的全部工具集（含自动挂载的内置工具集）。
 	toolsets map[string]Toolset
-	// program 是必填编排决策程序端口。
-	program Program
 	// inbox 是内聚的收件箱服务，同时实现内置 inbox__* 工具集。
 	inbox *inboxService
+	// memory 是可选的内聚记忆服务，同时实现内置 memory__* 工具集。
+	memory *memoryService
+	// todo 是可选的内聚待办服务，同时实现内置 todo__* 工具集。
+	todo *todoService
 	// timeline 是内聚的时间线与上下文管理器。
 	timeline *timelineManager
 	// logger 是结构化日志器。
@@ -79,12 +83,8 @@ func New(deps Deps) (*Engine, error) {
 	if deps.Store == nil {
 		return nil, fmt.Errorf("%w: store is required", ErrInvalidConfig)
 	}
-	if deps.Program == nil {
-		return nil, fmt.Errorf("%w: program is required", ErrInvalidConfig)
-	}
-	models, defaultKey, err := normalizeModels(deps.Models)
-	if err != nil {
-		return nil, err
+	if deps.Model == nil {
+		return nil, fmt.Errorf("%w: model is required", ErrInvalidConfig)
 	}
 	cfg := deps.Config
 	if cfg.ActionTimeout <= 0 {
@@ -95,54 +95,55 @@ func New(deps Deps) (*Engine, error) {
 		logger = slog.Default()
 	}
 	inboxSvc := newInboxService(deps.Store, cfg.MaxInboxAttempts)
+	var memSvc *memoryService
+	if deps.Memory != nil {
+		memSvc = newMemoryService(deps.Memory, logger)
+	}
+	var todoSvc *todoService
+	if deps.Todo != nil {
+		todoSvc = newTodoService(deps.Todo, logger)
+	}
 	tlMgr := newTimelineManager(timelineConfig{
 		systemPrompt:       cfg.SystemPrompt,
 		timelineLimit:      cfg.TimelineLimit,
 		compactThreshold:   cfg.CompactThreshold,
 		maxToolOutputBytes: cfg.MaxToolOutputBytes,
+		memory:             memSvc,
+		todo:               todoSvc,
 	}, deps.Store, logger)
 
 	var sources map[string]EventSource
 	if len(deps.Sources) > 0 {
 		sources = maps.Clone(deps.Sources)
 	}
-	toolsets := make(map[string]Toolset, len(deps.Toolsets)+1)
-	maps.Copy(toolsets, deps.Toolsets)
-	if _, exists := toolsets[defaultInboxToolsetKey]; !exists {
-		toolsets[defaultInboxToolsetKey] = inboxSvc
-	}
+	toolsets := registerDefaultToolsets(deps.Toolsets, inboxSvc, memSvc, todoSvc)
 	return &Engine{
-		cfg:          cfg,
-		sources:      sources,
-		models:       models,
-		defaultModel: defaultKey,
-		toolsets:     toolsets,
-		program:      deps.Program,
-		inbox:        inboxSvc,
-		timeline:     tlMgr,
-		logger:       logger,
+		cfg:      cfg,
+		sources:  sources,
+		model:    deps.Model,
+		toolsets: toolsets,
+		inbox:    inboxSvc,
+		memory:   memSvc,
+		todo:     todoSvc,
+		timeline: tlMgr,
+		logger:   logger,
 	}, nil
 }
 
-// normalizeModels 过滤空模型并确定默认注册名（优先 "default"，否则按字典序取首个）。
-func normalizeModels(in map[string]Model) (map[string]Model, string, error) {
-	out := make(map[string]Model, len(in))
-	keys := make([]string, 0, len(in))
-	for k, m := range in {
-		if m == nil {
-			continue
-		}
-		out[k] = m
-		keys = append(keys, k)
+// registerDefaultToolsets 复制外部工具集并按需挂载内置 inbox、memory 与 todo 工具集。
+func registerDefaultToolsets(ext map[string]Toolset, inbox *inboxService, mem *memoryService, todo *todoService) map[string]Toolset {
+	out := make(map[string]Toolset, len(ext)+3)
+	maps.Copy(out, ext)
+	if _, exists := out[defaultInboxToolsetKey]; !exists && inbox != nil {
+		out[defaultInboxToolsetKey] = inbox
 	}
-	if len(out) == 0 {
-		return nil, "", fmt.Errorf("%w: at least one model is required", ErrInvalidConfig)
+	if _, exists := out[defaultMemoryToolsetKey]; !exists && mem != nil {
+		out[defaultMemoryToolsetKey] = mem
 	}
-	if _, ok := out[defaultModelKey]; ok {
-		return out, defaultModelKey, nil
+	if _, exists := out[defaultTodoToolsetKey]; !exists && todo != nil {
+		out[defaultTodoToolsetKey] = todo
 	}
-	sort.Strings(keys)
-	return out, keys[0], nil
+	return out
 }
 
 // Run 为本次执行装配独立 [runContext]，重装未读观察并驱动 O/T/A 主循环直至 ctx 取消。
@@ -179,20 +180,8 @@ func (e *Engine) listTools() []ToolSpec {
 	return out
 }
 
-// resolveModel 按名称查找已注册模型；name 为空时返回默认模型。
-func (e *Engine) resolveModel(name string) (string, Model, bool) {
-	if name == "" {
-		name = e.defaultModel
-	}
-	m, ok := e.models[name]
-	return name, m, ok
-}
-
-// resolveToolset 优先按显式 toolsetName 查找，否则按字典序定位声明了 toolName 的工具集。
-func (e *Engine) resolveToolset(toolsetName, toolName string) Toolset {
-	if toolsetName != "" {
-		return e.toolsets[toolsetName]
-	}
+// resolveToolset 按字典序定位声明了 toolName 的工具集。
+func (e *Engine) resolveToolset(toolName string) Toolset {
 	for _, k := range e.sortedToolsetKeys() {
 		ts := e.toolsets[k]
 		if ts == nil {

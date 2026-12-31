@@ -43,7 +43,7 @@ func TestSaveDefaultAndLoad(t *testing.T) {
 	if cfg.Bots[0].LLM.SecretScope != "llm" || cfg.Bots[0].Telegram.SecretScope != "telegram" {
 		t.Fatalf("unexpected secret scopes: %+v", cfg.Bots[0])
 	}
-	if !cfg.Bots[0].Starter.NotesEnabled() || !cfg.Bots[0].Starter.WorkboardEnabled() || !cfg.Bots[0].Starter.ClockEnabled() {
+	if !cfg.Bots[0].Starter.ClockEnabled() {
 		t.Fatalf("expected starter MCPs enabled by default: %+v", cfg.Bots[0].Starter)
 	}
 	if cfg.SecretDBPath() != filepath.Join(home, "data", "secret.db") {

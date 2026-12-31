@@ -13,7 +13,8 @@ import (
 const kernelProtocolPrompt = `You are a single continuously running digital employee.
 - User messages are observations (external events or harness notes), not traditional chat turns.
 - Your plain text output is internal reasoning/notes and is NOT sent externally; use tools to reply or take external action.
-- Every delivered inbox event has a numeric inbox_id. Call ` + ToolInboxMarkRead + ` with its inbox_id once handled before finishing.`
+- Every delivered inbox event has a numeric inbox_id. Call ` + ToolInboxMarkRead + ` with its inbox_id once handled before finishing.
+- Use memory__* tools to maintain long-term Markdown memory (e.g. AGENTS.md) and todo__* tools to track active cross-channel tasks.`
 
 // compactSystemPrompt 是滚动压缩摘要的系统提示。
 const compactSystemPrompt = `Summarize the following earlier timeline entries of a single-mind digital employee.
@@ -30,6 +31,10 @@ type timelineConfig struct {
 	compactThreshold int
 	// maxToolOutputBytes 限制单次落盘工具输出字节数；<=0 时默认 16384。
 	maxToolOutputBytes int
+	// memory 可选；非空时在每次思考前把记忆快照注入系统提示。
+	memory *memoryService
+	// todo 可选；非空时在每次思考前把活跃待办快照注入系统提示。
+	todo *todoService
 }
 
 // timelineManager 负责单一连续时间线的上下文组装、写入提交与滚动摘要压缩。
@@ -63,10 +68,21 @@ func newTimelineManager(cfg timelineConfig, store TimelineStore, logger *slog.Lo
 //
 // pending 只附加在本次 [ThinkRequest.Messages] 末尾，不会提前落盘。
 func (m *timelineManager) build(ctx context.Context, pending []Observation, tools []ToolSpec) (ThinkRequest, error) {
-	system := kernelProtocolPrompt
+	systemParts := []string{kernelProtocolPrompt}
 	if u := strings.TrimSpace(m.cfg.systemPrompt); u != "" {
-		system = system + "\n\n---\n\n" + u
+		systemParts = append(systemParts, u)
 	}
+	if m.cfg.memory != nil {
+		if snap := strings.TrimSpace(m.cfg.memory.ContextSnapshot(ctx)); snap != "" {
+			systemParts = append(systemParts, snap)
+		}
+	}
+	if m.cfg.todo != nil {
+		if snap := strings.TrimSpace(m.cfg.todo.ActiveSnapshot(ctx)); snap != "" {
+			systemParts = append(systemParts, snap)
+		}
+	}
+	system := strings.Join(systemParts, "\n\n---\n\n")
 	var msgs []Message
 	sum, err := m.store.LoadSummary(ctx)
 	if err != nil {
