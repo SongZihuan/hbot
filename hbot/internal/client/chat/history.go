@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -21,7 +22,7 @@ const (
 // seen 是调用方已输出的消息键，重连补读时传入以免重复打印。
 //
 // 返回值是已经打印过的消息键，供 --follow 去重。
-func (s *session) history(opt Options, seen map[string]bool) (map[string]bool, error) {
+func (s *session) history(ctx context.Context, opt Options, seen map[string]bool) (map[string]bool, error) {
 	if seen == nil {
 		seen = map[string]bool{}
 	}
@@ -39,11 +40,10 @@ func (s *session) history(opt Options, seen map[string]bool) (map[string]bool, e
 		if err := s.requestHistory(opt.To, since); err != nil {
 			return seen, err
 		}
-		if err := s.waitBatch(); err != nil {
+		if err := s.waitBatch(ctx); err != nil {
 			return seen, err
 		}
 		page := s.takeHist()
-		added := 0
 		for _, msg := range page {
 			if !related(msg, opt) {
 				continue
@@ -54,13 +54,12 @@ func (s *session) history(opt Options, seen map[string]bool) (map[string]bool, e
 				}
 				seen[key] = true
 			}
-			added++
 			s.noteCursor(msg)
 			if err := writeMessage(opt, msg); err != nil {
 				return seen, err
 			}
 		}
-		if since == "" || added == 0 || len(page) == 0 {
+		if since == "" || len(page) == 0 {
 			return seen, nil
 		}
 		next := pageCursor(page[len(page)-1])
@@ -100,12 +99,31 @@ func (s *session) requestHistory(to, since string) error {
 	return nil
 }
 
-func (s *session) waitBatch() error {
+func (s *session) waitBatch(ctx context.Context) error {
 	timer := time.NewTimer(10 * time.Second)
 	defer timer.Stop()
 	select {
 	case err := <-s.batchDone:
 		return err
+	case <-s.down:
+		if s.haltOnDown.Load() {
+			return fmt.Errorf("chat: disconnected")
+		}
+		return s.waitBatchAfterDown(ctx, timer)
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return fmt.Errorf("chat: timed out waiting for chathistory")
+	}
+}
+
+// waitBatchAfterDown 在非 follow 会话上忽略断开信号，继续等到 batch 或超时。
+func (s *session) waitBatchAfterDown(ctx context.Context, timer *time.Timer) error {
+	select {
+	case err := <-s.batchDone:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
 	case <-timer.C:
 		return fmt.Errorf("chat: timed out waiting for chathistory")
 	}

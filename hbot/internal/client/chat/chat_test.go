@@ -419,6 +419,9 @@ type fakeIRC struct {
 	noHistory         bool
 	timeOnly          bool
 	firstHistory      string
+	historyReplies    int
+	dropHistoryAfter  int
+	historyDelay      time.Duration
 }
 
 type histLine struct {
@@ -621,6 +624,17 @@ func (s *fakeIRC) record(from, target, text string) {
 func (s *fakeIRC) replay(conn net.Conn, nick, rest string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.historyDelay > 0 {
+		delay := s.historyDelay
+		s.mu.Unlock()
+		time.Sleep(delay)
+		s.mu.Lock()
+	}
+	s.historyReplies++
+	drop := s.dropHistoryAfter > 0 && s.historyReplies >= s.dropHistoryAfter
+	if drop {
+		s.dropHistoryAfter = 0
+	}
 	if s.firstHistory == "" {
 		s.firstHistory = rest
 	}
@@ -646,6 +660,9 @@ func (s *fakeIRC) replay(conn net.Conn, nick, rest string) {
 		_, _ = fmt.Fprintf(conn, "@batch=h1;msgid=%s;time=%s :%s!u@fake PRIVMSG %s :%s\r\n", item.msgid, stamp, item.from, item.target, item.text)
 	}
 	_, _ = fmt.Fprintf(conn, ":fake.local BATCH -h1\r\n")
+	if drop {
+		_ = conn.Close()
+	}
 }
 
 func invalidHistoryTimestamp(rest string) (cmd, sel string, bad bool) {
