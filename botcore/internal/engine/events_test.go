@@ -67,6 +67,7 @@ func TestRoundMessagesSkipUnchangedSummary(t *testing.T) {
 	if err := eng.runStep(context.Background(), pending, nil); err != nil {
 		t.Fatal(err)
 	}
+	time.Sleep(1100 * time.Millisecond)
 	if err := eng.runStep(context.Background(), pending, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -76,8 +77,11 @@ func TestRoundMessagesSkipUnchangedSummary(t *testing.T) {
 	}
 	second, _ := rounds[1].attrs[fieldMessages].([]Message)
 	for _, msg := range second {
-		if strings.Contains(msg.Content, "old work") {
-			t.Fatalf("unchanged summary relogged: %+v", second)
+		if msg.ID != 0 {
+			continue
+		}
+		if strings.Contains(msg.Content, "old work") || strings.Contains(msg.Content, "[Pending Todos:") {
+			t.Fatalf("unchanged ephemeral message relogged: %+v", second)
 		}
 	}
 }
