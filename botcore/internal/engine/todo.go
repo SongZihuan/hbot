@@ -164,10 +164,10 @@ func (s *todoService) callComplete(ctx context.Context, call ToolCall) ToolResul
 	if err != nil {
 		return toolErrResult(call, err.Error())
 	}
-	s.cancelLinkedCrons(ctx, item.ID)
 	if s.engine != nil {
 		s.engine.emitTodo(eventTodoOut, item)
 	}
+	s.cancelLinkedCrons(ctx, item.ID)
 	return toolJSONResult(call, item)
 }
 
@@ -188,10 +188,10 @@ func (s *todoService) callAbandon(ctx context.Context, call ToolCall) ToolResult
 	if err != nil {
 		return toolErrResult(call, err.Error())
 	}
-	s.cancelLinkedCrons(ctx, item.ID)
 	if s.engine != nil {
 		s.engine.emitTodo(eventTodoOut, item)
 	}
+	s.cancelLinkedCrons(ctx, item.ID)
 	return toolJSONResult(call, item)
 }
 

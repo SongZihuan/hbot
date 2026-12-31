@@ -103,13 +103,13 @@ func (m *jobManager) isStoppingLocked() bool {
 // 并在任务存储支持时补投此前未能送达待办队列的终态通知。
 func (m *jobManager) recoverInterrupted(ctx context.Context) error {
 	interrupted, newly, err := m.store.InterruptRunningJobs(ctx, time.Now().UTC())
+	m.noteJobs(interrupted)
 	if err != nil {
 		return fmt.Errorf("engine: recover interrupted jobs: %w", err)
 	}
 	if len(interrupted) > 0 {
 		m.logger.Warn("engine: recovered interrupted background jobs", "count", len(interrupted), "newly_notified", newly)
 	}
-	m.noteJobs(interrupted)
 	if syncer, ok := m.store.(jobNoticeSyncer); ok {
 		n, err := syncer.SyncJobNotices(ctx)
 		if err != nil {
@@ -310,20 +310,19 @@ func (m *jobManager) startBackground(ctx context.Context, in jobStartInput) (*jo
 		Now:               now,
 	})
 	m.dbWG.Done()
-
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.reserved--
 	if err != nil {
+		m.mu.Unlock()
 		return nil, err
 	}
 	if m.isStoppingLocked() {
+		m.mu.Unlock()
 		return nil, errors.New("engine is shutting down")
 	}
 	handle := &jobHandle{job: job, bg: in.bg, cancel: in.cancel}
 	if in.bg > 0 {
 		handle.timer = time.AfterFunc(in.bg, func() {
-			// 先抢占 timed_out 终态，再取消工作协程，避免协程因取消先写入 failed 或 completed。
 			m.finalizeBackground(jobFinishInput{
 				handle:  handle,
 				status:  JobTimedOut,
@@ -334,6 +333,7 @@ func (m *jobManager) startBackground(ctx context.Context, in jobStartInput) (*jo
 		})
 	}
 	m.active[job.ID] = handle
+	m.mu.Unlock()
 	m.noteJobs([]Job{job})
 	return handle, nil
 }

@@ -10,6 +10,9 @@ import "context"
 func (m *jobManager) recoverFailedFinish(in jobFinishInput) {
 	stored, getErr := m.store.GetJob(context.Background(), in.handle.job.ID)
 	terminal := getErr == nil && stored.Status != JobRunning
+	if terminal {
+		m.noteJobFinished(stored)
+	}
 
 	m.mu.Lock()
 	if terminal || m.shuttingDown {

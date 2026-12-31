@@ -57,7 +57,7 @@ func TestEventLogE2ERoundLinksModelAndToolEvents(t *testing.T) {
 	}
 
 	events := waitEventLog(t, dir, 3*time.Second, func(recs []map[string]any) bool {
-		return hasEvent(recs, "tool_result") && hasEvent(recs, "model_usage")
+		return hasEvent(recs, "tool_result") && hasEvent(recs, "model_usage") && hasEvent(recs, "todo_out")
 	})
 
 	need := []string{
