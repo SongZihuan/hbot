@@ -231,10 +231,9 @@ func (s jobStoreWithTodo) forwardJobNotice(ctx context.Context, job engine.Job, 
 	if err != nil {
 		return false, err
 	}
+	// 通知已写入自定义待办存储；标记失败不影响本次投递结果，最多导致下次启动再幂等补投一次。
 	if fw, ok := s.JobStore.(jobNoticeForwarder); ok {
-		if err := fw.MarkJobNoticeForwarded(ctx, job.ID); err != nil {
-			return newly, err
-		}
+		_ = fw.MarkJobNoticeForwarded(ctx, job.ID)
 	}
 	return newly, nil
 }

@@ -21,8 +21,9 @@ func (m *jobManager) recoverFailedFinish(in jobFinishInput) {
 		r := *in.handle.workerResult
 		retry = &r
 	}
+	// 重试前必须释放终态抢占标记，否则 finalizeBackground 会直接返回。
+	in.handle.finalized = false
 	if retry == nil {
-		in.handle.finalized = false
 		m.active[in.handle.job.ID] = in.handle
 	}
 	m.mu.Unlock()
