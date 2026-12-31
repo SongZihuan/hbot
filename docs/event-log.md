@@ -55,7 +55,7 @@ botcore `Config` 与宿主 `bots[]`：
 | `tool_start` / `tool_end` | 工具开始 / 结束 | `duration_ms` 记在结束事件 |
 | `tool_background` | 工具返回 running 回执、转入后台 | `job_id` `status` |
 | `tool_result` | 工具配对结果落盘前 | `result`；超长时另有 `result_bytes` `truncated` |
-| `todo_in` / `todo_out` | 待办进入 / 离开队列 | `todo_id` `status` `content` |
+| `todo_in` / `todo_out` | 待办进入 / 离开队列 | `todo_id` `status` `content`；外部消息另有 `source`（endpoint）与 `sender`（发送人） |
 | `cron_schedule` / `cron_fire` | cron 安排 / 触发 | `cron_id` `fire_at`；绑定待办时带 `todo_id` |
 | `urgent_interrupt` | 前台工具执行期间收到新事件 | `skipped_tool_call_ids` |
 | `job_status` | 后台任务状态变化 | `job_id` `tool_call_id` `status` |

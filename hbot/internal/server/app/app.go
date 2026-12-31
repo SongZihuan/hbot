@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -14,6 +15,7 @@ import (
 	"github.com/SongZihuan/hbot/botcore"
 	"github.com/SongZihuan/hbot/hbot/internal/server/bots"
 	"github.com/SongZihuan/hbot/hbot/internal/server/config"
+	"github.com/SongZihuan/hbot/irc"
 	"github.com/SongZihuan/hbot/secret"
 	"github.com/SongZihuan/hbot/telegram"
 )
@@ -206,6 +208,14 @@ func (a *App) buildBotInstance(bc config.BotConfig) (*botcore.Instance, error) {
 		opts = append(opts, botcore.WithEmbeddedMCP("telegram", tgSrv))
 	}
 
+	if bc.IRC.Enabled {
+		ircOpt, err := a.ircOption(bc)
+		if err != nil {
+			return nil, err
+		}
+		opts = append(opts, ircOpt)
+	}
+
 	inst, err := botcore.New(botcore.Config{
 		BotID:              bc.ID,
 		DataDir:            botDir,
@@ -228,9 +238,36 @@ func (a *App) buildBotInstance(bc config.BotConfig) (*botcore.Instance, error) {
 		"provider", llmCfg.Provider,
 		"model", llmCfg.Model,
 		"telegram", bc.Telegram.Enabled,
+		"irc", bc.IRC.Enabled,
 		"endpoints", len(bc.Endpoints),
 	)
 	return inst, nil
+}
+
+// ircOption 按 bot 配置装配内嵌 IRC MCP。密码缺失时按无密码连接本机服务器。
+func (a *App) ircOption(bc config.BotConfig) (botcore.Option, error) {
+	password, err := a.secrets.Get(bc.ID, bc.IRC.SecretScope)
+	if err != nil && !errors.Is(err, secret.ErrNotFound) {
+		return nil, fmt.Errorf("app: bot %q irc credential (%s): %w", bc.ID, bc.IRC.SecretScope, err)
+	}
+	if errors.Is(err, secret.ErrNotFound) {
+		password = ""
+	}
+	svc, err := irc.NewService(irc.Config{
+		Addr:     bc.IRC.Addr,
+		Nick:     bc.IRC.Nick,
+		Password: password,
+		UseTLS:   bc.IRC.TLS,
+		Logger:   a.logger,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("app: bot %q init irc: %w", bc.ID, err)
+	}
+	srv, err := irc.NewServer(svc)
+	if err != nil {
+		return nil, fmt.Errorf("app: bot %q init irc mcp: %w", bc.ID, err)
+	}
+	return botcore.WithEmbeddedMCP("irc", srv), nil
 }
 
 // Start registers and starts all configured bots under ctx.

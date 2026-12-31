@@ -119,6 +119,8 @@ linters:
           deny:
             - pkg: "github.com/SongZihuan/hbot/telegram"
               desc: "botcore 禁止导入起步模块 telegram"
+            - pkg: "github.com/SongZihuan/hbot/irc"
+              desc: "botcore 禁止导入起步模块 irc"
             - pkg: "github.com/SongZihuan/hbot/notes"
               desc: "botcore 禁止导入起步模块 notes"
             - pkg: "github.com/SongZihuan/hbot/workboard"

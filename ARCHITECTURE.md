@@ -12,7 +12,8 @@ HBot 是一个由多个独立 Go 模块组成的扁平 Go workspace（`go.work`�
 hbot/ （唯一宿主二进制与控制面底座：cmd/hbot + internal/{localipc, server/*, client/*}）
   ├── 装配顶层凭据模块 secret/（SQLite WAL 逐条 AES-256-GCM + AAD + X25519 信封 + AuthInjector）
   ├── 装配可替换起步 MCP 组件（顶层平级独立模块，经 net.Pipe 内嵌标准 MCP 传输，随时可删换）
-  │     └── telegram/              telegram.message.received Event + send_message Tool
+  │     ├── telegram/              telegram.message.received Event + send_message Tool
+  │     └── irc/                   message Event + send_message Tool
   ├── 嵌入 botcore/（纯 Go 嵌入式单一主体微内核库，仅暴露根包与直接装配入口）
   │     ├── internal/engine/       核心域（纯 Go 同步常驻主循环、统一待办队列、cron、timeline、memory 及共享端口/值类型/错误；仅依赖标准库）
   │     ├── internal/store/        轻状态包存储（SQLite WAL + memory/ Markdown；实现 engine.TimelineStore / TodoStore / JobStore / CronStore / CursorReader / MemoryStore）
@@ -21,7 +22,7 @@ hbot/ （唯一宿主二进制与控制面底座：cmd/hbot + internal/{localipc
   └── 按配置直连任意外部标准 MCP 端点（如 hbots /mcp、独立 IM MCP Server、SaaS MCP）
         │
         ▼
-contract/ （仅依赖 Go 标准库的 SEP-3415 MCP 事件线协议模块，仅被 botcore/internal/mcp 与 telegram/ 共享）
+contract/ （仅依赖 Go 标准库的 SEP-3415 MCP 事件线协议模块，仅被 botcore/internal/mcp、telegram/ 与 irc/ 共享）
 ```
 
 各层职责与边界如下：
@@ -30,6 +31,7 @@ contract/ （仅依赖 Go 标准库的 SEP-3415 MCP 事件线协议模块，仅�
 - **单 Bot 微内核（`botcore/`）**：对外**只暴露根包** `*botcore.Instance` 与极简装配/运维类型。内部采用对称六边形架构：核心域 `internal/engine/`（合并纯 Go 同步常驻主循环、统一待办队列、定时唤醒 `cron`、`timeline` 与 `memory` 领域逻辑及内置工具集，仅依赖 Go 标准库）导出最小端口接口、值类型与哨兵错误；3 个外部适配器 `internal/{store,llm,mcp}` 单向依赖 `internal/engine`，彼此严禁横向 `import`，在根包 `botcore.go` 直接装配。
 - **官方起步 MCP 组件（顶层平级独立模块，可删除或替换）**：
   - `telegram/`：标准 MCP + SEP-3415 Events，事件游标使用全局递增 `update.ID` 保证跨重启不丢消息。
+  - `irc/`：标准 MCP + SEP-3415 Events，作为客户端连接单独部署的 IRC 服务器；hbot 不拉起该服务器。
 - **凭据隔离模块（`secret/`）**：独立顶层模块（零仓库内模块依赖），使用 SQLite WAL 逐条 AES-256-GCM 加密（AAD 绑定 `owner+"\x00"+name`），提供 X25519 `Seal`/`SetSealed` 信封写入与返回不透明 `*secret.AuthInjector`（隐式满足 `botcore.HTTPAuthInjector`）。
 - **唯一装配层与宿主二进制（`hbot/`）**：内部对齐 `hbots` 分为 `localipc/`、`server/{config,bots,app,host,opsapi}`、`client/{config,ops}`（`server` 与 `client` 严禁互相引用），支持本机离线与远程 `/v1/ops/*` 双模式运维。
 
@@ -109,9 +111,10 @@ contract/ （仅依赖 Go 标准库的 SEP-3415 MCP 事件线协议模块，仅�
 | `botcore/internal/store/` | `botcore/internal/{llm,mcp}`、`contract/` | 允许向内依赖 `internal/engine`，禁止适配器横向依赖 |
 | `botcore/internal/llm/` | `botcore/internal/{store,mcp}`、`contract/` | 允许向内依赖 `internal/engine`，禁止适配器横向依赖 |
 | `botcore/internal/mcp/` | `botcore/internal/{store,llm}` | 允许向内依赖 `internal/engine` 与 SEP-3415 线协议包 `contract/` |
-| `botcore/`（全部包） | `hbot/`、`secret/`、`telegram/`、配置/CLI 库、`os.Getenv` | 保证微内核可独立嵌入、零配置耦合 |
-| `secret/` | `botcore/`、`contract/`、`hbot/`、`telegram/`、配置/CLI 库、`os.Getenv` | 保证凭据模块零仓库内依赖、不碰环境变量与密钥文件 |
+| `botcore/`（全部包） | `hbot/`、`secret/`、`telegram/`、`irc/`、配置/CLI 库、`os.Getenv` | 保证微内核可独立嵌入、零配置耦合 |
+| `secret/` | `botcore/`、`contract/`、`hbot/`、`telegram/`、`irc/`、配置/CLI 库、`os.Getenv` | 保证凭据模块零仓库内依赖、不碰环境变量与密钥文件 |
 | `telegram/` | `botcore/`、`hbot/`、`secret/`、配置/CLI 库、`os.Getenv` | 保证起步模块横向隔离（仅按需复用 `contract/`） |
-| `hbot/cmd/` | `botcore/`、`contract/`、`secret/`、`telegram/` | 强制 `cmd/` 为薄 CLI 外壳 |
+| `irc/` | `botcore/`、`hbot/`、`secret/`、`telegram/`、配置/CLI 库、`os.Getenv` | 保证 IRC 开发通道横向隔离（仅按需复用 `contract/`） |
+| `hbot/cmd/` | `botcore/`、`contract/`、`secret/`、`telegram/`、`irc/` | 强制 `cmd/` 为薄 CLI 外壳 |
 | `hbot/internal/client/` | `hbot/internal/server/`、`botcore/`、起步模块 | 严禁客户端反向引用服务端或内核 |
 | `hbot/internal/server/` | `hbot/internal/client/` | 严禁服务端反向引用客户端 |

@@ -1,0 +1,98 @@
+version: "2"
+
+linters:
+  enable:
+    - depguard
+    - forbidigo
+    - revive
+    - funlen
+    - gocognit
+    - nestif
+    - godoclint
+  settings:
+    godoclint:
+      default: none
+      enable:
+        - require-pkg-doc
+        - require-doc
+        - start-with-name
+      options:
+        require-doc:
+          ignore-exported: false
+          ignore-unexported: false
+    revive:
+      rules:
+        - name: file-length-limit
+          arguments:
+            - max: 400
+              skip-comments: false
+              skip-blank-lines: false
+        - name: flag-parameter
+        - name: argument-limit
+          arguments: [4]
+        - name: function-result-limit
+          arguments: [3]
+    funlen:
+      lines: 100
+      statements: 60
+      ignore-comments: true
+    gocognit:
+      min-complexity: 25
+    nestif:
+      min-complexity: 4
+    depguard:
+      rules:
+        no_cross_module_imports:
+          files:
+            - "**/*.go"
+          deny:
+            - pkg: "github.com/SongZihuan/hbot/botcore"
+              desc: "irc 禁止导入 botcore"
+            - pkg: "github.com/SongZihuan/hbot/hbot"
+              desc: "irc 禁止导入 hbot"
+            - pkg: "github.com/SongZihuan/hbot/telegram"
+              desc: "irc 禁止导入平级起步模块 telegram"
+            - pkg: "github.com/SongZihuan/hbot/secret"
+              desc: "irc 禁止导入平级模块 secret"
+            - pkg: "github.com/knadh/koanf"
+              desc: "irc 禁止导入配置加载或 CLI 解析库"
+            - pkg: "github.com/spf13/cobra"
+              desc: "irc 禁止导入配置加载或 CLI 解析库"
+        no_mcp_in_service:
+          files:
+            - "**/internal/service/*.go"
+          deny:
+            - pkg: "github.com/SongZihuan/hbot/irc/internal/mcp"
+              desc: "service 核心实现禁止依赖 internal/mcp"
+            - pkg: "github.com/SongZihuan/hbot/contract"
+              desc: "service 核心实现禁止依赖 contract"
+            - pkg: "github.com/modelcontextprotocol/go-sdk"
+              desc: "service 核心实现禁止依赖 MCP SDK"
+        no_service_in_mcp:
+          files:
+            - "**/internal/mcp/*.go"
+          deny:
+            - pkg: "github.com/SongZihuan/hbot/irc/internal/service"
+              desc: "mcp 适配层禁止直接依赖 internal/service，请通过 Provider 接口解耦"
+            - pkg: "github.com/ergochat/irc-go"
+              desc: "mcp 适配层禁止依赖 IRC SDK"
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: ^os\.Getenv$
+          msg: "irc 禁止通过 os.Getenv 读取环境变量"
+        - pattern: ^os\.LookupEnv$
+          msg: "irc 禁止通过 os.LookupEnv 读取环境变量"
+        - pattern: ^os\.Environ$
+          msg: "irc 禁止通过 os.Environ 读取环境变量"
+  exclusions:
+    generated: disable
+    rules:
+      - path: _test\.go
+        linters:
+          - forbidigo
+          - revive
+          - funlen
+          - gocognit
+          - nestif
+          - godoclint

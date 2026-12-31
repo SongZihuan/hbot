@@ -43,6 +43,9 @@ func TestSaveDefaultAndLoad(t *testing.T) {
 	if cfg.Bots[0].LLM.SecretScope != "llm" || cfg.Bots[0].Telegram.SecretScope != "telegram" {
 		t.Fatalf("unexpected secret scopes: %+v", cfg.Bots[0])
 	}
+	if cfg.Bots[0].IRC.SecretScope != "irc" {
+		t.Fatalf("unexpected irc secret scope: %+v", cfg.Bots[0].IRC)
+	}
 	if cfg.SecretDBPath() != filepath.Join(home, "data", "secret.db") {
 		t.Fatalf("unexpected SecretDBPath: %s", cfg.SecretDBPath())
 	}
@@ -69,6 +72,49 @@ bots:
 	}
 	if cfg.Bots[0].EventLogRetainDays != -1 || !cfg.Bots[0].EventLogDisabled {
 		t.Fatalf("unexpected event log config: %+v", cfg.Bots[0])
+	}
+}
+
+func TestLoadIRCConfigRequiresAddrAndNick(t *testing.T) {
+	home := t.TempDir()
+	cfgPath := filepath.Join(home, DefaultConfigFileName)
+	raw := `home_dir: ` + home + `
+bots:
+  - id: default
+    llm:
+      provider: openai
+      model: gpt-4o-mini
+    irc:
+      enabled: true
+      nick: hbot
+`
+	if err := os.WriteFile(cfgPath, []byte(raw), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	if _, err := Load(home, cfgPath); err == nil {
+		t.Fatal("expected error when irc.enabled without addr")
+	}
+
+	raw = `home_dir: ` + home + `
+bots:
+  - id: default
+    llm:
+      provider: openai
+      model: gpt-4o-mini
+    irc:
+      enabled: true
+      addr: 127.0.0.1:6667
+      nick: hbot
+`
+	if err := os.WriteFile(cfgPath, []byte(raw), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	cfg, err := Load(home, cfgPath)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.Bots[0].IRC.Enabled || cfg.Bots[0].IRC.Addr != "127.0.0.1:6667" || cfg.Bots[0].IRC.SecretScope != "irc" {
+		t.Fatalf("unexpected irc config: %+v", cfg.Bots[0].IRC)
 	}
 }
 

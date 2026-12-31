@@ -2,16 +2,16 @@ BIN_DIR := $(CURDIR)/.bin
 HBOT_BIN := $(BIN_DIR)/hbot
 INSTALL_DIR ?= $(HOME)/.local/bin
 INSTALL_BIN := $(INSTALL_DIR)/hbot
-MODULES := contract botcore secret telegram hbot
+MODULES := contract botcore secret telegram irc hbot
 
-.PHONY: all build build-hbot build-contract build-botcore build-secret build-telegram \
-	test test-contract test-botcore test-secret test-telegram test-hbot \
-	lint lint-contract lint-botcore lint-secret lint-telegram lint-hbot \
+.PHONY: all build build-hbot build-contract build-botcore build-secret build-telegram build-irc \
+	test test-contract test-botcore test-secret test-telegram test-irc test-hbot \
+	lint lint-contract lint-botcore lint-secret lint-telegram lint-irc lint-hbot \
 	check sync install uninstall clean
 
 all: build
 
-build: build-contract build-botcore build-secret build-telegram build-hbot
+build: build-contract build-botcore build-secret build-telegram build-irc build-hbot
 
 build-hbot:
 	@mkdir -p "$(BIN_DIR)"
@@ -29,7 +29,10 @@ build-secret:
 build-telegram:
 	cd telegram && go build ./...
 
-test: test-contract test-botcore test-secret test-telegram test-hbot
+build-irc:
+	cd irc && go build ./...
+
+test: test-contract test-botcore test-secret test-telegram test-irc test-hbot
 
 test-contract:
 	cd contract && go test -race ./...
@@ -43,10 +46,13 @@ test-secret:
 test-telegram:
 	cd telegram && go test -race ./...
 
+test-irc:
+	cd irc && go test -race ./...
+
 test-hbot:
 	cd hbot && go test -race ./...
 
-lint: lint-contract lint-botcore lint-secret lint-telegram lint-hbot
+lint: lint-contract lint-botcore lint-secret lint-telegram lint-irc lint-hbot
 
 lint-contract:
 	cd contract && golangci-lint run
@@ -59,6 +65,9 @@ lint-secret:
 
 lint-telegram:
 	cd telegram && golangci-lint run
+
+lint-irc:
+	cd irc && golangci-lint run
 
 lint-hbot:
 	cd hbot && golangci-lint run

@@ -46,6 +46,8 @@ const (
 	fieldResult          = "result"
 	fieldStatus          = "status"
 	fieldTodoID          = "todo_id"
+	fieldSource          = "source"
+	fieldSender          = "sender"
 	fieldCronID          = "cron_id"
 	fieldFireAt          = "fire_at"
 	fieldSkipped         = "skipped_tool_call_ids"

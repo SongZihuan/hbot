@@ -39,6 +39,8 @@ jobs:
             secret/go.sum
             telegram/go.mod
             telegram/go.sum
+            irc/go.mod
+            irc/go.sum
             hbot/go.mod
             hbot/go.sum
       - name: 检查 Go 工作区同步
@@ -114,9 +116,14 @@ jobs:
         with:
           version: v2.16.0
           working-directory: telegram
+      - name: 运行 irc 代码检查
+        uses: golangci/golangci-lint-action@v10.0.0
+        with:
+          version: v2.16.0
+          working-directory: irc
       - name: 运行平级子系统测试与构建
         run: |
-          for module in secret telegram; do
+          for module in secret telegram irc; do
             (cd "$module" && go test ./... && go build ./...)
           done
       - name: 复查 Go 工作区同步
