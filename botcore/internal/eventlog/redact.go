@@ -2,9 +2,11 @@ package eventlog
 
 import (
 	"encoding/json"
+	"reflect"
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -103,47 +105,122 @@ func Truncate(s string) (out string, orig int, cut bool) {
 	return out, orig, true
 }
 
-// redactValue 递归脱敏任意载荷中的字符串。
+// redactValue 用反射递归脱敏任意载荷中的字符串与 []byte。
 //
-// 对 []string、结构体等 slog.Any 常见类型，先转成 JSON 再还原为可遍历的通用值。
+// 不走 JSON 往返，避免大整数被收成 float64，也避免嵌套 []byte 被编成 base64。
 func redactValue(v any, secrets []string) any {
-	switch x := v.(type) {
-	case nil:
-		return nil
-	case string:
-		return Redact(x, secrets)
-	case []byte:
-		return Redact(string(x), secrets)
-	case bool, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64, json.Number:
-		return v
-	}
-	raw, err := json.Marshal(v)
-	if err != nil {
-		return v
-	}
-	var decoded any
-	if err := json.Unmarshal(raw, &decoded); err != nil {
-		return Redact(string(raw), secrets)
-	}
-	return redactDecoded(decoded, secrets)
+	return redactReflect(reflect.ValueOf(v), secrets, make(map[uintptr]struct{}))
 }
 
-// redactDecoded 遍历 JSON 还原后的通用值并脱敏其中的字符串。
-func redactDecoded(v any, secrets []string) any {
-	switch x := v.(type) {
-	case string:
-		return Redact(x, secrets)
-	case []any:
-		for i, item := range x {
-			x[i] = redactDecoded(item, secrets)
-		}
-		return x
-	case map[string]any:
-		for k, item := range x {
-			x[k] = redactDecoded(item, secrets)
-		}
-		return x
-	default:
-		return v
+// redactReflect 按反射种类脱敏；指针与循环引用用 seen 断开。
+func redactReflect(v reflect.Value, secrets []string, seen map[uintptr]struct{}) any {
+	if !v.IsValid() {
+		return nil
 	}
+	for v.Kind() == reflect.Interface || v.Kind() == reflect.Pointer {
+		if v.IsNil() {
+			return nil
+		}
+		if v.Kind() == reflect.Pointer {
+			ptr := v.Pointer()
+			if _, ok := seen[ptr]; ok {
+				return nil
+			}
+			seen[ptr] = struct{}{}
+		}
+		v = v.Elem()
+	}
+	if v.Type() == reflect.TypeOf(time.Time{}) {
+		return v.Interface()
+	}
+	switch v.Kind() {
+	case reflect.String:
+		return Redact(v.String(), secrets)
+	case reflect.Slice, reflect.Array:
+		return redactSlice(v, secrets, seen)
+	case reflect.Map:
+		return redactMap(v, secrets, seen)
+	case reflect.Struct:
+		return redactStruct(v, secrets, seen)
+	default:
+		if v.CanInterface() {
+			return v.Interface()
+		}
+		return nil
+	}
+}
+
+// redactSlice 把 []byte 当文本脱敏，其余元素逐项递归。
+func redactSlice(v reflect.Value, secrets []string, seen map[uintptr]struct{}) any {
+	if v.Kind() == reflect.Slice && v.IsNil() {
+		return nil
+	}
+	if v.Type().Elem().Kind() == reflect.Uint8 {
+		if v.Kind() == reflect.Array {
+			buf := make([]byte, v.Len())
+			reflect.Copy(reflect.ValueOf(buf), v)
+			return Redact(string(buf), secrets)
+		}
+		return Redact(string(v.Bytes()), secrets)
+	}
+	out := make([]any, v.Len())
+	for i := 0; i < v.Len(); i++ {
+		out[i] = redactReflect(v.Index(i), secrets, seen)
+	}
+	return out
+}
+
+// redactMap 复制并脱敏 map 的键和值；非字符串键先编码成 JSON 文本再作为对象键。
+func redactMap(v reflect.Value, secrets []string, seen map[uintptr]struct{}) any {
+	if v.IsNil() {
+		return nil
+	}
+	out := make(map[string]any, v.Len())
+	iter := v.MapRange()
+	for iter.Next() {
+		key := iter.Key()
+		name := ""
+		if key.Kind() == reflect.String {
+			name = Redact(key.String(), secrets)
+		} else if key.CanInterface() {
+			name = strings.TrimSpace(strings.ReplaceAll(strings.Trim(jsonKey(key.Interface()), `"`), `\"`, `"`))
+		}
+		out[name] = redactReflect(iter.Value(), secrets, seen)
+	}
+	return out
+}
+
+// jsonKey 把非字符串 map 键编码成稳定文本，失败时退回空串。
+func jsonKey(v any) string {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return ""
+	}
+	return string(raw)
+}
+
+// redactStruct 把导出字段收成 map，字段名优先使用 json tag。
+func redactStruct(v reflect.Value, secrets []string, seen map[uintptr]struct{}) any {
+	t := v.Type()
+	out := make(map[string]any, t.NumField())
+	for i := 0; i < t.NumField(); i++ {
+		field := t.Field(i)
+		if field.PkgPath != "" {
+			continue
+		}
+		name := field.Name
+		if tag := field.Tag.Get("json"); tag != "" {
+			if tag == "-" {
+				continue
+			}
+			if comma := strings.IndexByte(tag, ','); comma >= 0 {
+				tag = tag[:comma]
+			}
+			if tag != "" {
+				name = tag
+			}
+		}
+		out[name] = redactReflect(v.Field(i), secrets, seen)
+	}
+	return out
 }
