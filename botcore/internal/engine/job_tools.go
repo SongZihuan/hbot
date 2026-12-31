@@ -128,6 +128,7 @@ func (m *jobManager) callCancel(ctx context.Context, call ToolCall) ToolResult {
 		m.mu.Unlock()
 		return toolErrResult(call, fmt.Sprintf("cancel job %s persist failed (signal sent, 副作用不确定): %v", id, err))
 	}
+	m.noteJobs([]Job{job})
 	return toolJSONResult(call, job)
 }
 

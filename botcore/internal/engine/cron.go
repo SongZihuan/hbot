@@ -25,6 +25,8 @@ type cronManager struct {
 	logger *slog.Logger
 	// notifyCh 是容量为 1 的调度变更通知通道，用于打断长睡眠并按最新 NextFireAt 重新等待。
 	notifyCh chan struct{}
+	// engine 用于记录 cron 安排、触发以及因此产生的待办。
+	engine *Engine
 }
 
 // newCronManager 构造 [cronManager]。
@@ -90,6 +92,7 @@ func (m *cronManager) run(ctx context.Context) {
 		m.drainNotify()
 		res, err := m.store.FireDueCrons(ctx, time.Now().UTC())
 		// 同批中已成功写入待办的条目仍要唤醒主循环，即使后续转发失败。
+		m.noteFired(ctx, res.Fired)
 		if res.NewlyNotified > 0 && m.onWake != nil {
 			m.onWake()
 		}
@@ -144,6 +147,7 @@ func (m *cronManager) schedule(ctx context.Context, in CronScheduleInput) (CronE
 	if err != nil {
 		return CronEntry{}, err
 	}
+	m.noteSchedule(entry)
 	m.signalSchedule()
 	return entry, nil
 }

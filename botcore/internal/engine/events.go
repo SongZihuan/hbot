@@ -22,6 +22,12 @@ const (
 	eventToolEnd         = "tool_end"
 	eventToolBackground  = "tool_background"
 	eventToolResult      = "tool_result"
+	eventTodoIn          = "todo_in"
+	eventTodoOut         = "todo_out"
+	eventCronSchedule    = "cron_schedule"
+	eventCronFire        = "cron_fire"
+	eventUrgentInterrupt = "urgent_interrupt"
+	eventJobStatus       = "job_status"
 	fieldRoundID         = "round_id"
 	fieldToolCallID      = "tool_call_id"
 	fieldJobID           = "job_id"
@@ -39,6 +45,10 @@ const (
 	fieldError           = "error"
 	fieldResult          = "result"
 	fieldStatus          = "status"
+	fieldTodoID          = "todo_id"
+	fieldCronID          = "cron_id"
+	fieldFireAt          = "fire_at"
+	fieldSkipped         = "skipped_tool_call_ids"
 	// maxEventPayloadBytes 与事件写入器的单条载荷上限一致；engine 不能导入 eventlog。
 	maxEventPayloadBytes = 64 * 1024
 )
@@ -66,6 +76,27 @@ func RoundIDFromContext(ctx context.Context) string {
 // EventSink 接收引擎运行事件；实现方必须自行吞掉写入失败，不得影响思考与工具执行。
 type EventSink interface {
 	Emit(event string, attrs ...slog.Attr)
+}
+
+// attachEvents 把事件槽接到时间线、待办、cron 与后台任务，供各节点埋点。
+func (e *Engine) attachEvents(sink EventSink) {
+	if e == nil {
+		return
+	}
+	e.events = sink
+	if e.timeline != nil {
+		e.timeline.events = sink
+	}
+	if e.todo != nil {
+		e.todo.events = sink
+		e.todo.engine = e
+	}
+	if e.cron != nil {
+		e.cron.engine = e
+	}
+	if e.jobs != nil {
+		e.jobs.engine = e
+	}
 }
 
 // emit 在事件槽为空时直接返回，保证观测失败不影响主流程。

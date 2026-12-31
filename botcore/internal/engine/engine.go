@@ -100,6 +100,10 @@ type Engine struct {
 	roundSeq uint64
 	// roundID 保存当前轮次编号，供同轮事件串联。
 	roundID atomic.Value
+	// todoSeenMu 保护 todoSeen。
+	todoSeenMu sync.Mutex
+	// todoSeen 记录已经写过 todo_in 的待办 ID，避免重复入队事件。
+	todoSeen map[string]struct{}
 	// wakeCh 是容量为 1 的唤醒通道，由后台事件源与后台任务在持久化入队后非阻塞发信号。
 	wakeCh chan struct{}
 	// urgentMu 保护前台工具执行期间的突发思考通知通道 urgentCh；持锁期间不得调用外部回调或获取其他锁。
@@ -203,7 +207,7 @@ func New(deps Deps) (*Engine, error) {
 		events:   deps.Events,
 		wakeCh:   make(chan struct{}, 1),
 	}
-	tlMgr.events = deps.Events
+	eng.attachEvents(deps.Events)
 	if err := eng.validateRegisteredTools(); err != nil {
 		return nil, err
 	}

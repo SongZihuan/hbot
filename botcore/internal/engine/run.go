@@ -50,7 +50,7 @@ func (e *Engine) runLoop(ctx context.Context) error {
 	var prevWoken map[string]struct{}
 	for ctx.Err() == nil {
 		e.drainWake()
-		pending, err := e.todo.listPending(ctx)
+		pending, err := e.loadPending(ctx)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil
@@ -194,6 +194,7 @@ func (e *Engine) runToolCalls(ctx context.Context, calls []ToolCall) error {
 	defer stopUrgent()
 
 	urgentTriggered := false
+	var skippedIDs []string
 	for _, tc := range calls {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -204,6 +205,7 @@ func (e *Engine) runToolCalls(ctx context.Context, calls []ToolCall) error {
 		skipped := urgentTriggered || hasUrgentSignal(urgentCh)
 		if skipped {
 			urgentTriggered = true
+			skippedIDs = append(skippedIDs, tc.ID)
 			res = skippedToolResult(tc)
 		} else {
 			e.emitToolStart(tc)
@@ -223,6 +225,9 @@ func (e *Engine) runToolCalls(ctx context.Context, calls []ToolCall) error {
 		if err := e.timeline.appendToolResult(ctx, res); err != nil {
 			return fmt.Errorf("append tool result (%s): %w", tc.Name, err)
 		}
+	}
+	if urgentTriggered {
+		e.emitUrgent(skippedIDs)
 	}
 	return nil
 }

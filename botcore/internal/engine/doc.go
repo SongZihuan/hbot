@@ -15,6 +15,7 @@
 //   - types.go：核心值类型、待办状态与内置工具常量
 //   - ports.go：外部适配器实现的最小端口接口
 //   - events.go：运行事件槽与模型/工具埋点辅助
+//   - events_queue.go：待办、cron、打断与后台任务埋点辅助
 //   - engine.go：[Engine] 实体、[New] 装配与公开入口
 //   - run.go：同步常驻主循环、唤醒信号与串行工具执行
 //   - timeout.go：工具前后台超时策略、校验、Schema 注入与参数剥离

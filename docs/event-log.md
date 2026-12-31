@@ -2,7 +2,7 @@
 
 botcore 把运行过程写成按天切分的 JSONL，供事后复原每一轮思考与工具执行。日志对模型透明：不进入工具列表，也不改变思考和执行流程。写入失败只在普通文本日志里告警，不影响 Bot 运行。
 
-本页描述文件位置、字段、配置，以及用 `jq` / DuckDB 分析的常用查询。待办进出、cron、突发打断和后台任务事件由后续埋点补齐；字段名已经固定。
+本页描述文件位置、字段、配置，以及用 `jq` / DuckDB 分析的常用查询。
 
 ## 文件位置
 
@@ -41,7 +41,7 @@ botcore `Config` 与宿主 `bots[]`：
 
 ## 事件类型
 
-当前已埋点：
+事件类型：
 
 | event | 何时写入 | 主要载荷 |
 | --- | --- | --- |
@@ -55,8 +55,10 @@ botcore `Config` 与宿主 `bots[]`：
 | `tool_start` / `tool_end` | 工具开始 / 结束 | `duration_ms` 记在结束事件 |
 | `tool_background` | 工具返回 running 回执、转入后台 | `job_id` `status` |
 | `tool_result` | 工具配对结果落盘前 | `result`；超长时另有 `result_bytes` `truncated` |
-
-后续埋点会补上：`todo_in` / `todo_out`、`cron_schedule` / `cron_fire`、`urgent_interrupt`（含 `skipped_tool_call_ids`）、`job_status`。
+| `todo_in` / `todo_out` | 待办进入 / 离开队列 | `todo_id` `status` `content` |
+| `cron_schedule` / `cron_fire` | cron 安排 / 触发 | `cron_id` `fire_at`；绑定待办时带 `todo_id` |
+| `urgent_interrupt` | 前台工具执行期间收到新事件 | `skipped_tool_call_ids` |
+| `job_status` | 后台任务状态变化 | `job_id` `tool_call_id` `status` |
 
 ## jq 示例
 
@@ -126,5 +128,12 @@ GROUP BY tool_name;
 SELECT round_id, total_tokens, duration_ms
 FROM events
 WHERE event = 'model_usage'
+ORDER BY time;
+
+-- 工具超时：前台超时后转后台，或后台任务 timed_out
+SELECT time, event, tool_name, job_id, status
+FROM events
+WHERE event = 'tool_background'
+   OR (event = 'job_status' AND status = 'timed_out')
 ORDER BY time;
 ```
