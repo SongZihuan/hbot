@@ -309,20 +309,10 @@ func related(msg Message, opt Options) bool {
 	return strings.EqualFold(msg.From, opt.To) || strings.EqualFold(msg.Target, opt.To)
 }
 
-func msgKey(msg Message) string {
-	if msg.MsgID != "" {
-		return msg.MsgID
-	}
-	return msg.Time + "\x00" + msg.From + "\x00" + msg.Text
-}
-
-// stableKey 只在消息带有 msgid 或 server-time 时用于 follow 去重。
-// 标准 IRC 没有这两项时，相同正文的后续回复必须照常输出。
+// stableKey 只在消息带有 msgid 时用于去重。
+// server-time 精度不够区分同一时刻的空行或重复正文。
 func stableKey(msg Message) string {
-	if msg.MsgID == "" && msg.Time == "" {
-		return ""
-	}
-	return msgKey(msg)
+	return msg.MsgID
 }
 
 func decode(msg ircmsg.Message) Message {
