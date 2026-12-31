@@ -28,6 +28,9 @@ func (s *session) follow(ctx context.Context, opt Options, seen map[string]bool)
 		case followDown:
 			next, err := cur.recover(ctx, opt, seen)
 			if err != nil {
+				if ctx.Err() != nil {
+					return nil
+				}
 				return err
 			}
 			cur = next
@@ -117,7 +120,11 @@ func (s *session) recover(ctx context.Context, opt Options, seen map[string]bool
 			continue
 		}
 		next.haltOnDown.Store(true)
-		if err := next.catchUp(opt, seen, cursor); err != nil {
+		next.setCursor(cursor)
+		if err := next.catchUp(ctx, opt, seen, cursor); err != nil {
+			if c := next.lastCursor(); c != "" {
+				cursor = c
+			}
 			next.close()
 			next.waitLoop(ctx)
 			lastErr = err
@@ -128,6 +135,9 @@ func (s *session) recover(ctx context.Context, opt Options, seen map[string]bool
 		noteFollow(opt, "chat: reconnected")
 		return next, nil
 	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if lastErr == nil {
 		lastErr = fmt.Errorf("chat: reconnect failed")
 	}
@@ -135,7 +145,7 @@ func (s *session) recover(ctx context.Context, opt Options, seen map[string]bool
 }
 
 // catchUp 在重连后按游标补读断线期间的历史；服务器不支持时直接返回。
-func (s *session) catchUp(opt Options, seen map[string]bool, cursor string) error {
+func (s *session) catchUp(ctx context.Context, opt Options, seen map[string]bool, cursor string) error {
 	if !s.hasCap("draft/chathistory") {
 		return nil
 	}
@@ -143,7 +153,7 @@ func (s *session) catchUp(opt Options, seen map[string]bool, cursor string) erro
 	if cursor != "" {
 		catch.Since = cursor
 	}
-	_, err := s.history(catch, seen)
+	_, err := s.history(ctx, catch, seen)
 	return err
 }
 

@@ -2,6 +2,7 @@ package chat
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -153,12 +154,157 @@ func TestFollowReconnectCancelDuringBackoff(t *testing.T) {
 
 	select {
 	case err := <-done:
-		if err != nil && !strings.Contains(err.Error(), "context canceled") {
+		if err != nil {
 			t.Fatalf("cancel during reconnect: %v", err)
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("cancel during reconnect wait did not return")
 	}
+}
+
+func TestFollowCatchUpRetryKeepsLaterPages(t *testing.T) {
+	fake := startFake(t)
+	fake.pageLimit = 2
+	fake.seed("hbot", "alice", "before", "m-before")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	out := &lockedBuffer{}
+	opt := Options{Addr: fake.addr(), User: "alice", To: "hbot", Follow: true, Out: out, Err: &lockedBuffer{}}
+
+	done := make(chan error, 1)
+	go func() { done <- Tail(ctx, opt) }()
+	waitForOutput(t, out, "before", 5*time.Second)
+
+	addr := fake.addr()
+	fake.shutdown()
+	time.Sleep(400 * time.Millisecond)
+	for i, text := range []string{"gap-one", "gap-two", "gap-three", "gap-four", "gap-five"} {
+		fake.seed("hbot", "alice", text, fmt.Sprintf("gap-%d", i+1))
+	}
+	fake.dropHistoryAfter = 1
+	if err := fake.listen(addr); err != nil {
+		t.Fatalf("relisten: %v", err)
+	}
+
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		got := out.String()
+		if strings.Contains(got, "gap-five") {
+			for _, want := range []string{"gap-one", "gap-two", "gap-three", "gap-four", "gap-five"} {
+				if strings.Count(got, want) != 1 {
+					t.Fatalf("catch-up retry lost or duplicated %q: %q", want, got)
+				}
+			}
+			cancel()
+			if err := <-done; err != nil {
+				t.Fatalf("Tail follow: %v", err)
+			}
+			return
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("Tail exited during catch-up retry: %v out=%q", err, got)
+		default:
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+	cancel()
+	t.Fatalf("catch-up retry missed later pages: %q", out.String())
+}
+
+func TestFollowQuietReconnectKeepsCatchUpCursor(t *testing.T) {
+	fake := startFake(t)
+	fake.seed("hbot", "alice", "before", "m-before")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	out := &lockedBuffer{}
+	errOut := &lockedBuffer{}
+	opt := Options{Addr: fake.addr(), User: "alice", To: "hbot", Follow: true, Out: out, Err: errOut}
+
+	done := make(chan error, 1)
+	go func() { done <- Tail(ctx, opt) }()
+	waitForOutput(t, out, "before", 5*time.Second)
+
+	addr := fake.addr()
+	fake.shutdown()
+	time.Sleep(400 * time.Millisecond)
+	if err := fake.listen(addr); err != nil {
+		t.Fatalf("relisten: %v", err)
+	}
+	waitForOutput(t, errOut, "chat: reconnected", 6*time.Second)
+
+	fake.shutdown()
+	time.Sleep(400 * time.Millisecond)
+	for i := 0; i < 101; i++ {
+		fake.seed("hbot", "alice", fmt.Sprintf("late-%03d", i), fmt.Sprintf("late-%03d", i))
+	}
+	if err := fake.listen(addr); err != nil {
+		t.Fatalf("second relisten: %v", err)
+	}
+
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		got := out.String()
+		if strings.Contains(got, "late-000") && strings.Contains(got, "late-100") {
+			cancel()
+			if err := <-done; err != nil {
+				t.Fatalf("Tail follow: %v", err)
+			}
+			return
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("Tail exited after quiet reconnect: %v out=%q", err, got)
+		default:
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+	cancel()
+	t.Fatalf("quiet reconnect lost catch-up cursor: %q", out.String())
+}
+
+func TestFollowRecoversWhenHistoryDisconnects(t *testing.T) {
+	fake := startFake(t)
+	fake.historyDelay = 800 * time.Millisecond
+	fake.seed("hbot", "alice", "before", "m-before")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	out := &lockedBuffer{}
+	opt := Options{Addr: fake.addr(), User: "alice", To: "hbot", Follow: true, Out: out, Err: &lockedBuffer{}}
+
+	done := make(chan error, 1)
+	go func() { done <- Tail(ctx, opt) }()
+	time.Sleep(200 * time.Millisecond)
+	addr := fake.addr()
+	fake.shutdown()
+	time.Sleep(400 * time.Millisecond)
+	fake.historyDelay = 0
+	if err := fake.listen(addr); err != nil {
+		t.Fatalf("relisten: %v", err)
+	}
+
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		fake.deliverLive("hbot", "alice", "after-history-drop", "m-after-hist")
+		if strings.Contains(out.String(), "after-history-drop") {
+			cancel()
+			if err := <-done; err != nil {
+				t.Fatalf("Tail follow: %v", err)
+			}
+			return
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("Tail aborted after history disconnect: %v out=%q", err, out.String())
+		default:
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+	cancel()
+	t.Fatalf("follow did not recover from history disconnect: %q", out.String())
 }
 
 func shortenFollowRetry(t *testing.T, minDelay, maxDelay time.Duration, limit int) func() {
