@@ -100,6 +100,39 @@ func TestOpenAIChatCompletionsAdapter(t *testing.T) {
 	}
 }
 
+func TestOpenAIChatReasoningContent(t *testing.T) {
+	hc := mockHTTPClient(func(_ *http.Request) (int, string) {
+		return http.StatusOK, `{
+			"id":"chatcmpl-r",
+			"object":"chat.completion",
+			"created":1,
+			"model":"gpt-4o-mini",
+			"choices":[{
+				"index":0,
+				"finish_reason":"stop",
+				"message":{"role":"assistant","content":"ok","reasoning_content":"step by step"}
+			}],
+			"usage":{"prompt_tokens":4,"completion_tokens":2,"total_tokens":6}
+		}`
+	})
+	m, err := NewModel(Config{
+		Provider: "openai", Model: "gpt-4o-mini", BaseURL: "https://openai.test/v1",
+		WireMode: WireModeChatCompletions, HTTPClient: hc,
+	})
+	if err != nil {
+		t.Fatalf("NewModel: %v", err)
+	}
+	resp, err := m.Generate(context.Background(), engine.ThinkRequest{
+		Messages: []engine.Message{{Role: engine.RoleUser, Content: "hi"}},
+	})
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	if resp.Reasoning != "step by step" {
+		t.Fatalf("reasoning=%q", resp.Reasoning)
+	}
+}
+
 func TestOpenAIResponsesAdapter(t *testing.T) {
 	hc := mockHTTPClient(func(_ *http.Request) (int, string) {
 		return http.StatusOK, `{
@@ -146,6 +179,7 @@ func TestAnthropicAdapter(t *testing.T) {
 			"model":"claude-sonnet-4-20250514",
 			"stop_reason":"tool_use",
 			"content":[
+				{"type":"thinking","thinking":"consider tools","signature":"sig"},
 				{"type":"text","text":"thinking"},
 				{"type":"tool_use","id":"toolu_1","name":"send_message","input":{"text":"yo"}}
 			],
@@ -173,7 +207,7 @@ func TestAnthropicAdapter(t *testing.T) {
 	if gotKey != "sk-ant-vault" {
 		t.Fatalf("expected X-Api-Key vault injection, got %q", gotKey)
 	}
-	if resp.Content != "thinking" || len(resp.ToolCalls) != 1 || resp.ToolCalls[0].ID != "toolu_1" || resp.Usage.TotalTokens != 20 {
+	if resp.Content != "thinking" || resp.Reasoning != "consider tools" || len(resp.ToolCalls) != 1 || resp.ToolCalls[0].ID != "toolu_1" || resp.Usage.TotalTokens != 20 {
 		t.Fatalf("unexpected anthropic response: %+v", resp)
 	}
 }

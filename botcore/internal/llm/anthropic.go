@@ -80,7 +80,7 @@ func (a *AnthropicAdapter) Generate(ctx context.Context, req engine.ThinkRequest
 		},
 		StopReason: engine.StopReasonEndTurn,
 	}
-	out.Content, out.ToolCalls = parseAnthropicContent(resp.Content)
+	out.Content, out.Reasoning, out.ToolCalls = parseAnthropicContent(resp.Content)
 	out.StopReason = anthropicStopReason(string(resp.StopReason))
 	return out, nil
 }
@@ -167,15 +167,20 @@ func anthropicTool(t engine.ToolSpec) anthropic.ToolUnionParam {
 	return tu
 }
 
-// parseAnthropicContent 从 Anthropic 响应中拆出文本与工具调用。
-func parseAnthropicContent(blocks []anthropic.ContentBlockUnion) (string, []engine.ToolCall) {
+// parseAnthropicContent 从 Anthropic 响应中拆出文本、thinking 与工具调用。
+func parseAnthropicContent(blocks []anthropic.ContentBlockUnion) (string, string, []engine.ToolCall) {
 	var texts []string
+	var thinking []string
 	var calls []engine.ToolCall
 	for _, block := range blocks {
 		switch block.Type {
 		case "text":
 			if block.Text != "" {
 				texts = append(texts, block.Text)
+			}
+		case "thinking":
+			if block.Thinking != "" {
+				thinking = append(thinking, block.Thinking)
 			}
 		case "tool_use":
 			calls = append(calls, engine.ToolCall{
@@ -185,7 +190,7 @@ func parseAnthropicContent(blocks []anthropic.ContentBlockUnion) (string, []engi
 			})
 		}
 	}
-	return strings.Join(texts, "\n"), calls
+	return strings.Join(texts, "\n"), strings.Join(thinking, "\n"), calls
 }
 
 // anthropicStopReason 把 Anthropic stop_reason 映射为 [engine.StopReason]。

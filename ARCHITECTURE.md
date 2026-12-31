@@ -92,6 +92,7 @@ contract/ （仅依赖 Go 标准库的 SEP-3415 MCP 事件线协议模块，仅�
 ~/.hbot/bots/<bot_id>/
 ├── manifest.json     # Bot 身份标识与 Schema 版本（v6）
 ├── state.db          # modernc.org/sqlite：timeline / timeline_summary / todos / background_jobs / cron_jobs / event_cursors
+├── events/           # 按天切分的结构化运行事件 JSONL，与 state.db 分开
 └── memory/           # store 管理的 Markdown 长期记忆文档（如 AGENTS.md）
 ```
 

@@ -1,7 +1,7 @@
 // Package eventlog 把 botcore 运行事件写成按天切分的 JSONL 文件。
 //
 // 本包只负责落盘基础设施：稳定 schema、脱敏、截断、按天切换与过期清理。
-// 引擎节点埋点由后续改动调用 [Logger.Emit]，本包不进入模型工具列表，也不改写思考流程。
+// 引擎通过 [Logger.Emit] 写入运行事件，本包不进入模型工具列表，也不改写思考流程。
 // 事件文件位于 <dataDir>/events/YYYY-MM-DD.jsonl，与 state.db 完全分开。
 //
 // 推荐阅读顺序：

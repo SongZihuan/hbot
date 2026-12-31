@@ -127,6 +127,21 @@ func (a *OpenAIAdapter) generateChatCompletions(ctx context.Context, req engine.
 	return out, nil
 }
 
+// chatReasoning 从 Chat Completions 消息的扩展字段读取推理全文。
+func chatReasoning(msg openai.ChatCompletionMessage) string {
+	var extra struct {
+		ReasoningContent string `json:"reasoning_content"`
+		Reasoning        string `json:"reasoning"`
+	}
+	if err := json.Unmarshal([]byte(msg.RawJSON()), &extra); err != nil {
+		return ""
+	}
+	if extra.ReasoningContent != "" {
+		return extra.ReasoningContent
+	}
+	return extra.Reasoning
+}
+
 // chatCompletionMessage 把一条对话消息转成 Chat Completions 消息。
 func chatCompletionMessage(m engine.Message) (openai.ChatCompletionMessageParamUnion, bool) {
 	switch m.Role {
@@ -172,6 +187,7 @@ func chatAssistantMessage(m engine.Message) openai.ChatCompletionMessageParamUni
 // applyChatChoice 把 Chat Completions 的首个 choice 写回统一响应。
 func applyChatChoice(out *engine.ThinkResponse, ch openai.ChatCompletionChoice) {
 	out.Content = ch.Message.Content
+	out.Reasoning = chatReasoning(ch.Message)
 	for _, tc := range ch.Message.ToolCalls {
 		fn := tc.Function
 		out.ToolCalls = append(out.ToolCalls, engine.ToolCall{
@@ -233,10 +249,33 @@ func (a *OpenAIAdapter) generateResponses(ctx context.Context, req engine.ThinkR
 		StopReason: engine.StopReasonEndTurn,
 	}
 	out.ToolCalls = responsesToolCalls(resp.Output)
+	out.Reasoning = responsesReasoning(resp.Output)
 	if len(out.ToolCalls) > 0 {
 		out.StopReason = engine.StopReasonToolUse
 	}
 	return out, nil
+}
+
+// responsesReasoning 拼接 Responses 输出中的 reasoning 文本与摘要。
+func responsesReasoning(output []responses.ResponseOutputItemUnion) string {
+	var parts []string
+	for _, item := range output {
+		if item.Type != "reasoning" {
+			continue
+		}
+		r := item.AsReasoning()
+		for _, c := range r.Content {
+			if c.Text != "" {
+				parts = append(parts, c.Text)
+			}
+		}
+		for _, s := range r.Summary {
+			if s.Text != "" {
+				parts = append(parts, s.Text)
+			}
+		}
+	}
+	return strings.Join(parts, "\n")
 }
 
 // responsesInputItems 把一条对话消息转成 Responses 输入项。
