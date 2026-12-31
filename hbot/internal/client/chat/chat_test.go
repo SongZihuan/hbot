@@ -60,14 +60,19 @@ func TestWaitCollectsDelayedReplyLines(t *testing.T) {
 	var out bytes.Buffer
 	opt := Options{
 		Addr: fake.addr(), User: "alice", To: "hbot",
-		Wait: 1500 * time.Millisecond, Out: &out,
+		Wait: 6 * time.Second, Out: &out,
 	}
+	start := time.Now()
 	if err := Send(ctx, opt, "hello bot"); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
+	elapsed := time.Since(start)
 	got := out.String()
 	if !strings.Contains(got, "reply-one") || !strings.Contains(got, "reply-two") {
 		t.Fatalf("wait missed delayed reply lines: %q", got)
+	}
+	if elapsed >= 5*time.Second {
+		t.Fatalf("wait blocked for full duration: %s", elapsed)
 	}
 }
 

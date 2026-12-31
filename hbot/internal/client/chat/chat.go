@@ -181,42 +181,70 @@ func (s *session) finishBatch(err error) {
 	}
 }
 
+const replyQuiet = 2 * time.Second
+
 func (s *session) waitReply(ctx context.Context, opt Options) error {
 	deadline := time.NewTimer(opt.Wait)
 	defer deadline.Stop()
+	idle := time.NewTimer(time.Hour)
+	idle.Stop()
+	defer idle.Stop()
 	got := false
 	notify(s.liveWait)
 	for {
-		if err := s.printBotReplies(opt, &got); err != nil {
+		printed, err := s.printBotReplies(opt)
+		if err != nil {
 			return err
+		}
+		if printed {
+			got = true
+			resetTimer(idle, replyQuiet)
 		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-deadline.C:
-			if err := s.printBotReplies(opt, &got); err != nil {
-				return err
-			}
-			if got {
-				return nil
-			}
-			return fmt.Errorf("chat: timed out waiting for reply")
+			return s.finishWait(opt, got)
+		case <-idle.C:
+			return s.finishWait(opt, got)
 		case <-s.liveWait:
 		}
 	}
 }
 
-func (s *session) printBotReplies(opt Options, got *bool) error {
+func (s *session) finishWait(opt Options, got bool) error {
+	printed, err := s.printBotReplies(opt)
+	if err != nil {
+		return err
+	}
+	if got || printed {
+		return nil
+	}
+	return fmt.Errorf("chat: timed out waiting for reply")
+}
+
+func (s *session) printBotReplies(opt Options) (bool, error) {
+	printed := false
 	for _, msg := range s.takeLive() {
 		if !strings.EqualFold(msg.From, opt.To) {
 			continue
 		}
 		if err := writeMessage(opt, msg); err != nil {
-			return err
+			return printed, err
 		}
-		*got = true
+		printed = true
 	}
-	return nil
+	return printed, nil
+}
+
+func resetTimer(timer *time.Timer, d time.Duration) {
+	if !timer.Stop() {
+		select {
+		case <-timer.C:
+		default:
+		}
+	}
+	timer.Reset(d)
 }
 
 func (s *session) nextLive(ctx context.Context) (Message, bool) {
