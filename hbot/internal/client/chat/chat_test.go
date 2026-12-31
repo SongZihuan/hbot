@@ -100,6 +100,66 @@ func TestTailSincePaginatesShortPages(t *testing.T) {
 	}
 }
 
+func TestSendSplitsLongAndMultilineText(t *testing.T) {
+	fake := startFake(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	opt := Options{Addr: fake.addr(), User: "alice", To: "hbot", Out: &bytes.Buffer{}}
+	long := strings.Repeat("a", 450)
+	if err := Send(ctx, opt, "first\n\n"+long); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if !fake.saw("hbot", "first") || !fake.saw("hbot", strings.Repeat("a", 400)) {
+		t.Fatal("long or multiline text was not split into PRIVMSG lines")
+	}
+	if fake.count("hbot", "") < 1 {
+		t.Fatal("blank line was not sent")
+	}
+}
+
+func TestWaitPrintsBlankReplyLine(t *testing.T) {
+	fake := startFake(t)
+	fake.replyBlank = true
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	var out bytes.Buffer
+	opt := Options{Addr: fake.addr(), User: "alice", To: "hbot", Wait: 3 * time.Second, Out: &out}
+	if err := Send(ctx, opt, "hello bot"); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if !strings.Contains(out.String(), "before") || !strings.Contains(out.String(), "<hbot> \n") || !strings.Contains(out.String(), "after") {
+		t.Fatalf("blank reply line missing: %q", out.String())
+	}
+}
+
+func TestNoHistoryFollowKeepsRepeatedText(t *testing.T) {
+	fake := startFake(t)
+	fake.noHistory = true
+	fake.liveOnWelcome = "same"
+	fake.repeatLive = 2
+
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	out := &lockedBuffer{}
+	opt := Options{Addr: fake.addr(), User: "alice", To: "hbot", Follow: true, Out: out, Err: &bytes.Buffer{}}
+	done := make(chan error, 1)
+	go func() { done <- Tail(ctx, opt) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if strings.Count(out.String(), "same") >= 2 {
+			cancel()
+			if err := <-done; err != nil && !strings.Contains(err.Error(), "context canceled") {
+				t.Fatalf("Tail follow: %v", err)
+			}
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel()
+	err := <-done
+	t.Fatalf("follow dropped repeated text: out=%q err=%v", out.String(), err)
+}
+
 func TestNoHistoryServerSendWaitAndTail(t *testing.T) {
 	fake := startFake(t)
 	fake.noHistory = true
@@ -233,6 +293,8 @@ type fakeIRC struct {
 	replyDelay        time.Duration
 	liveDuringHistory string
 	liveOnWelcome     string
+	repeatLive        int
+	replyBlank        bool
 	noHistory         bool
 }
 
@@ -285,9 +347,15 @@ func (s *fakeIRC) handle(conn net.Conn) {
 		write(":fake.local 001 " + nick + " :Welcome")
 		write(":fake.local 376 " + nick + " :End of MOTD")
 		if text := s.liveOnWelcome; text != "" {
+			n := s.repeatLive
+			if n < 1 {
+				n = 1
+			}
 			go func() {
 				time.Sleep(150 * time.Millisecond)
-				write(":hbot!u@fake PRIVMSG " + nick + " :" + text)
+				for i := 0; i < n; i++ {
+					write(":hbot!u@fake PRIVMSG " + nick + " :" + text)
+				}
 			}()
 		}
 	}
@@ -357,6 +425,14 @@ func (s *fakeIRC) seed(from, target, text, msgid string) {
 }
 
 func (s *fakeIRC) maybeReply(from, target, text string) {
+	if strings.EqualFold(target, "hbot") && s.replyBlank {
+		go func() {
+			s.record("hbot", from, "before")
+			s.record("hbot", from, "")
+			s.record("hbot", from, "after")
+		}()
+		return
+	}
 	if !strings.EqualFold(target, "hbot") || s.replyDelay <= 0 {
 		return
 	}
@@ -436,6 +512,18 @@ func parseLimit(raw string) (int, error) {
 	var n int
 	_, err := fmt.Sscanf(raw, "%d", &n)
 	return n, err
+}
+
+func (s *fakeIRC) count(nick, text string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, item := range s.hist {
+		if strings.EqualFold(item.target, nick) && item.text == text {
+			n++
+		}
+	}
+	return n
 }
 
 func (s *fakeIRC) saw(nick, text string) bool {
