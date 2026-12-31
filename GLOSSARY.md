@@ -34,7 +34,7 @@ Contract（github.com/.../hbot/contract：仅依赖 Go 标准库的 SEP-3415 事
 | **安全隔离** | **凭据模块** | `Secret` (`secret/`) | 顶层独立模块（零仓库内依赖）：SQLite WAL 逐条 AES-256-GCM（AAD 绑定 `(owner,name)`）、X25519 信封与 `*secret.AuthInjector`（隐式满足 `botcore.HTTPAuthInjector`）。 |
 | **内核门面** | **单 Bot 微内核** | `BotCore` (`botcore`, `*botcore.Instance`) | 纯 Go 嵌入式微内核库，对外仅暴露根包；根包按接口装配 `engine`、`store`、`llm`、`mcp` 四个对称子包。 |
 | **核心引擎** | **Engine 核心域** | `Engine` (`botcore/internal/engine`, `*engine.Engine`) | 仅依赖标准库的同步常驻主循环，内聚统一待办队列、`timeline` 与 `memory` 及内置工具集。 |
-| **状态存储** | **Store 持久化层** | `Store` (`botcore/internal/store`, `*store.Store`) | 统一管理轻状态包：`state.db`（WAL，含 `timeline`、`todos`、`event_cursors`）与 `memory/` Markdown 记忆文档，并自动迁移旧版 `inbox`、`todo.json`、`workboard.json`。 |
+| **状态存储** | **Store 持久化层** | `Store` (`botcore/internal/store`, `*store.Store`) | 统一管理轻状态包：`state.db`（WAL，含 `timeline`、`todos`、`background_jobs`、`event_cursors`）与 `memory/` Markdown 记忆文档，并自动迁移旧版 `inbox`、`todo.json`、`workboard.json`。 |
 | **模型接入** | **内置模型客户端** | `LLM` (`botcore/internal/llm`) | 内置 OpenAI（`chat_completions`/`responses`）与 Anthropic Messages 适配器，包含 `WithGuard` 带外护栏与 `sanitizeMessages` 线协议修复。 |
 | **协议引擎** | **MCP 客户端引擎** | `MCP Engine` (`botcore/internal/mcp`) | 纯双管 MCP 客户端引擎（`embedded` / `stdio` / `http`），负责 `Tools` 热发现路由（`CapabilityRegistry`）与 SEP-3415 `Events` 采集拦截。 |
 | **起步组件** | **Telegram 模块** | `Telegram` (`telegram/`) | 顶层平级官方起步模块，暴露 `telegram.message.received`（游标使用真实 `update.ID`）与 `send_message`；随时可删。 |
@@ -49,6 +49,7 @@ Contract（github.com/.../hbot/contract：仅依赖 Go 标准库的 SEP-3415 事
 | :--- | :--- | :--- |
 | **单一主体** | `Single Mind` | 一个 Bot 只有一个连续运行的意识与时间线，不再按聊天室切分 `SessionID`。 |
 | **统一待办队列** | `Todos` (`pending` / `done` / `abandoned` / `deferred`) | 合并原 `inbox` 与 `todo` 的单一 SQLite 队列。外部事件入队与推进上游 `cursor` 在同一事务完成；队列不空就持续唤醒模型，每条待办只能办完、放弃或推迟。 |
+| **后台任务** | `Background Jobs` (`background_jobs` / `job__*`) | 前台超时后继续在后台运行的工具调用，转后台时返回含 `job_id` 与 `status=running` 的回执；终态与重启中断均原子写入 `todos` 并唤醒主循环。 |
 | **唤醒通道** | `wakeCh` (cap=1) | 后台事件源持久化入队后非阻塞发信号的容量 1 通道；主循环在队列空时阻塞等待，避免忙轮询与丢失唤醒。 |
 | **长期记忆** | `Memory` (`memory/*.md`) | 内核一等能力，思考前自动置顶注入 `AGENTS.md` 与文件索引；暴露 `memory__*` 工具集供模型读写与检索。 |
 | **MCP 事件扩展** | `io.modelcontextprotocol/events` | SEP-3415（Beta）主动事件扩展：经 `events/list` 探测，支持 `events/poll`（带游标长轮询）与 `notifications/events/*` 推送拦截。 |

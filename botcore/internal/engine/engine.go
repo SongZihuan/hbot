@@ -15,16 +15,22 @@ const (
 	defaultMemoryToolsetKey = "memory"
 	// defaultTodoToolsetKey 是内置待办工具集的默认注册名。
 	defaultTodoToolsetKey = "todo"
+	// defaultJobToolsetKey 是内置后台任务工具集的默认注册名。
+	defaultJobToolsetKey = "job"
 )
 
-// Config 配置 [Engine] 的同步循环、工具超时与时间线参数。
+// Config 配置 [Engine] 的同步循环、工具超时、后台任务与时间线参数。
 type Config struct {
 	// BotID 是当前 Bot 标识，用于日志关联。
 	BotID string
 	// SystemPrompt 是宿主侧角色系统提示。
 	SystemPrompt string
-	// ActionTimeout 是单个同步工具调用的最大执行时间；<=0 时默认 2 分钟。
+	// ActionTimeout 是兼容默认前台超时（及内置工具前台上限）；<=0 时默认 2 分钟。
 	ActionTimeout time.Duration
+	// MaxBackgroundJobs 是允许同时运行的后台任务上限；0 时默认 8，负数报 [ErrInvalidConfig]。
+	MaxBackgroundJobs int
+	// DefaultToolTimeout 可选；覆盖未声明 [ToolSpec.Timeout] 的外部/MCP 工具默认策略。
+	DefaultToolTimeout *ToolTimeoutPolicy
 	// RetryBackoff 是思考或待办加载失败后的基础退避时长；<=0 时默认 1 秒。
 	RetryBackoff time.Duration
 	// TimelineLimit 是组装上下文时读取的活跃时间线条数；<=0 时默认 40。
@@ -43,6 +49,8 @@ type Deps struct {
 	Timeline TimelineStore
 	// Todo 必填；统一持久化待办队列存储。
 	Todo TodoStore
+	// Jobs 可选；后台任务持久化存储，为空时优先复用实现 [JobStore] 的 Todo，否则回退内存实现。
+	Jobs JobStore
 	// Memory 可选；长期记忆持久化存储，非空时自动注入快照并注册 memory__* 工具集。
 	Memory MemoryStore
 	// Sources 可选；按名称注册 0..N 个独立后台事件源。
@@ -59,6 +67,8 @@ type Deps struct {
 type Engine struct {
 	// cfg 是已填充默认值的基础运行参数。
 	cfg Config
+	// defaultToolPolicy 是未显式声明超时策略的外部/MCP 工具的默认策略。
+	defaultToolPolicy ToolTimeoutPolicy
 	// sources 是按名称注册的后台事件源集合。
 	sources map[string]EventSource
 	// model 是必填推理模型端口。
@@ -69,17 +79,19 @@ type Engine struct {
 	memory *memoryService
 	// todo 是内聚的统一待办队列服务，同时实现内置 todo__* 工具集。
 	todo *todoService
+	// jobs 是内聚的后台任务管理器，同时实现内置 job__* 工具集。
+	jobs *jobManager
 	// timeline 是内聚的时间线与上下文管理器。
 	timeline *timelineManager
 	// logger 是结构化日志器。
 	logger *slog.Logger
-	// wakeCh 是容量为 1 的唤醒通道，由后台事件源在持久化入队后非阻塞发信号。
+	// wakeCh 是容量为 1 的唤醒通道，由后台事件源与后台任务在持久化入队后非阻塞发信号。
 	wakeCh chan struct{}
 	// running 是原子运行门卫，防止同一 [Engine] 被并发重复调用 [Engine.Run]。
 	running atomic.Bool
 }
 
-// New 校验必填端口并构造 [Engine] 实体。
+// New 校验必填端口与超时策略并构造 [Engine] 实体。
 func New(deps Deps) (*Engine, error) {
 	if deps.Timeline == nil {
 		return nil, fmt.Errorf("%w: timeline store is required", ErrInvalidConfig)
@@ -92,10 +104,23 @@ func New(deps Deps) (*Engine, error) {
 	}
 	cfg := deps.Config
 	if cfg.ActionTimeout <= 0 {
-		cfg.ActionTimeout = 2 * time.Minute
+		cfg.ActionTimeout = defaultActionTimeout
+	}
+	if cfg.MaxBackgroundJobs < 0 {
+		return nil, fmt.Errorf("%w: max background jobs must be >= 0", ErrInvalidConfig)
+	}
+	if cfg.MaxBackgroundJobs == 0 {
+		cfg.MaxBackgroundJobs = defaultMaxBackgroundJobs
 	}
 	if cfg.RetryBackoff <= 0 {
 		cfg.RetryBackoff = defaultRetryBackoff
+	}
+	defaultPolicy := defaultExternalToolPolicy(cfg.ActionTimeout)
+	if cfg.DefaultToolTimeout != nil {
+		if err := ValidateToolTimeoutPolicy(*cfg.DefaultToolTimeout); err != nil {
+			return nil, fmt.Errorf("engine: default tool timeout: %w", err)
+		}
+		defaultPolicy = *cfg.DefaultToolTimeout
 	}
 	logger := deps.Logger
 	if logger == nil {
@@ -105,8 +130,19 @@ func New(deps Deps) (*Engine, error) {
 	var memSvc *memoryService
 	if deps.Memory != nil {
 		memSvc = newMemoryService(deps.Memory, logger)
+		memSvc.fgTimeout = cfg.ActionTimeout
 	}
 	todoSvc := newTodoService(deps.Todo, logger)
+	todoSvc.fgTimeout = cfg.ActionTimeout
+	jobStore := deps.Jobs
+	if jobStore == nil {
+		if js, ok := deps.Todo.(JobStore); ok {
+			jobStore = js
+		} else {
+			jobStore = newMemJobStore(deps.Todo)
+		}
+	}
+	jobMgr := newJobManager(jobStore, cfg.MaxBackgroundJobs, cfg.ActionTimeout, logger)
 	tlMgr := newTimelineManager(timelineConfig{
 		systemPrompt:       cfg.SystemPrompt,
 		timelineLimit:      cfg.TimelineLimit,
@@ -120,23 +156,29 @@ func New(deps Deps) (*Engine, error) {
 		sources = maps.Clone(deps.Sources)
 	}
 	eng := &Engine{
-		cfg:      cfg,
-		sources:  sources,
-		model:    deps.Model,
-		toolsets: registerDefaultToolsets(deps.Toolsets, memSvc, todoSvc),
-		memory:   memSvc,
-		todo:     todoSvc,
-		timeline: tlMgr,
-		logger:   logger,
-		wakeCh:   make(chan struct{}, 1),
+		cfg:               cfg,
+		defaultToolPolicy: defaultPolicy,
+		sources:           sources,
+		model:             deps.Model,
+		toolsets:          registerDefaultToolsets(deps.Toolsets, memSvc, todoSvc, jobMgr),
+		memory:            memSvc,
+		todo:              todoSvc,
+		jobs:              jobMgr,
+		timeline:          tlMgr,
+		logger:            logger,
+		wakeCh:            make(chan struct{}, 1),
 	}
+	if err := eng.validateRegisteredTools(); err != nil {
+		return nil, err
+	}
+	jobMgr.setWakeCallback(eng.signalWake)
 	todoSvc.setDeferScheduler(eng.deferViaClock, eng.cancelDeferredAlarm)
 	return eng, nil
 }
 
-// registerDefaultToolsets 复制外部工具集并按需挂载内置 memory 与 todo 工具集。
-func registerDefaultToolsets(ext map[string]Toolset, mem *memoryService, todo *todoService) map[string]Toolset {
-	out := make(map[string]Toolset, len(ext)+2)
+// registerDefaultToolsets 复制外部工具集并按需挂载内置 memory、todo 与 job 工具集。
+func registerDefaultToolsets(ext map[string]Toolset, mem *memoryService, todo *todoService, jobs *jobManager) map[string]Toolset {
+	out := make(map[string]Toolset, len(ext)+3)
 	maps.Copy(out, ext)
 	if _, exists := out[defaultMemoryToolsetKey]; !exists && mem != nil {
 		out[defaultMemoryToolsetKey] = mem
@@ -144,7 +186,40 @@ func registerDefaultToolsets(ext map[string]Toolset, mem *memoryService, todo *t
 	if _, exists := out[defaultTodoToolsetKey]; !exists && todo != nil {
 		out[defaultTodoToolsetKey] = todo
 	}
+	if _, exists := out[defaultJobToolsetKey]; !exists && jobs != nil {
+		out[defaultJobToolsetKey] = jobs
+	}
 	return out
+}
+
+// validateRegisteredTools 校验全部已注册工具显式声明的超时策略。
+func (e *Engine) validateRegisteredTools() error {
+	for _, k := range e.sortedToolsetKeys() {
+		ts := e.toolsets[k]
+		if ts == nil {
+			continue
+		}
+		for _, spec := range ts.ListTools() {
+			if spec.Timeout == nil {
+				continue
+			}
+			if err := ValidateToolTimeoutPolicy(*spec.Timeout); err != nil {
+				return fmt.Errorf("tool %q timeout policy: %w", spec.Name, err)
+			}
+		}
+	}
+	return nil
+}
+
+// effectiveToolPolicy 返回工具生效的超时策略并做兜底校验。
+func (e *Engine) effectiveToolPolicy(spec ToolSpec) (ToolTimeoutPolicy, error) {
+	if spec.Timeout == nil {
+		return e.defaultToolPolicy, nil
+	}
+	if err := ValidateToolTimeoutPolicy(*spec.Timeout); err != nil {
+		return ToolTimeoutPolicy{}, fmt.Errorf("tool %q timeout policy: %w", spec.Name, err)
+	}
+	return *spec.Timeout, nil
 }
 
 // Run 启动后台事件源并运行同步常驻主循环，直至 ctx 取消。
@@ -158,7 +233,7 @@ func (e *Engine) Run(ctx context.Context) error {
 	return e.runLoop(ctx)
 }
 
-// listTools 聚合全部已注册 [Toolset] 的工具并按名称排序去重。
+// listTools 聚合全部已注册 [Toolset] 的工具，按名称排序去重并注入超时覆盖参数说明。
 func (e *Engine) listTools() []ToolSpec {
 	seen := make(map[string]struct{})
 	var out []ToolSpec
@@ -172,15 +247,19 @@ func (e *Engine) listTools() []ToolSpec {
 				continue
 			}
 			seen[spec.Name] = struct{}{}
-			out = append(out, spec)
+			policy := e.defaultToolPolicy
+			if spec.Timeout != nil {
+				policy = *spec.Timeout
+			}
+			out = append(out, injectTimeoutSchema(spec, policy))
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
 }
 
-// resolveToolset 按字典序定位声明了 toolName 的工具集。
-func (e *Engine) resolveToolset(toolName string) Toolset {
+// resolveTool 按字典序定位声明了 toolName 的工具集及其定义。
+func (e *Engine) resolveTool(toolName string) (Toolset, ToolSpec, bool) {
 	for _, k := range e.sortedToolsetKeys() {
 		ts := e.toolsets[k]
 		if ts == nil {
@@ -188,11 +267,20 @@ func (e *Engine) resolveToolset(toolName string) Toolset {
 		}
 		for _, spec := range ts.ListTools() {
 			if spec.Name == toolName {
-				return ts
+				return ts, spec, true
 			}
 		}
 	}
-	return nil
+	return nil, ToolSpec{}, false
+}
+
+// resolveToolset 按字典序定位声明了 toolName 的工具集。
+func (e *Engine) resolveToolset(toolName string) Toolset {
+	ts, _, ok := e.resolveTool(toolName)
+	if !ok {
+		return nil
+	}
+	return ts
 }
 
 // sortedToolsetKeys 返回有序工具集名称，保证自动路由与工具列表顺序稳定。

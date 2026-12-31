@@ -64,6 +64,12 @@ type TodoUpdateInput = engine.TodoUpdateInput
 // TodoResolveInput 是关闭待办条目入参的公开类型别名。
 type TodoResolveInput = engine.TodoResolveInput
 
+// ToolTimeoutPolicy 是工具前后台超时策略的公开类型别名。
+type ToolTimeoutPolicy = engine.ToolTimeoutPolicy
+
+// BackgroundTimeoutUnlimited 表示后台任务不设超时上限，直至完成或被模型取消。
+const BackgroundTimeoutUnlimited = engine.BackgroundTimeoutUnlimited
+
 // EmbeddedMCPServer 是可选进程内 MCP 端点的公开接口。
 type EmbeddedMCPServer interface {
 	Name() string

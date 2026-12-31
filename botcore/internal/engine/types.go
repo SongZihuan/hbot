@@ -33,6 +33,10 @@ const (
 	ToolTodoDefer = "todo__defer"
 	// ToolTodoList 是查询待办列表的内置工具名。
 	ToolTodoList = "todo__list"
+	// ToolJobStatus 是查询后台任务状态的内置工具名。
+	ToolJobStatus = "job__status"
+	// ToolJobCancel 是取消运行中后台任务的内置工具名。
+	ToolJobCancel = "job__cancel"
 )
 
 // Role 标识对话消息的发言角色。
@@ -57,6 +61,8 @@ type ToolSpec struct {
 	Description string `json:"description,omitempty"`
 	// InputSchema 是入参 JSON Schema。
 	InputSchema json.RawMessage `json:"input_schema,omitempty"`
+	// Timeout 可选，声明该工具的前后台超时默认值与上限；为空时使用引擎默认外部工具策略。
+	Timeout *ToolTimeoutPolicy `json:"timeout,omitempty"`
 }
 
 // ToolCall 描述一次待执行或已发起的工具调用。

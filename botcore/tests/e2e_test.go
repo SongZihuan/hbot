@@ -448,3 +448,189 @@ func TestBotCoreE2ESingleMindMemoryTodoAndRestart(t *testing.T) {
 		t.Fatalf("unexpected seenHistory: %v", model.seenHistory)
 	}
 }
+
+func TestBotCoreE2EBackgroundJobAndRestartRecovery(t *testing.T) {
+	dir := t.TempDir()
+	workMock := newMockMCPServer(t, "work", "task.start")
+	releaseSlow := make(chan struct{})
+	mcp.AddTool(workMock.srv, &mcp.Tool{Name: "slow_job", Description: "slow task"},
+		func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+			select {
+			case <-releaseSlow:
+				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "e2e-bg-result"}}}, nil, nil
+			case <-ctx.Done():
+				return nil, nil, ctx.Err()
+			}
+		})
+	hangStarted := make(chan struct{})
+	var hangStartOnce sync.Once
+	blockForever := make(chan struct{})
+	mcp.AddTool(workMock.srv, &mcp.Tool{Name: "hang_job", Description: "hanging task"},
+		func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+			hangStartOnce.Do(func() { close(hangStarted) })
+			select {
+			case <-blockForever:
+				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "never"}}}, nil, nil
+			case <-ctx.Done():
+				return nil, nil, ctx.Err()
+			}
+		})
+	workMock.push("evt-bg", "task.start", "1", "run slow job")
+
+	var mu sync.Mutex
+	var step int
+	var sawBGResult bool
+	var hangRequested bool
+	var interruptedCount int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		mu.Lock()
+		defer mu.Unlock()
+		last := req.Messages[len(req.Messages)-1]
+		ids := extractTodoIDs(last.Content)
+		step++
+		var tcs []map[string]any
+		if strings.Contains(last.Content, "run slow job") {
+			tcs = append(tcs, map[string]any{
+				"id": "call-slow", "type": "function",
+				"function": map[string]any{"name": "work__slow_job", "arguments": `{}`},
+			})
+		}
+		if strings.Contains(last.Content, "run hang job") && !hangRequested {
+			hangRequested = true
+			tcs = append(tcs, map[string]any{
+				"id": "call-hang", "type": "function",
+				"function": map[string]any{"name": "work__hang_job", "arguments": `{"foreground_timeout":"0"}`},
+			})
+		}
+		if strings.Contains(last.Content, "e2e-bg-result") {
+			sawBGResult = true
+		}
+		if strings.Contains(last.Content, "interrupted") && strings.Contains(last.Content, "副作用不确定") {
+			interruptedCount++
+		}
+		for i, id := range ids {
+			arg, _ := json.Marshal(map[string]string{"id": id})
+			tcs = append(tcs, map[string]any{
+				"id": "ack-" + strconv.Itoa(step) + "-" + strconv.Itoa(i), "type": "function",
+				"function": map[string]any{"name": "todo__complete", "arguments": string(arg)},
+			})
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id": "cmpl", "object": "chat.completion", "created": step, "model": "test-model",
+			"choices": []map[string]any{{
+				"index": 0, "finish_reason": "tool_calls",
+				"message": map[string]any{"role": "assistant", "content": "", "tool_calls": tcs},
+			}},
+			"usage": map[string]any{"prompt_tokens": 2, "completion_tokens": 2, "total_tokens": 4},
+		})
+	}))
+	defer srv.Close()
+	defer close(blockForever)
+
+	cfg := botcore.Config{
+		BotID:         "bg-bot",
+		DataDir:       dir,
+		ActionTimeout: 40 * time.Millisecond,
+		PollInterval:  30 * time.Millisecond,
+		PollWaitSec:   1,
+		LLM: botcore.LLMConfig{
+			Provider: "openai", Model: "test-model", BaseURL: srv.URL,
+			WireMode: "chat_completions", HTTPClient: srv.Client(),
+		},
+	}
+
+	// 第 1 次运行：触发前台超时转后台，完成后唤醒主循环并消费结果。
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	inst1, err := botcore.New(cfg, botcore.WithEmbeddedMCP("work", workMock))
+	if err != nil {
+		t.Fatalf("New 1: %v", err)
+	}
+	errCh1 := make(chan error, 1)
+	go func() { errCh1 <- inst1.Run(ctx1) }()
+
+	time.Sleep(150 * time.Millisecond)
+	close(releaseSlow)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		ok := sawBGResult
+		mu.Unlock()
+		if ok {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	mu.Lock()
+	if !sawBGResult {
+		mu.Unlock()
+		cancel1()
+		if err := <-errCh1; err != nil {
+			t.Errorf("Run 1: %v", err)
+		}
+		_ = inst1.Close()
+		t.Fatal("expected background completion result delivered as todo in E2E")
+	}
+	mu.Unlock()
+
+	// 同一运行中启动一个 fg=0 后台阻塞任务，在运行期间直接退出，真实留下 running 状态记录。
+	workMock.push("evt-hang", "task.start", "2", "run hang job")
+	select {
+	case <-hangStarted:
+	case <-time.After(3 * time.Second):
+		cancel1()
+		if err := <-errCh1; err != nil {
+			t.Errorf("Run 1: %v", err)
+		}
+		_ = inst1.Close()
+		t.Fatal("expected work__hang_job started in background")
+	}
+	cancel1()
+	if err := <-errCh1; err != nil {
+		t.Fatalf("Run 1: %v", err)
+	}
+	if err := inst1.Close(); err != nil {
+		t.Fatalf("Close 1: %v", err)
+	}
+
+	// 第 2 次启动：必须恢复 1 条「已中断（副作用不确定）」事件；第 3 次启动不得重复。
+	for run := 2; run <= 3; run++ {
+		ctxN, cancelN := context.WithCancel(context.Background())
+		instN, err := botcore.New(cfg, botcore.WithEmbeddedMCP("work", workMock))
+		if err != nil {
+			t.Fatalf("New %d: %v", run, err)
+		}
+		errChN := make(chan error, 1)
+		go func() { errChN <- instN.Run(ctxN) }()
+		deadline = time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			mu.Lock()
+			c := interruptedCount
+			mu.Unlock()
+			if c >= 1 {
+				break
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		time.Sleep(120 * time.Millisecond)
+		cancelN()
+		if err := <-errChN; err != nil {
+			t.Fatalf("Run %d: %v", run, err)
+		}
+		if err := instN.Close(); err != nil {
+			t.Fatalf("Close %d: %v", run, err)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if interruptedCount != 1 {
+		t.Fatalf("expected exactly 1 interrupted event across restarts, got %d", interruptedCount)
+	}
+}
