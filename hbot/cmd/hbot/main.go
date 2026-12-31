@@ -34,6 +34,6 @@ func newRootCmd() *cobra.Command {
 		},
 	}
 
-	root.AddCommand(newServerCmd(&homeDir, &configPath), newOpsCmd(&homeDir, &configPath), versionCmd)
+	root.AddCommand(newServerCmd(&homeDir, &configPath), newOpsCmd(&homeDir, &configPath), newChatCmd(), versionCmd)
 	return root
 }
