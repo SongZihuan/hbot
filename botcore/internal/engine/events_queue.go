@@ -2,58 +2,18 @@ package engine
 
 import (
 	"context"
-	"encoding/json"
 	"log/slog"
-	"strings"
 	"time"
 )
 
 // emitTodo 记录待办进入或离开队列。
 func (e *Engine) emitTodo(event string, item TodoItem) {
-	attrs := []slog.Attr{
+	e.emit(event,
 		e.roundAttr(),
 		slog.String(fieldTodoID, item.ID),
 		slog.String(fieldStatus, string(item.Status)),
 		slog.String(fieldContent, item.Title),
-	}
-	if item.Source != "" {
-		attrs = append(attrs, slog.String(fieldSource, item.Source))
-	}
-	if sender := todoSender(item); sender != "" {
-		attrs = append(attrs, slog.String(fieldSender, sender))
-	}
-	e.emit(event, attrs...)
-}
-
-// todoSender 从待办详情 JSON 提取发送人，供 todo_in 区分渠道入口。
-func todoSender(item TodoItem) string {
-	detail := strings.TrimSpace(item.Detail)
-	if detail == "" || detail[0] != '{' {
-		return ""
-	}
-	var payload map[string]any
-	if json.Unmarshal([]byte(detail), &payload) != nil {
-		return ""
-	}
-	for _, key := range []string{"from_nick", "from_username", "from_user_id"} {
-		if s := stringifySender(payload[key]); s != "" {
-			return s
-		}
-	}
-	return ""
-}
-
-// stringifySender 把 JSON 里的发送人字段收成日志可用的短文本。
-func stringifySender(v any) string {
-	switch n := v.(type) {
-	case string:
-		return strings.TrimSpace(n)
-	case float64:
-		b, _ := json.Marshal(n)
-		return string(b)
-	default:
-		return ""
-	}
+	)
 }
 
 // loadPending 读取当前 pending 待办，并把尚未记录过的条目写成 todo_in。
@@ -167,3 +127,4 @@ func (m *jobManager) noteJobFinished(job Job) {
 	}
 	m.engine.notePendingTodos(pending)
 }
+

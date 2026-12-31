@@ -74,10 +74,6 @@ const (
 	FieldSkippedToolCallIDs = "skipped_tool_call_ids"
 	// FieldFireAt 是定时唤醒的计划触发时间。
 	FieldFireAt = "fire_at"
-	// FieldSource 是待办来源，通常为 MCP endpoint ID，例如 telegram 或 irc。
-	FieldSource = "source"
-	// FieldSender 是外部消息发送人，例如 IRC nick 或 Telegram username。
-	FieldSender = "sender"
 )
 
 // 事件类型：第二个 PR 按这些名字埋点，本包只保证写入格式稳定。
