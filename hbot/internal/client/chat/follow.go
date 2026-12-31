@@ -99,7 +99,7 @@ func printFollow(opt Options, seen map[string]bool, sess *session, msg Message) 
 // recover 关闭旧连接并按上限退避重连；成功后尽量用 chathistory 补上断线窗口。
 func (s *session) recover(ctx context.Context, opt Options, seen map[string]bool) (*session, error) {
 	s.mu.Lock()
-	cursor := s.cursor
+	cursor, cursorTime := s.cursor, s.cursorTime
 	s.mu.Unlock()
 	s.close()
 	s.waitLoop(ctx)
@@ -119,15 +119,13 @@ func (s *session) recover(ctx context.Context, opt Options, seen map[string]bool
 			continue
 		}
 		next.haltOnDown.Store(true)
-		if cursor != "" {
-			next.mu.Lock()
-			next.cursor = cursor
-			next.mu.Unlock()
-		}
+		next.mu.Lock()
+		next.cursor, next.cursorTime = cursor, cursorTime
+		next.mu.Unlock()
 		if err := next.catchUp(ctx, opt, seen, cursor); err != nil {
 			next.mu.Lock()
 			if next.cursor != "" {
-				cursor = next.cursor
+				cursor, cursorTime = next.cursor, next.cursorTime
 			}
 			next.mu.Unlock()
 			next.close()

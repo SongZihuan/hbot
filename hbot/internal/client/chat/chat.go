@@ -78,13 +78,10 @@ func Tail(ctx context.Context, opt Options) error {
 		if err != nil && (!opt.Follow || !sess.isDown()) {
 			return err
 		}
-		sess.histReady = err == nil
 	} else if err := opt.noteNoHistory(); err != nil {
 		return err
 	}
-	if !sess.hasCap("draft/chathistory") {
-		sess.histReady = true
-	}
+	sess.histReady = err == nil
 	if !opt.Follow {
 		return nil
 	}
@@ -124,6 +121,7 @@ type session struct {
 	downOnce   sync.Once
 	loopDone   chan struct{} // irc-go Loop 退出后关闭
 	cursor     string        // 最近一条已输出消息的 msgid/time 游标；默认空
+	cursorTime string        // 该游标对应的 UTC 毫秒时间；空表示尚无法比较先后
 	haltOnDown atomic.Bool   // follow 为 true 时断开后停止库内自动重连，改由本包退避重连
 	histReady  bool          // 初始历史已完整输出后，实时消息才推进补读游标
 }
@@ -192,12 +190,17 @@ func (s *session) markDown() {
 	notify(s.liveWait)
 }
 
-// noteCursor 记录可用于 CHATHISTORY AFTER 的游标。
+// noteCursor 只向前记录可用于 CHATHISTORY AFTER 的游标。
 func (s *session) noteCursor(msg Message) {
-	if cursor := pageCursor(msg); cursor != "" {
-		s.mu.Lock()
-		s.cursor = cursor
-		s.mu.Unlock()
+	cursor, stamp := pageCursor(msg), canonicalChatHistoryTime(msg.Time)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if cursor == "" || (stamp != "" && s.cursorTime != "" && stamp < s.cursorTime) {
+		return
+	}
+	s.cursor = cursor
+	if stamp != "" {
+		s.cursorTime = stamp
 	}
 }
 

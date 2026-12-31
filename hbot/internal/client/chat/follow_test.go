@@ -313,6 +313,55 @@ func TestFollowLiveMessagesAdvanceCatchUpCursor(t *testing.T) {
 	t.Fatalf("live follow did not catch up full gap: %q", out.String())
 }
 
+func TestFollowOlderLiveMessageKeepsCatchUpCursor(t *testing.T) {
+	fake := startFake(t)
+	fake.timeOnly = true
+	fake.seedAt("hbot", "alice", "newer-live", "", "2026-01-02T00:00:02.000Z")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	out := &lockedBuffer{}
+	opt := Options{Addr: fake.addr(), User: "alice", To: "hbot", Follow: true, Out: out, Err: &lockedBuffer{}}
+
+	done := make(chan error, 1)
+	go func() { done <- Tail(ctx, opt) }()
+	waitForOutput(t, out, "newer-live", 5*time.Second)
+
+	fake.deliverLiveAt("hbot", "alice", "older-live", "", "2026-01-02T00:00:01.000Z")
+	waitForOutput(t, out, "older-live", 5*time.Second)
+
+	addr := fake.addr()
+	fake.shutdown()
+	time.Sleep(300 * time.Millisecond)
+	fake.seedAt("hbot", "alice", "gap-after", "", "2026-01-02T00:00:03.000Z")
+	if err := fake.listen(addr); err != nil {
+		t.Fatalf("relisten: %v", err)
+	}
+
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		got := out.String()
+		if strings.Contains(got, "gap-after") {
+			if strings.Count(got, "newer-live") != 1 {
+				t.Fatalf("older live message rewound catch-up cursor: %q", got)
+			}
+			cancel()
+			if err := <-done; err != nil {
+				t.Fatalf("Tail follow: %v", err)
+			}
+			return
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("Tail exited after older live message: %v out=%q", err, got)
+		default:
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+	cancel()
+	t.Fatalf("older live message lost catch-up: %q", out.String())
+}
+
 func TestFollowInterruptedHistoryDoesNotSkip(t *testing.T) {
 	fake := startFake(t)
 	fake.pageLimit = 1
