@@ -165,6 +165,46 @@ type failWriter struct{}
 
 func (failWriter) Write([]byte) (int, error) { return 0, errors.New("disk full") }
 
+func TestLoggerRedactsStructuredAndEscapedSecrets(t *testing.T) {
+	dataDir := t.TempDir()
+	secret := "tok\"en-value"
+	lg, err := Open(Options{
+		BotID:   "bot-a",
+		DataDir: dataDir,
+		Secrets: []string{secret},
+		Now:     func() time.Time { return time.Date(2027, 1, 1, 8, 0, 0, 0, time.UTC) },
+	})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	lg.Emit(EventToolCall,
+		slog.Any(FieldArguments, map[string]string{"token": secret}),
+		slog.String(FieldContent, `{"token":"tok\"en-value"}`),
+	)
+	if err := lg.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dataDir, DirName, "2027-01-01.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), secret) || strings.Contains(string(raw), `tok\"en-value`) {
+		t.Fatalf("secret leaked: %s", raw)
+	}
+}
+
+func TestLoggerEmitAfterCloseDoesNotPanic(t *testing.T) {
+	dataDir := t.TempDir()
+	lg, err := Open(Options{BotID: "bot-a", DataDir: dataDir})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if err := lg.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	lg.Emit(EventToolStart, slog.String(FieldToolCallID, "c1"))
+}
+
 func TestJSONHandlerHandleUsesRecordTime(t *testing.T) {
 	var buf bytes.Buffer
 	h := newJSONHandler(handlerOptions{botID: "bot-a", writer: &buf})

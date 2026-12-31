@@ -1,6 +1,7 @@
 package eventlog
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -27,6 +28,39 @@ func TestRedactReplacesKnownSecretsAndCommonFormats(t *testing.T) {
 	}
 	if !strings.Contains(got, "ab") {
 		t.Fatalf("short secret %q should be ignored, got %q", "ab", got)
+	}
+}
+
+func TestRedactReplacesJSONEscapedSecret(t *testing.T) {
+	secret := "tok\"en\\value"
+	escaped := `tok\"en\\value`
+	got := Redact(`{"token":"`+escaped+`"}`, []string{secret})
+	if strings.Contains(got, secret) || strings.Contains(got, escaped) {
+		t.Fatalf("escaped secret leaked: %q", got)
+	}
+	if !strings.Contains(got, Redacted) {
+		t.Fatalf("expected placeholder in %q", got)
+	}
+}
+
+func TestRedactValueWalksStructuredPayloads(t *testing.T) {
+	secret := "live-secret-value"
+	got := redactValue(map[string]string{"token": secret}, []string{secret})
+	raw, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), secret) {
+		t.Fatalf("map secret leaked: %s", raw)
+	}
+
+	got = redactValue([]string{"prefix-" + secret}, []string{secret})
+	raw, err = json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), secret) {
+		t.Fatalf("slice secret leaked: %s", raw)
 	}
 }
 
