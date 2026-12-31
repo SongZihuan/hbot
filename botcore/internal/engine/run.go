@@ -271,21 +271,23 @@ func deferAlarmID(todoID string) string {
 	return deferAlarmPrefix + todoID
 }
 
-// cancelDeferredAlarm 尽力撤回推迟待办时安排的闹钟；撤回失败只记警告日志。
-func (e *Engine) cancelDeferredAlarm(ctx context.Context, todoID string) {
+// cancelDeferredAlarm 尽力撤回推迟待办时安排的闹钟；撤回失败只记警告日志，并返回是否确认撤回成功。
+func (e *Engine) cancelDeferredAlarm(ctx context.Context, todoID string) bool {
 	ts := e.resolveToolset("clock__cancel")
 	if ts == nil {
 		e.logger.Warn("engine: clock__cancel tool not registered; deferred alarm may fire again", "todo_id", todoID)
-		return
+		return false
 	}
 	argsRaw, err := json.Marshal(map[string]string{"id": deferAlarmID(todoID)})
 	if err != nil {
-		return
+		return false
 	}
 	callCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), e.cfg.ActionTimeout)
 	defer cancel()
 	res, err := ts.Call(callCtx, ToolCall{ID: "defer-cancel-" + todoID, Name: "clock__cancel", Arguments: argsRaw})
 	if err != nil || res.IsError {
 		e.logger.Warn("engine: cancel deferred alarm failed", "todo_id", todoID, "err", err, "result", res.Content)
+		return false
 	}
+	return true
 }
