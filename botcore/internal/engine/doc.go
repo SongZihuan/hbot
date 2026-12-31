@@ -18,6 +18,7 @@
 //   - timeout.go：工具前后台超时策略、校验、Schema 注入与参数剥离
 //   - job_types.go：后台任务值类型、状态枚举与协调器结构
 //   - job.go：后台任务管理器、并发上限、竞态消除与重启中断恢复
+//   - urgent.go：突发思考时的立即转后台/取消不等待、未执行配对结果与超时失败文案
 //   - job_tools.go：内置 job__status / job__cancel 工具与回执/通知格式
 //   - job_mem.go：内存版 [JobStore] 默认回退实现
 //   - todo.go：统一待办队列服务与内置 todo__* 工具集

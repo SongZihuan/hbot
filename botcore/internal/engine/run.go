@@ -121,11 +121,34 @@ func (e *Engine) runStep(ctx context.Context, pending []TodoItem) error {
 	if err := e.timeline.commitThink(ctx, pending, resp.Content, resp.ToolCalls); err != nil {
 		return fmt.Errorf("commit think: %w", err)
 	}
-	for _, tc := range resp.ToolCalls {
+	if len(resp.ToolCalls) == 0 {
+		return nil
+	}
+	return e.runToolCalls(ctx, resp.ToolCalls)
+}
+
+// runToolCalls 在同一助手步内串行执行工具调用；一旦收到新事件触发突发思考，
+// 剩余未执行调用全部写入配对的未执行结果后立即返回思考。
+func (e *Engine) runToolCalls(ctx context.Context, calls []ToolCall) error {
+	urgentCh, stopUrgent := e.beginForegroundTools()
+	defer stopUrgent()
+
+	urgentTriggered := false
+	for _, tc := range calls {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		res := e.executeTool(ctx, tc)
+		var res ToolResult
+		if urgentTriggered || hasUrgentSignal(urgentCh) {
+			urgentTriggered = true
+			res = skippedToolResult(tc)
+		} else {
+			out := e.executeTool(ctx, tc, urgentCh)
+			res = out.result
+			if out.urgent {
+				urgentTriggered = true
+			}
+		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -136,17 +159,28 @@ func (e *Engine) runStep(ctx context.Context, pending []TodoItem) error {
 	return nil
 }
 
-// executeTool 按工具前后台超时策略执行单个工具调用并补齐配对字段 tool_call_id 与 name。
-func (e *Engine) executeTool(ctx context.Context, call ToolCall) ToolResult {
+// executeTool 按工具前后台超时策略与突发思考信号执行单个工具调用，并补齐配对字段 tool_call_id 与 name。
+func (e *Engine) executeTool(ctx context.Context, call ToolCall, urgentCh <-chan struct{}) execOutcome {
 	ts, spec, ok := e.resolveTool(call.Name)
 	if !ok {
-		return toolErrResult(call, "no toolset found for tool "+call.Name)
+		return execOutcome{
+			result: toolErrResult(call, "no toolset found for tool "+call.Name),
+			urgent: hasUrgentSignal(urgentCh),
+		}
 	}
 	policy, err := e.effectiveToolPolicy(spec)
 	if err != nil {
-		return toolErrResult(call, err.Error())
+		return execOutcome{
+			result: toolErrResult(call, err.Error()),
+			urgent: hasUrgentSignal(urgentCh),
+		}
 	}
-	return e.jobs.execute(ctx, call, ts, policy)
+	return e.jobs.executeTool(ctx, toolExecInput{
+		call:     call,
+		toolset:  ts,
+		policy:   policy,
+		urgentCh: urgentCh,
+	})
 }
 
 // observationSink 返回供后台事件源使用的写入回调。
@@ -218,11 +252,34 @@ func (e *Engine) deferViaClock(ctx context.Context, in deferScheduleInput) (stri
 	return res.Content, nil
 }
 
-// signalWake 向容量为 1 的唤醒通道非阻塞投递信号；已有待消费信号时合并。
+// beginForegroundTools 登记前台工具执行阶段，返回突发思考广播通道与收尾注销函数。
+func (e *Engine) beginForegroundTools() (<-chan struct{}, func()) {
+	ch := make(chan struct{})
+	e.urgentMu.Lock()
+	e.urgentCh = ch
+	e.urgentMu.Unlock()
+	return ch, func() {
+		e.urgentMu.Lock()
+		if e.urgentCh == ch {
+			e.urgentCh = nil
+		}
+		e.urgentMu.Unlock()
+	}
+}
+
+// signalWake 向容量为 1 的唤醒通道非阻塞投递信号；若当前有前台工具在执行，
+// 同时关闭突发思考广播通道触发转后台或取消，不消费 wakeCh。
 func (e *Engine) signalWake() {
 	select {
 	case e.wakeCh <- struct{}{}:
 	default:
+	}
+	e.urgentMu.Lock()
+	ch := e.urgentCh
+	e.urgentCh = nil
+	e.urgentMu.Unlock()
+	if ch != nil {
+		close(ch)
 	}
 }
 

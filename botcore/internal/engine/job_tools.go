@@ -145,12 +145,21 @@ func normalizeToolResult(call ToolCall, res ToolResult, err error) ToolResult {
 
 // runningReceipt 构造工具转入后台时立即返回给模型的回执。
 func runningReceipt(call ToolCall, job Job) ToolResult {
+	return runningReceiptForReason(call, job, promoteTimeout)
+}
+
+// runningReceiptForReason 按转后台触发原因构造立即返回给模型的运行中回执。
+func runningReceiptForReason(call ToolCall, job Job, reason promoteReason) ToolResult {
+	msg := "任务已转入后台运行；完成后结果会作为新事件进入待办队列并唤醒主循环。可用 job__status 查询或 job__cancel 取消。"
+	if reason == promoteUrgent {
+		msg = "因收到新事件触发突发思考，任务已立即转入后台运行；完成后结果会作为新事件进入待办队列并唤醒主循环。可用 job__status 查询或 job__cancel 取消。"
+	}
 	return toolJSONResult(call, jobReceipt{
 		JobID:             job.ID,
 		Status:            JobRunning,
 		ToolName:          job.ToolName,
 		BackgroundTimeout: formatTimeoutValue(job.BackgroundTimeout),
-		Message:           "任务已转入后台运行；完成后结果会作为新事件进入待办队列并唤醒主循环。可用 job__status 查询或 job__cancel 取消。",
+		Message:           msg,
 	})
 }
 

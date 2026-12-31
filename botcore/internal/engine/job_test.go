@@ -287,9 +287,7 @@ func TestBackgroundZeroCancelsOnForegroundTimeout(t *testing.T) {
 	if !res.IsError || res.ToolCallID != "fg-1" || !strings.Contains(res.Content, "副作用不确定") {
 		t.Fatalf("expected foreground timeout error with uncertain side effects, got %+v", res)
 	}
-	if !cancelled.Load() {
-		t.Fatal("expected tool context cancelled on foreground timeout when bg=0")
-	}
+	waitUntil(t, time.Second, cancelled.Load, "expected tool context cancelled on foreground timeout when bg=0")
 }
 
 func TestBackgroundTimeoutStartsFromHandoff(t *testing.T) {

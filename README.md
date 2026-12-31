@@ -46,6 +46,7 @@ flowchart TB
 - **对称的 4 包六边形微内核**：`botcore/internal/` 精简为 `engine`（纯 Go 同步常驻主循环 + 统一待办队列 + `timeline` + `memory`，零第三方依赖）、`store`（SQLite WAL + Markdown）、`llm`（模型适配 + `WithGuard` + `sanitizeMessages`）、`mcp`（MCP 客户端与注册表），彼此严禁横向 `import`。
 - **统一持久化待办队列**：合并原 `inbox` 与 `todo` 为单一 SQLite `todos` 表；外部观察入队与推进上游 `cursor` 在同一 SQLite 事务完成（触达即签收），队列不空就持续唤醒模型，每条待办只能通过 `todo__complete`、`todo__abandon` 或 `todo__defer` 关闭。旧版 `inbox` 表与 `todo.json` / `workboard.json` 在首次升级到 schema v4 时自动迁入 `todos`。
 - **任务前后台超时与后台任务管理**：每个工具支持声明前后台超时默认值与上限，模型可在上限内覆盖；前台超时后任务继续在后台运行并立即返回 `job_id` 回执，终态与进程重启中断均在 schema v5 的 `background_jobs` 表与 `todos` 间原子落盘并唤醒主循环，内置 `job__status` 与 `job__cancel`。
+- **突发思考转后台与取消**：前台工具执行期间有新事件入队时，可转后台任务立即转入后台返回 `job_id` 回执（并发上限满时取消并标明「副作用不确定」），不可转后台任务立即取消且不等待协程退出（返回「副作用不确定」）；同一步剩余未执行调用写入配对跳过结果，立即交由模型处理新事件。
 - **记忆与待办一等内聚**：长期记忆（`memory/` Markdown，自动置顶 `AGENTS.md`）与统一待办队列（`todos`）作为内核一等能力，每次思考前自动注入记忆快照与待办临时视图，并可通过 `WithMemoryStore` / `WithTodoStore` 替换存储实现。
 - **带外模型护栏与协议修复**：调用频率窗口、Token 窗口预算、瞬时错误重试（`WithGuard`）与 `assistant(tool_calls)` ↔ `tool_result` 邻接修复（`sanitizeMessages`）全部收敛在 `llm` 层，不侵入主循环。
 - **纯双管标准 MCP 与起步套件**：默认内嵌 `telegram` 与 `clock`（时间与跨天持久化闹钟），随时可关闭并替换为外部 MCP。

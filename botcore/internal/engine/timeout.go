@@ -34,6 +34,8 @@ const (
 //     0 表示不允许转后台，-1 表示不限时直至完成或取消。
 //   - DefaultForeground 与 DefaultBackground 不能同时为 0。
 //   - 默认值不能超过对应上限；仅当 MaxBackground 为 -1 时，DefaultBackground 或模型覆盖值才允许为 -1。
+//   - 幂等约定：后台超时为 0（禁止转后台）且有副作用的工具必须自行保证幂等（例如使用去重 ID），
+//     因为前台超时或突发思考取消时引擎不等待协程退出，结果会标注「副作用不确定」。
 type ToolTimeoutPolicy struct {
 	// DefaultForeground 是未覆盖时的默认前台等待时长；0 表示立即转后台。
 	DefaultForeground time.Duration `json:"default_foreground"`
