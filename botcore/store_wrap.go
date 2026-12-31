@@ -150,6 +150,12 @@ type cronNoticeForwarder interface {
 	MarkCronNoticeForwarded(ctx context.Context, seq int64) error
 }
 
+// legacyClockTodoForwarder 是 SQLite 存储提供的旧 clock 已触发事件补投能力。
+type legacyClockTodoForwarder interface {
+	ListUnforwardedLegacyClockTodos(ctx context.Context) ([]engine.TodoItem, error)
+	MarkLegacyClockTodoForwarded(ctx context.Context, eventID string) error
+}
+
 // forwardCronNotice 把一条已触发定时通知幂等写入自定义待办存储，成功后在 SQLite 中标记已转发。
 func (s cronStoreWithTodo) forwardCronNotice(ctx context.Context, entry engine.CronEntry) (bool, error) {
 	_, newly, err := s.todo.EnqueueObservation(ctx, engine.CronTodoObservation(entry))
@@ -163,42 +169,81 @@ func (s cronStoreWithTodo) forwardCronNotice(ctx context.Context, entry engine.C
 	return newly, nil
 }
 
-// FireDueCrons 在 SQLite 原子触发后，把新增的定时唤醒事件幂等转发到自定义待办存储。
+// FireDueCrons 在 SQLite 原子触发后，把尚未转发的定时唤醒事件幂等转发到自定义待办存储。
+//
+// 转发范围取 SQLite 中全部未转发的已触发条目，而不只是本次新触发的条目：
+// 上次转发失败的条目已经是 fired，不会再次出现在本次 Fired 中，必须在后续扫描里补投。
 func (s cronStoreWithTodo) FireDueCrons(ctx context.Context, now time.Time) (engine.CronFireResult, error) {
 	res, err := s.CronStore.FireDueCrons(ctx, now)
 	if err != nil {
 		return res, err
 	}
+	forwarded, fwdErr := s.forwardPendingCronNotices(ctx, res.Fired)
+	res.NewlyNotified = forwarded
+	return res, fwdErr
+}
+
+// forwardPendingCronNotices 转发 SQLite 中尚未标记已转发的已触发定时通知。
+//
+// 存储不提供转发进度时，退回只转发本次新触发的条目。
+func (s cronStoreWithTodo) forwardPendingCronNotices(ctx context.Context, fired []engine.CronEntry) (int, error) {
+	entries := fired
+	if fw, ok := s.CronStore.(cronNoticeForwarder); ok {
+		listed, err := fw.ListUnforwardedCronNotices(ctx)
+		if err != nil {
+			return 0, err
+		}
+		entries = listed
+	}
 	forwarded := 0
-	for _, entry := range res.Fired {
+	for _, entry := range entries {
 		newly, enqErr := s.forwardCronNotice(ctx, entry)
 		if enqErr != nil {
-			res.NewlyNotified = forwarded
-			return res, enqErr
+			return forwarded, enqErr
 		}
 		if newly {
 			forwarded++
 		}
 	}
-	res.NewlyNotified = forwarded
-	return res, nil
+	return forwarded, nil
 }
 
 // SyncCronNotices 在启动时把尚未成功转发到自定义待办存储的已触发定时通知补投一次。
+//
+// 同时补投升级时只写入 SQLite 待办表的旧 clock 已触发事件，避免自定义待办存储看不到它们。
 func (s cronStoreWithTodo) SyncCronNotices(ctx context.Context) (int, error) {
-	fw, ok := s.CronStore.(cronNoticeForwarder)
+	newlyCount, err := s.forwardPendingCronNotices(ctx, nil)
+	if err != nil {
+		return newlyCount, err
+	}
+	legacy, legacyErr := s.forwardLegacyClockTodos(ctx)
+	return newlyCount + legacy, legacyErr
+}
+
+// forwardLegacyClockTodos 把迁移进 SQLite 的旧 clock 待办幂等补投到自定义待办存储，成功后记录转发标记。
+func (s cronStoreWithTodo) forwardLegacyClockTodos(ctx context.Context) (int, error) {
+	fw, ok := s.CronStore.(legacyClockTodoForwarder)
 	if !ok {
 		return 0, nil
 	}
-	entries, err := fw.ListUnforwardedCronNotices(ctx)
+	items, err := fw.ListUnforwardedLegacyClockTodos(ctx)
 	if err != nil {
 		return 0, err
 	}
 	newlyCount := 0
-	for _, entry := range entries {
-		newly, enqErr := s.forwardCronNotice(ctx, entry)
+	for _, item := range items {
+		_, newly, enqErr := s.todo.EnqueueObservation(ctx, engine.Observation{
+			EndpointID: item.Source,
+			EventID:    item.EventID,
+			EventName:  item.EventName,
+			Text:       item.Title,
+			RawData:    json.RawMessage(item.Detail),
+		})
 		if enqErr != nil {
 			return newlyCount, enqErr
+		}
+		if markErr := fw.MarkLegacyClockTodoForwarded(ctx, item.EventID); markErr != nil {
+			return newlyCount, markErr
 		}
 		if newly {
 			newlyCount++

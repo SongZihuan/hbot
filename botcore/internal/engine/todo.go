@@ -183,7 +183,10 @@ func (s *todoService) cancelLinkedCrons(ctx context.Context, todoID string) {
 	if s.cron == nil {
 		return
 	}
-	if _, err := s.cron.cancelByTodo(ctx, todoID); err != nil {
+	// 待办状态已经提交，清理不受本次工具调用的超时或突发中断影响。
+	cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.fgTimeout)
+	defer cancel()
+	if _, err := s.cron.cancelByTodo(cleanCtx, todoID); err != nil {
 		s.logger.Warn("engine: cancel linked crons failed", "todo_id", todoID, "err", err)
 	}
 }
