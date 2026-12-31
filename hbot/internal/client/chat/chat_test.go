@@ -51,11 +51,104 @@ func TestSendAndTailHistory(t *testing.T) {
 	}
 }
 
+func TestWaitCollectsDelayedReplyLines(t *testing.T) {
+	fake := startFake(t)
+	fake.replyDelay = 500 * time.Millisecond
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+
+	var out bytes.Buffer
+	opt := Options{
+		Addr: fake.addr(), User: "alice", To: "hbot",
+		Wait: 1500 * time.Millisecond, Out: &out,
+	}
+	if err := Send(ctx, opt, "hello bot"); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	got := out.String()
+	if !strings.Contains(got, "reply-one") || !strings.Contains(got, "reply-two") {
+		t.Fatalf("wait missed delayed reply lines: %q", got)
+	}
+}
+
+func TestTailSincePaginatesShortPages(t *testing.T) {
+	fake := startFake(t)
+	fake.pageLimit = 2
+	fake.seed("alice", "hbot", "one", "m1")
+	fake.seed("hbot", "alice", "two", "m2")
+	fake.seed("alice", "hbot", "three", "m3")
+	fake.seed("hbot", "alice", "four", "m4")
+	fake.seed("alice", "hbot", "five", "m5")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	var out bytes.Buffer
+	opt := Options{Addr: fake.addr(), User: "alice", To: "hbot", Since: "msgid=m1", Out: &out}
+	if err := Tail(ctx, opt); err != nil {
+		t.Fatalf("Tail: %v", err)
+	}
+	got := out.String()
+	for _, want := range []string{"two", "three", "four", "five"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("paginated tail missing %q: %q", want, got)
+		}
+	}
+}
+
+func TestTailFollowKeepsLiveMessageDuringHistory(t *testing.T) {
+	fake := startFake(t)
+	fake.seed("alice", "hbot", "old", "old1")
+	fake.liveDuringHistory = "live-now"
+
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	out := &lockedBuffer{}
+	opt := Options{Addr: fake.addr(), User: "alice", To: "hbot", Follow: true, Out: out}
+
+	done := make(chan error, 1)
+	go func() { done <- Tail(ctx, opt) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		got := out.String()
+		if strings.Contains(got, "old") && strings.Contains(got, "live-now") {
+			cancel()
+			if err := <-done; err != nil && !strings.Contains(err.Error(), "context canceled") {
+				t.Fatalf("Tail follow: %v", err)
+			}
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel()
+	err := <-done
+	t.Fatalf("follow missed history or live message: out=%q err=%v", out.String(), err)
+}
+
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 type fakeIRC struct {
-	ln      net.Listener
-	mu      sync.Mutex
-	clients map[string]net.Conn
-	hist    []histLine
+	ln                net.Listener
+	mu                sync.Mutex
+	clients           map[string]net.Conn
+	hist              []histLine
+	pageLimit         int
+	replyDelay        time.Duration
+	liveDuringHistory string
 }
 
 type histLine struct {
@@ -145,13 +238,32 @@ func (s *fakeIRC) handle(conn net.Conn) {
 				target, text := splitCmd(rest)
 				text = strings.TrimPrefix(text, ":")
 				s.record(nick, target, text)
+				s.maybeReply(nick, target, text)
 			case "CHATHISTORY":
-				s.replay(conn, nick)
+				s.replay(conn, nick, rest)
 			case "QUIT":
 				return
 			}
 		}
 	}
+}
+
+func (s *fakeIRC) seed(from, target, text, msgid string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.hist = append(s.hist, histLine{from: from, target: target, text: text, msgid: msgid})
+}
+
+func (s *fakeIRC) maybeReply(from, target, text string) {
+	if !strings.EqualFold(target, "hbot") || s.replyDelay <= 0 {
+		return
+	}
+	delay := s.replyDelay
+	go func() {
+		s.record("hbot", from, "reply-one")
+		time.Sleep(delay)
+		s.record("hbot", from, "reply-two")
+	}()
 }
 
 func (s *fakeIRC) record(from, target, text string) {
@@ -165,16 +277,59 @@ func (s *fakeIRC) record(from, target, text string) {
 	}
 }
 
-func (s *fakeIRC) replay(conn net.Conn, nick string) {
+func (s *fakeIRC) replay(conn net.Conn, nick, rest string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.liveDuringHistory != "" {
+		now := time.Now().UTC().Format(time.RFC3339Nano)
+		_, _ = fmt.Fprintf(conn, "@msgid=live1;time=%s :hbot!u@fake PRIVMSG %s :%s\r\n", now, nick, s.liveDuringHistory)
+	}
+	items := s.page(nick, rest)
 	_, _ = fmt.Fprintf(conn, ":fake.local BATCH +h1 chathistory %s\r\n", nick)
-	for _, item := range s.hist {
-		if strings.EqualFold(item.from, nick) || strings.EqualFold(item.target, nick) {
-			_, _ = fmt.Fprintf(conn, "@batch=h1;msgid=%s :%s!u@fake PRIVMSG %s :%s\r\n", item.msgid, item.from, item.target, item.text)
-		}
+	for _, item := range items {
+		_, _ = fmt.Fprintf(conn, "@batch=h1;msgid=%s :%s!u@fake PRIVMSG %s :%s\r\n", item.msgid, item.from, item.target, item.text)
 	}
 	_, _ = fmt.Fprintf(conn, ":fake.local BATCH -h1\r\n")
+}
+
+func (s *fakeIRC) page(nick, rest string) []histLine {
+	var related []histLine
+	for _, item := range s.hist {
+		if strings.EqualFold(item.from, nick) || strings.EqualFold(item.target, nick) {
+			related = append(related, item)
+		}
+	}
+	fields := strings.Fields(rest)
+	start := 0
+	if len(fields) >= 3 && strings.EqualFold(fields[0], "AFTER") {
+		ref := strings.TrimPrefix(fields[2], "msgid=")
+		for i, item := range related {
+			if item.msgid == ref {
+				start = i + 1
+				break
+			}
+		}
+	}
+	if start > len(related) {
+		start = len(related)
+	}
+	out := related[start:]
+	limit := s.pageLimit
+	if limit <= 0 && len(fields) > 0 {
+		if n, err := parseLimit(fields[len(fields)-1]); err == nil {
+			limit = n
+		}
+	}
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out
+}
+
+func parseLimit(raw string) (int, error) {
+	var n int
+	_, err := fmt.Sscanf(raw, "%d", &n)
+	return n, err
 }
 
 func (s *fakeIRC) saw(nick, text string) bool {
