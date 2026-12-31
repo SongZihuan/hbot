@@ -205,6 +205,78 @@ func TestLoggerEmitAfterCloseDoesNotPanic(t *testing.T) {
 	lg.Emit(EventToolStart, slog.String(FieldToolCallID, "c1"))
 }
 
+func TestJSONHandlerPreservesEncodingJSONShapes(t *testing.T) {
+	var buf bytes.Buffer
+	secret := "live-secret-value"
+	h := newJSONHandler(handlerOptions{botID: "bot-a", writer: &buf, secrets: []string{secret}})
+
+	type node struct {
+		V string `json:"v"`
+	}
+	shared := &node{V: "keep-me"}
+	rec := slog.NewRecord(time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC), slog.LevelInfo, EventToolCall, 0)
+	rec.AddAttrs(
+		slog.Any(FieldArguments, json.RawMessage(`{"n":9007199254740993,"token":"`+secret+`"}`)),
+		slog.Any("pair", []*node{shared, shared}),
+		slog.Any("blob", []byte(secret)),
+		slog.Int64("message_id", 9007199254740993),
+	)
+	if err := h.Handle(context.Background(), rec); err != nil {
+		t.Fatalf("Handle: %v", err)
+	}
+	line := bytes.TrimSpace(buf.Bytes())
+	if !json.Valid(line) {
+		t.Fatalf("line is not valid JSON: %s", line)
+	}
+	if strings.Contains(string(line), secret) {
+		t.Fatalf("secret leaked: %s", line)
+	}
+	if !strings.Contains(string(line), "9007199254740993") {
+		t.Fatalf("large integer was rounded: %s", line)
+	}
+
+	var got map[string]any
+	if err := json.Unmarshal(line, &got); err != nil {
+		t.Fatal(err)
+	}
+	args, ok := got[FieldArguments].(map[string]any)
+	if !ok {
+		t.Fatalf("raw JSON arguments became %T: %#v", got[FieldArguments], got[FieldArguments])
+	}
+	if args["token"] != Redacted {
+		t.Fatalf("arguments token = %#v", args["token"])
+	}
+	pair, ok := got["pair"].([]any)
+	if !ok || len(pair) != 2 || pair[0] == nil || pair[1] == nil {
+		t.Fatalf("shared pointers were dropped: %#v", got["pair"])
+	}
+}
+
+func TestJSONHandlerTruncatesToolResult(t *testing.T) {
+	var buf bytes.Buffer
+	h := newJSONHandler(handlerOptions{botID: "bot-a", writer: &buf})
+	rec := slog.NewRecord(time.Now(), slog.LevelInfo, EventToolResult, 0)
+	long := strings.Repeat("a", MaxPayloadBytes+8)
+	rec.AddAttrs(slog.String(FieldResult, long))
+	if err := h.Handle(context.Background(), rec); err != nil {
+		t.Fatalf("Handle: %v", err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &got); err != nil {
+		t.Fatal(err)
+	}
+	result, _ := got[FieldResult].(string)
+	if len(result) > MaxPayloadBytes {
+		t.Fatalf("result len=%d", len(result))
+	}
+	if got[FieldTruncated] != true {
+		t.Fatalf("truncated flag missing: %#v", got)
+	}
+	if got[FieldResultBytes] != float64(len(long)) {
+		t.Fatalf("result_bytes=%#v want %d", got[FieldResultBytes], len(long))
+	}
+}
+
 func TestJSONHandlerHandleUsesRecordTime(t *testing.T) {
 	var buf bytes.Buffer
 	h := newJSONHandler(handlerOptions{botID: "bot-a", writer: &buf})
