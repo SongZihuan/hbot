@@ -144,28 +144,29 @@ func (m *jobManager) shutdown() {
 
 // execute 按有效超时策略执行单个工具调用并保证返回结果与 tool_call_id 配对。
 func (m *jobManager) execute(ctx context.Context, call ToolCall, ts Toolset, policy ToolTimeoutPolicy) ToolResult {
-	resolved, err := resolveToolCall(call, toolSpecByName(ts, call.Name), policy)
-	if err != nil {
-		return toolErrResult(call, err.Error())
-	}
-	if resolved.bg == 0 {
-		return m.runForegroundOnly(ctx, resolved, ts)
-	}
-	if resolved.fg == 0 {
-		return m.startImmediateBackground(ctx, resolved, ts)
-	}
-	return m.runForegroundThenBackground(ctx, resolved, ts)
+	return m.executeTool(ctx, toolExecInput{
+		call:    call,
+		toolset: ts,
+		policy:  policy,
+	}).result
 }
 
-// runForegroundOnly 在禁止转后台（bg == 0）时同步执行工具。
-func (m *jobManager) runForegroundOnly(ctx context.Context, resolved resolvedToolCall, ts Toolset) ToolResult {
-	callCtx, cancel := context.WithTimeout(ctx, resolved.fg)
-	defer cancel()
-	res, err := ts.Call(callCtx, resolved.call)
-	if ctx.Err() == nil && errors.Is(callCtx.Err(), context.DeadlineExceeded) && (err != nil || res.IsError) {
-		return toolErrResult(resolved.call, fmt.Sprintf("工具执行前台超时（%s），已取消，副作用不确定。", resolved.fg))
+// executeTool 按有效超时策略与突发思考信号执行单个工具调用，并返回配对结果与是否触发突发标记。
+func (m *jobManager) executeTool(ctx context.Context, in toolExecInput) execOutcome {
+	resolved, err := resolveToolCall(in.call, toolSpecByName(in.toolset, in.call.Name), in.policy)
+	if err != nil {
+		return execOutcome{result: toolErrResult(in.call, err.Error())}
 	}
-	return normalizeToolResult(resolved.call, res, err)
+	if resolved.bg == 0 {
+		return m.runForegroundOnly(ctx, resolved, in)
+	}
+	if resolved.fg == 0 {
+		return execOutcome{
+			result: m.startImmediateBackground(ctx, resolved, in.toolset),
+			urgent: hasUrgentSignal(in.urgentCh),
+		}
+	}
+	return m.runForegroundThenBackground(ctx, resolved, in)
 }
 
 // startImmediateBackground 在 fg == 0 时立即占坑落盘并转入后台执行。
@@ -192,13 +193,13 @@ func (m *jobManager) startImmediateBackground(ctx context.Context, resolved reso
 	return runningReceipt(resolved.call, handle.job)
 }
 
-// runForegroundThenBackground 先等待前台超时，超时后无缝转入后台且不取消任务。
-func (m *jobManager) runForegroundThenBackground(ctx context.Context, resolved resolvedToolCall, ts Toolset) ToolResult {
+// runForegroundThenBackground 先等待前台完成、突发思考或前台超时；突发或超时后无缝转入后台且不取消任务。
+func (m *jobManager) runForegroundThenBackground(ctx context.Context, resolved resolvedToolCall, in toolExecInput) execOutcome {
 	jobCtx, jobCancel := context.WithCancel(ctx)
 	attempt := &execAttempt{phase: phaseForeground, doneCh: make(chan struct{})}
 
 	go func() {
-		res, callErr := ts.Call(jobCtx, resolved.call)
+		res, callErr := in.toolset.Call(jobCtx, resolved.call)
 		result := normalizeToolResult(resolved.call, res, callErr)
 		attempt.mu.Lock()
 		if attempt.phase == phaseForeground {
@@ -225,30 +226,41 @@ func (m *jobManager) runForegroundThenBackground(ctx context.Context, resolved r
 		res := attempt.result
 		attempt.mu.Unlock()
 		jobCancel()
-		return res
+		return execOutcome{result: res, urgent: hasUrgentSignal(in.urgentCh)}
 	case <-ctx.Done():
 		attempt.mu.Lock()
 		if attempt.phase == phaseCompletedForeground {
 			res := attempt.result
 			attempt.mu.Unlock()
 			jobCancel()
-			return res
+			return execOutcome{result: res}
 		}
 		attempt.phase = phaseAbortedForeground
 		attempt.mu.Unlock()
 		jobCancel()
-		return toolErrResult(resolved.call, "工具调用因引擎退出已取消，副作用不确定。")
-	case <-timer.C:
-		return m.promoteToBackground(ctx, attempt, jobStartInput{
+		return execOutcome{result: toolErrResult(resolved.call, "工具调用因引擎退出已取消，副作用不确定。")}
+	case <-in.urgentCh:
+		res := m.promoteToBackground(ctx, attempt, jobStartInput{
 			call:   resolved.call,
 			fg:     resolved.fg,
 			bg:     resolved.bg,
 			cancel: jobCancel,
+			reason: promoteUrgent,
 		})
+		return execOutcome{result: res, urgent: true}
+	case <-timer.C:
+		res := m.promoteToBackground(ctx, attempt, jobStartInput{
+			call:   resolved.call,
+			fg:     resolved.fg,
+			bg:     resolved.bg,
+			cancel: jobCancel,
+			reason: promoteTimeout,
+		})
+		return execOutcome{result: res, urgent: hasUrgentSignal(in.urgentCh)}
 	}
 }
 
-// promoteToBackground 在前台定时器触发时与前台完成互斥竞争，决定返回前台结果或后台回执。
+// promoteToBackground 在前台定时器或突发思考触发时与前台完成互斥竞争，决定返回前台结果或后台回执。
 func (m *jobManager) promoteToBackground(ctx context.Context, attempt *execAttempt, in jobStartInput) ToolResult {
 	attempt.mu.Lock()
 	if attempt.phase == phaseCompletedForeground {
@@ -262,15 +274,12 @@ func (m *jobManager) promoteToBackground(ctx context.Context, attempt *execAttem
 		attempt.phase = phaseAbortedForeground
 		attempt.mu.Unlock()
 		in.cancel()
-		if errors.Is(err, errJobLimitExceeded) {
-			return toolErrResult(in.call, fmt.Sprintf("工具执行前台超时（%s），但并发后台任务已达上限（%d），已取消，副作用不确定。", in.fg, m.maxJobs))
-		}
-		return toolErrResult(in.call, fmt.Sprintf("工具执行前台超时（%s），转后台失败（%v），已取消，副作用不确定。", in.fg, err))
+		return promoteErrResult(in, err, m.maxJobs)
 	}
 	attempt.phase = phaseBackground
 	attempt.handle = handle
 	attempt.mu.Unlock()
-	return runningReceipt(in.call, handle.job)
+	return runningReceiptForReason(in.call, handle.job, in.reason)
 }
 
 // startBackground 原子检查并发上限、持久化后台任务记录并在转后台时刻启动后台超时定时器。
@@ -383,14 +392,4 @@ func (m *jobManager) finalizeBackground(in jobFinishInput) {
 	if newly && m.onWake != nil {
 		m.onWake()
 	}
-}
-
-// toolSpecByName 返回工具集中名为 name 的工具定义；未找到时返回零值定义。
-func toolSpecByName(ts Toolset, name string) ToolSpec {
-	for _, spec := range ts.ListTools() {
-		if spec.Name == name {
-			return spec
-		}
-	}
-	return ToolSpec{}
 }

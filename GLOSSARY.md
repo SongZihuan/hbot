@@ -49,7 +49,8 @@ Contract（github.com/.../hbot/contract：仅依赖 Go 标准库的 SEP-3415 事
 | :--- | :--- | :--- |
 | **单一主体** | `Single Mind` | 一个 Bot 只有一个连续运行的意识与时间线，不再按聊天室切分 `SessionID`。 |
 | **统一待办队列** | `Todos` (`pending` / `done` / `abandoned` / `deferred`) | 合并原 `inbox` 与 `todo` 的单一 SQLite 队列。外部事件入队与推进上游 `cursor` 在同一事务完成；队列不空就持续唤醒模型，每条待办只能办完、放弃或推迟。 |
-| **后台任务** | `Background Jobs` (`background_jobs` / `job__*`) | 前台超时后继续在后台运行的工具调用，转后台时返回含 `job_id` 与 `status=running` 的回执；终态与重启中断均原子写入 `todos` 并唤醒主循环。 |
+| **后台任务** | `Background Jobs` (`background_jobs` / `job__*`) | 前台超时或突发思考触发后继续在后台运行的工具调用，转后台时返回含 `job_id` 与 `status=running` 的回执；终态与重启中断均原子写入 `todos` 并唤醒主循环。 |
+| **突发思考** | `Urgent Thinking` (`urgentCh`) | 前台有工具执行期间任意新事件入队时触发的打断机制：可转后台工具立即转后台并返回回执（并发上限满时取消并标注「副作用不确定」）；不可转后台工具立即取消不等待协程退出并标注「副作用不确定」；同一步剩余未执行调用写入配对跳过结果，随后立即处理新事件。 |
 | **唤醒通道** | `wakeCh` (cap=1) | 后台事件源持久化入队后非阻塞发信号的容量 1 通道；主循环在队列空时阻塞等待，避免忙轮询与丢失唤醒。 |
 | **长期记忆** | `Memory` (`memory/*.md`) | 内核一等能力，思考前自动置顶注入 `AGENTS.md` 与文件索引；暴露 `memory__*` 工具集供模型读写与检索。 |
 | **MCP 事件扩展** | `io.modelcontextprotocol/events` | SEP-3415（Beta）主动事件扩展：经 `events/list` 探测，支持 `events/poll`（带游标长轮询）与 `notifications/events/*` 推送拦截。 |

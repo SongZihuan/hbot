@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"maps"
 	"sort"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -87,6 +88,10 @@ type Engine struct {
 	logger *slog.Logger
 	// wakeCh 是容量为 1 的唤醒通道，由后台事件源与后台任务在持久化入队后非阻塞发信号。
 	wakeCh chan struct{}
+	// urgentMu 保护前台工具执行期间的突发思考通知通道 urgentCh；持锁期间不得调用外部回调或获取其他锁。
+	urgentMu sync.Mutex
+	// urgentCh 仅在前台工具执行期间非空，新事件入队后取出置空并关闭以触发突发思考，不消费 wakeCh。
+	urgentCh chan struct{}
 	// running 是原子运行门卫，防止同一 [Engine] 被并发重复调用 [Engine.Run]。
 	running atomic.Bool
 }

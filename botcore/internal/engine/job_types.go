@@ -162,6 +162,36 @@ type jobNoticeSyncer interface {
 	SyncJobNotices(ctx context.Context) (newly int, err error)
 }
 
+// promoteReason 标识前台工具转入后台的触发原因。
+type promoteReason int
+
+const (
+	// promoteTimeout 表示前台执行超过前台超时时长而转入后台。
+	promoteTimeout promoteReason = iota
+	// promoteUrgent 表示前台工具执行期间收到新事件触发突发思考而立即转入后台。
+	promoteUrgent
+)
+
+// toolExecInput 汇总执行单个工具调用所需的上下文参数与突发思考信号通道。
+type toolExecInput struct {
+	// call 是待执行的工具调用。
+	call ToolCall
+	// toolset 是解析后的目标工具集。
+	toolset Toolset
+	// policy 是该工具生效的前后台超时策略。
+	policy ToolTimeoutPolicy
+	// urgentCh 为前台工具执行期间的突发思考广播通道；非前台批量执行或单测直调时可为 nil。
+	urgentCh <-chan struct{}
+}
+
+// execOutcome 汇总单次工具执行的结果与突发打断标记。
+type execOutcome struct {
+	// result 是按 tool_call_id 配对的工具结果。
+	result ToolResult
+	// urgent 为 true 表示本次执行期间已触发突发思考，同一步剩余未执行工具应跳过并写配对结果。
+	urgent bool
+}
+
 // jobStartInput 汇总创建并登记后台任务所需的参数。
 type jobStartInput struct {
 	// call 是已剥离超时控制参数的工具调用。
@@ -172,6 +202,8 @@ type jobStartInput struct {
 	bg time.Duration
 	// cancel 是该任务对应的取消函数。
 	cancel context.CancelFunc
+	// reason 标识本次转入后台是由前台超时还是突发思考触发。
+	reason promoteReason
 }
 
 // jobFinishInput 汇总结束后台任务时的终态信息。
