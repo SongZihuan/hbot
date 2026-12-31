@@ -472,7 +472,7 @@ func waitCronStatus(t *testing.T, dir, id, status string, timeout time.Duration)
 	if err != nil {
 		t.Fatalf("open state.db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		var got string
