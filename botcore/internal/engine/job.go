@@ -31,6 +31,8 @@ type jobManager struct {
 	onWake func()
 	// logger 是结构化日志器。
 	logger *slog.Logger
+	// engine 用于记录后台任务状态与因此产生的待办。
+	engine *Engine
 
 	// mu 保护 active、reserved、shuttingDown 与 runCtx。
 	mu sync.Mutex
@@ -107,6 +109,7 @@ func (m *jobManager) recoverInterrupted(ctx context.Context) error {
 	if len(interrupted) > 0 {
 		m.logger.Warn("engine: recovered interrupted background jobs", "count", len(interrupted), "newly_notified", newly)
 	}
+	m.noteJobs(interrupted)
 	if syncer, ok := m.store.(jobNoticeSyncer); ok {
 		n, err := syncer.SyncJobNotices(ctx)
 		if err != nil {
@@ -331,6 +334,7 @@ func (m *jobManager) startBackground(ctx context.Context, in jobStartInput) (*jo
 		})
 	}
 	m.active[job.ID] = handle
+	m.noteJobs([]Job{job})
 	return handle, nil
 }
 
@@ -389,6 +393,7 @@ func (m *jobManager) finalizeBackground(in jobFinishInput) {
 		m.recoverFailedFinish(in)
 		return
 	}
+	m.noteJobFinished(finished)
 	if newly && m.onWake != nil {
 		m.onWake()
 	}

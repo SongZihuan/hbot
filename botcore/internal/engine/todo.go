@@ -19,6 +19,10 @@ type todoService struct {
 	cron *cronManager
 	// logger 用于记录非致命日志。
 	logger *slog.Logger
+	// events 是可选的结构化运行事件槽。
+	events EventSink
+	// engine 用于把新 pending 待办记为 todo_in。
+	engine *Engine
 }
 
 // newTodoService 构造 [todoService]。
@@ -39,7 +43,11 @@ func (s *todoService) enqueueObservation(ctx context.Context, obs Observation) (
 	if obs.Timestamp.IsZero() {
 		obs.Timestamp = time.Now().UTC()
 	}
-	return s.store.EnqueueObservation(ctx, obs)
+	item, newly, err := s.store.EnqueueObservation(ctx, obs)
+	if err == nil && newly && s.engine != nil {
+		s.engine.notePendingTodos([]TodoItem{item})
+	}
+	return item, newly, err
 }
 
 // listPending 全量返回当前处于 [TodoPending] 状态的待办，不设条数上限。
@@ -120,6 +128,9 @@ func (s *todoService) callCreate(ctx context.Context, call ToolCall) ToolResult 
 	if err != nil {
 		return toolErrResult(call, err.Error())
 	}
+	if s.engine != nil {
+		s.engine.notePendingTodos([]TodoItem{item})
+	}
 	return toolJSONResult(call, item)
 }
 
@@ -154,6 +165,9 @@ func (s *todoService) callComplete(ctx context.Context, call ToolCall) ToolResul
 		return toolErrResult(call, err.Error())
 	}
 	s.cancelLinkedCrons(ctx, item.ID)
+	if s.engine != nil {
+		s.engine.emitTodo(eventTodoOut, item)
+	}
 	return toolJSONResult(call, item)
 }
 
@@ -175,6 +189,9 @@ func (s *todoService) callAbandon(ctx context.Context, call ToolCall) ToolResult
 		return toolErrResult(call, err.Error())
 	}
 	s.cancelLinkedCrons(ctx, item.ID)
+	if s.engine != nil {
+		s.engine.emitTodo(eventTodoOut, item)
+	}
 	return toolJSONResult(call, item)
 }
 
@@ -243,6 +260,9 @@ func (s *todoService) callDefer(ctx context.Context, call ToolCall) ToolResult {
 			return toolErrResult(call, fmt.Sprintf("defer mark failed (todo remains pending, scheduled wakeup cancelled): %v", err))
 		}
 		return toolErrResult(call, fmt.Sprintf("defer mark failed (todo remains pending; scheduled wakeup could not be confirmed cancelled and may still fire, do not schedule another wakeup for this todo): %v", err))
+	}
+	if s.engine != nil {
+		s.engine.emitTodo(eventTodoOut, resolved)
 	}
 	return toolJSONResult(call, resolved)
 }
