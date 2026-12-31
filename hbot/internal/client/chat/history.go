@@ -38,10 +38,15 @@ func (s *session) history(opt Options) (map[string]bool, error) {
 		page := s.takeHist()
 		added := 0
 		for _, msg := range page {
-			if !related(msg, opt) || seen[msgKey(msg)] {
+			if !related(msg, opt) {
 				continue
 			}
-			seen[msgKey(msg)] = true
+			if key := stableKey(msg); key != "" {
+				if seen[key] {
+					continue
+				}
+				seen[key] = true
+			}
 			added++
 			if err := writeMessage(opt, msg); err != nil {
 				return seen, err

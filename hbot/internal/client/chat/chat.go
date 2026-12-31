@@ -43,8 +43,10 @@ func Send(ctx context.Context, opt Options, text string) error {
 		return err
 	}
 	defer sess.close()
-	if err := sess.conn.Privmsg(opt.To, text); err != nil {
-		return fmt.Errorf("chat: send: %w", err)
+	for _, line := range splitOutgoing(text) {
+		if err := sess.conn.Privmsg(opt.To, line); err != nil {
+			return fmt.Errorf("chat: send: %w", err)
+		}
 	}
 	if opt.Wait <= 0 {
 		return nil
@@ -79,10 +81,15 @@ func Tail(ctx context.Context, opt Options) error {
 		if !ok {
 			return nil
 		}
-		if !related(msg, opt) || seen[msgKey(msg)] {
+		if !related(msg, opt) {
 			continue
 		}
-		seen[msgKey(msg)] = true
+		if key := stableKey(msg); key != "" {
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+		}
 		if err := writeMessage(opt, msg); err != nil {
 			return err
 		}
@@ -174,7 +181,7 @@ func (s *session) close() {
 }
 
 func (s *session) pushLive(msg Message) {
-	if msg.Text == "" {
+	if msg.From == "" {
 		return
 	}
 	s.mu.Lock()
@@ -184,7 +191,7 @@ func (s *session) pushLive(msg Message) {
 }
 
 func (s *session) pushHist(msg Message) {
-	if msg.Text == "" {
+	if msg.From == "" {
 		return
 	}
 	s.mu.Lock()
@@ -307,6 +314,15 @@ func msgKey(msg Message) string {
 		return msg.MsgID
 	}
 	return msg.Time + "\x00" + msg.From + "\x00" + msg.Text
+}
+
+// stableKey 只在消息带有 msgid 或 server-time 时用于 follow 去重。
+// 标准 IRC 没有这两项时，相同正文的后续回复必须照常输出。
+func stableKey(msg Message) string {
+	if msg.MsgID == "" && msg.Time == "" {
+		return ""
+	}
+	return msgKey(msg)
 }
 
 func decode(msg ircmsg.Message) Message {
