@@ -107,7 +107,7 @@ func (g *guardedModel) Generate(ctx context.Context, req engine.ThinkRequest) (*
 		if ctx.Err() != nil || i == attempts-1 {
 			break
 		}
-		g.emitRetry(i+1, err)
+		g.emitRetry(ctx, i+1, err)
 		if err := waitRetry(ctx, g.cfg.RetryDelay); err != nil {
 			return nil, err
 		}
@@ -152,14 +152,18 @@ func (g *guardedModel) rollWindowLocked() {
 }
 
 // emitRetry 记录一次即将发生的模型重试；事件槽为空时忽略。
-func (g *guardedModel) emitRetry(attempt int, err error) {
+func (g *guardedModel) emitRetry(ctx context.Context, attempt int, err error) {
 	if g.cfg.Events == nil || err == nil {
 		return
 	}
-	g.cfg.Events.Emit("model_retry",
+	attrs := []slog.Attr{
 		slog.Int("attempt", attempt),
 		slog.String("error", err.Error()),
-	)
+	}
+	if roundID := engine.RoundIDFromContext(ctx); roundID != "" {
+		attrs = append(attrs, slog.String("round_id", roundID))
+	}
+	g.cfg.Events.Emit("model_retry", attrs...)
 }
 
 // waitRetry 在重试前短暂等待，并响应 ctx 取消。

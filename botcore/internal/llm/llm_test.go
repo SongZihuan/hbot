@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
@@ -300,6 +301,25 @@ func TestOpenAIErrorIncludesBody(t *testing.T) {
 	}
 }
 
+type retrySink struct {
+	roundID string
+	attempt int
+}
+
+func (s *retrySink) Emit(event string, attrs ...slog.Attr) {
+	if event != "model_retry" {
+		return
+	}
+	for _, attr := range attrs {
+		switch attr.Key {
+		case "round_id":
+			s.roundID = attr.Value.String()
+		case "attempt":
+			s.attempt = int(attr.Value.Int64())
+		}
+	}
+}
+
 type stubModel struct {
 	fn func(ctx context.Context, req engine.ThinkRequest) (*engine.ThinkResponse, error)
 }
@@ -318,6 +338,7 @@ func TestWithGuardLimitsAndRetries(t *testing.T) {
 		}
 		return &engine.ThinkResponse{Content: "ok", Usage: engine.Usage{TotalTokens: 60}}, nil
 	}}
+	sink := &retrySink{}
 	gm := WithGuard(base, GuardConfig{
 		MaxCallsPerWindow:  2,
 		MaxTokensPerWindow: 50,
@@ -325,12 +346,16 @@ func TestWithGuardLimitsAndRetries(t *testing.T) {
 		MaxRetries:         1,
 		RetryDelay:         time.Millisecond,
 		Now:                func() time.Time { return now },
+		Events:             sink,
 	})
 
 	// 第一次调用经 1 次重试后成功，并记录 60 tokens（超出 50 窗口上限）。
-	resp, err := gm.Generate(context.Background(), engine.ThinkRequest{})
+	resp, err := gm.Generate(engine.ContextWithRoundID(context.Background(), "7"), engine.ThinkRequest{})
 	if err != nil || resp.Content != "ok" || attempts != 2 {
 		t.Fatalf("expected retry success, got resp=%+v err=%v attempts=%d", resp, err, attempts)
+	}
+	if sink.roundID != "7" || sink.attempt != 1 {
+		t.Fatalf("retry event round_id=%q attempt=%d", sink.roundID, sink.attempt)
 	}
 	// 第二次调用在同一窗口内因 Token 超限被拒绝。
 	if _, err := gm.Generate(context.Background(), engine.ThinkRequest{}); !errors.Is(err, engine.ErrBudgetExceeded) {

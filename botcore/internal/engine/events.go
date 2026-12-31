@@ -1,9 +1,11 @@
 package engine
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 )
@@ -37,7 +39,29 @@ const (
 	fieldError           = "error"
 	fieldResult          = "result"
 	fieldStatus          = "status"
+	// maxEventPayloadBytes 与事件写入器的单条载荷上限一致；engine 不能导入 eventlog。
+	maxEventPayloadBytes = 64 * 1024
 )
+
+// roundCtxKey 把当前 round_id 放进模型调用上下文，供 guard 重试事件串联。
+type roundCtxKey struct{}
+
+// ContextWithRoundID 把 round_id 写入 ctx；id 为空时原样返回。
+func ContextWithRoundID(ctx context.Context, id string) context.Context {
+	if ctx == nil || id == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, roundCtxKey{}, id)
+}
+
+// RoundIDFromContext 读取 [ContextWithRoundID] 写入的 round_id；没有时返回空串。
+func RoundIDFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	id, _ := ctx.Value(roundCtxKey{}).(string)
+	return id
+}
 
 // EventSink 接收引擎运行事件；实现方必须自行吞掉写入失败，不得影响思考与工具执行。
 type EventSink interface {
@@ -86,32 +110,71 @@ func (e *Engine) emitSystemPrompt(system string) {
 }
 
 // emitRoundMessages 记录本轮新增消息与组装上下文所用的消息编号。
+//
+// 这里只计算增量，不推进游标；游标要等本轮思考成功落盘后再提交，避免失败重试丢掉消息。
 func (e *Engine) emitRoundMessages(msgs []Message) {
-	ids := make([]int64, 0, len(msgs))
-	var added []Message
-	var last int64
-	if e.timeline != nil {
-		last = e.timeline.lastLoggedMsgID
-	}
-	for _, msg := range msgs {
-		if msg.ID > 0 {
-			ids = append(ids, msg.ID)
-		}
-		if msg.ID == 0 || msg.ID > last {
-			added = append(added, msg)
-		}
-		if msg.ID > last {
-			last = msg.ID
-		}
-	}
-	if e.timeline != nil {
-		e.timeline.lastLoggedMsgID = last
-	}
+	added, ids := e.collectRoundMessages(msgs)
 	e.emit(eventRoundMessages,
 		e.roundAttr(),
 		slog.Any(fieldMessages, added),
 		slog.Any(fieldMessageIDs, ids),
 	)
+}
+
+// collectRoundMessages 计算本轮新增消息与所用时间线编号，不修改已记录游标。
+func (e *Engine) collectRoundMessages(msgs []Message) ([]Message, []int64) {
+	ids := make([]int64, 0, len(msgs))
+	var added []Message
+	var last int64
+	var lastEphemeral string
+	if e.timeline != nil {
+		last = e.timeline.lastLoggedMsgID
+		lastEphemeral = e.timeline.lastEphemeral
+	}
+	ephemeral := ephemeralFingerprint(msgs)
+	for _, msg := range msgs {
+		if msg.ID > 0 {
+			ids = append(ids, msg.ID)
+		}
+		if msg.ID > last {
+			added = append(added, msg)
+			continue
+		}
+		if msg.ID == 0 && ephemeral != lastEphemeral {
+			added = append(added, msg)
+		}
+	}
+	return added, ids
+}
+
+// commitRoundMessages 在本轮思考成功后推进已记录的消息游标与临时消息指纹。
+func (e *Engine) commitRoundMessages(msgs []Message) {
+	if e == nil || e.timeline == nil {
+		return
+	}
+	var last int64
+	for _, msg := range msgs {
+		if msg.ID > last {
+			last = msg.ID
+		}
+	}
+	e.timeline.lastLoggedMsgID = last
+	e.timeline.lastEphemeral = ephemeralFingerprint(msgs)
+}
+
+// ephemeralFingerprint 汇总本轮 ID 为 0 的临时消息，用来判断摘要或待办视图是否变化。
+func ephemeralFingerprint(msgs []Message) string {
+	var b strings.Builder
+	for _, msg := range msgs {
+		if msg.ID != 0 {
+			continue
+		}
+		b.WriteString(string(msg.Role))
+		b.WriteByte(0)
+		b.WriteString(msg.Content)
+		b.WriteByte(1)
+	}
+	return b.String()
 }
 
 // emitThink 记录模型思考全文、推理内容、用量与耗时。
@@ -137,7 +200,7 @@ func (e *Engine) emitThink(resp *ThinkResponse, started time.Time) {
 	)
 }
 
-// emitToolCall 记录模型给出的工具名与完整参数，并标记开始执行。
+// emitToolCall 记录模型给出的工具名与完整参数。
 func (e *Engine) emitToolCall(call ToolCall) {
 	e.emit(eventToolCall,
 		e.roundAttr(),
@@ -145,6 +208,10 @@ func (e *Engine) emitToolCall(call ToolCall) {
 		slog.String(fieldToolName, call.Name),
 		slog.String(fieldArguments, string(call.Arguments)),
 	)
+}
+
+// emitToolStart 记录工具真正开始执行；被跳过的调用不写这条事件。
+func (e *Engine) emitToolStart(call ToolCall) {
 	e.emit(eventToolStart,
 		e.roundAttr(),
 		slog.String(fieldToolCallID, call.ID),
@@ -166,6 +233,11 @@ func (e *Engine) emitToolDone(call ToolCall, res ToolResult, started time.Time) 
 		e.emit(eventToolBackground, bg...)
 	}
 	e.emit(eventToolEnd, attrs...)
+	e.emitToolResult(call, res)
+}
+
+// emitToolResult 记录工具配对结果；失败时附带截断后的 error，避免绕过载荷上限。
+func (e *Engine) emitToolResult(call ToolCall, res ToolResult) {
 	resultAttrs := []slog.Attr{
 		e.roundAttr(),
 		slog.String(fieldToolCallID, call.ID),
@@ -173,21 +245,23 @@ func (e *Engine) emitToolDone(call ToolCall, res ToolResult, started time.Time) 
 		slog.String(fieldResult, res.Content),
 	}
 	if res.IsError {
-		resultAttrs = append(resultAttrs, slog.String(fieldError, res.Content))
+		resultAttrs = append(resultAttrs, slog.String(fieldError, TruncateUTF8(res.Content, maxEventPayloadBytes)))
 	}
 	e.emit(eventToolResult, resultAttrs...)
 }
 
-// backgroundJobID 从转后台回执中取出 job_id；不是 running 回执时返回空。
+// backgroundJobID 从转后台回执中取出 job_id；job__status 查询结果不是回执，返回空。
 func backgroundJobID(res ToolResult) string {
 	var rec struct {
-		JobID  string `json:"job_id"`
-		Status string `json:"status"`
+		JobID             string `json:"job_id"`
+		Status            string `json:"status"`
+		Message           string `json:"message"`
+		BackgroundTimeout string `json:"background_timeout"`
 	}
 	if json.Unmarshal([]byte(res.Content), &rec) != nil {
 		return ""
 	}
-	if rec.Status != "running" || rec.JobID == "" {
+	if rec.Status != "running" || rec.JobID == "" || rec.Message == "" || rec.BackgroundTimeout == "" {
 		return ""
 	}
 	return rec.JobID
