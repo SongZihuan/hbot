@@ -51,6 +51,7 @@ type BotConfig struct {
 	PollInterval     string           `koanf:"poll_interval" yaml:"poll_interval,omitempty"`
 	LLM              LLMConfig        `koanf:"llm" yaml:"llm"`
 	Telegram         TelegramConfig   `koanf:"telegram" yaml:"telegram,omitempty"`
+	IRC              IRCConfig        `koanf:"irc" yaml:"irc,omitempty"`
 	Endpoints        []EndpointConfig `koanf:"endpoints" yaml:"endpoints,omitempty"`
 	// EventLogDisabled turns off structured runtime event logs. Default false keeps logging on.
 	EventLogDisabled bool `koanf:"event_log_disabled" yaml:"event_log_disabled,omitempty"`
@@ -77,6 +78,21 @@ type TelegramConfig struct {
 	AllowedChatIDs []int64 `koanf:"allowed_chat_ids" yaml:"allowed_chat_ids,omitempty"`
 	APIBaseURL     string  `koanf:"api_base_url" yaml:"api_base_url,omitempty"`
 	SecretScope    string  `koanf:"secret_scope" yaml:"secret_scope,omitempty"`
+}
+
+// IRCConfig 启用内嵌 irc/ MCP 开发通道。hbot 只作为客户端连接外部 IRC 服务器。
+// 服务器密码或 SASL 密码只存放在 secret.db 的 SecretScope 下（默认 "irc"）。
+type IRCConfig struct {
+	// Enabled 为 true 时连接 IRC 并把私聊注入同一个 bot。
+	Enabled bool `koanf:"enabled" yaml:"enabled"`
+	// Addr 是 IRC 服务器地址，例如 127.0.0.1:6667。
+	Addr string `koanf:"addr" yaml:"addr,omitempty"`
+	// Nick 是 bot 在 IRC 上使用的昵称。
+	Nick string `koanf:"nick" yaml:"nick,omitempty"`
+	// TLS 为 true 时使用 TLS 连接。
+	TLS bool `koanf:"tls" yaml:"tls,omitempty"`
+	// SecretScope 是 secret.db 中的密码条目名；空则默认 "irc"。
+	SecretScope string `koanf:"secret_scope" yaml:"secret_scope,omitempty"`
 }
 
 // EndpointConfig configures one external standard MCP endpoint.
@@ -143,6 +159,10 @@ func DefaultConfig(homeDir string) Config {
 				Telegram: TelegramConfig{
 					Enabled:     false,
 					SecretScope: "telegram",
+				},
+				IRC: IRCConfig{
+					Enabled:     false,
+					SecretScope: "irc",
 				},
 			},
 		},
@@ -303,6 +323,17 @@ func (c *Config) Validate() error {
 		}
 		if strings.TrimSpace(b.Telegram.SecretScope) == "" {
 			b.Telegram.SecretScope = "telegram"
+		}
+		if strings.TrimSpace(b.IRC.SecretScope) == "" {
+			b.IRC.SecretScope = "irc"
+		}
+		if b.IRC.Enabled {
+			if strings.TrimSpace(b.IRC.Addr) == "" {
+				return fmt.Errorf("config: bots[%s].irc.addr is required", b.ID)
+			}
+			if strings.TrimSpace(b.IRC.Nick) == "" {
+				return fmt.Errorf("config: bots[%s].irc.nick is required", b.ID)
+			}
 		}
 		for j := range b.Endpoints {
 			ep := &b.Endpoints[j]

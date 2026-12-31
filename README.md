@@ -25,6 +25,7 @@ flowchart TB
 
     subgraph Starter["可替换起步标准 MCP 组件（顶层平级模块）"]
         TG["telegram（收发消息）"]
+        IRC["irc（开发私聊）"]
     end
 
     subgraph External["外部标准 MCP 端点（即插即用）"]
@@ -34,6 +35,7 @@ flowchart TB
 
     Host --> Kernel
     TG -.->|"net.Pipe 标准 MCP"| MCP
+    IRC -.->|"net.Pipe 标准 MCP"| MCP
     MCP <-->|"Events (入) / Tools (出)"| Hbots
     MCP <-->|"Events (入) / Tools (出)"| Others
 ```
@@ -48,11 +50,11 @@ flowchart TB
 - **记忆与待办一等内聚**：长期记忆（`memory/` Markdown，自动置顶 `AGENTS.md`）与统一待办队列（`todos`）作为内核一等能力，每次思考前自动注入记忆快照与待办临时视图，并可通过 `WithMemoryStore` / `WithTodoStore` 替换存储实现。
 - **带外模型护栏与协议修复**：调用频率窗口、Token 窗口预算、瞬时错误重试（`WithGuard`）与 `assistant(tool_calls)` ↔ `tool_result` 邻接修复（`sanitizeMessages`）全部收敛在 `llm` 层，不侵入主循环。
 - **引擎内定时唤醒（`cron`）**：取代独立 `clock` 模块，内置 `cron__schedule` / `cron__cancel` / `cron__list` / `cron__now` 并驱动 `todo__defer`；所有条目持久化在 schema v6 的 `cron_jobs` 表，后台协程零忙轮询，到点原子写入 `todos` 并唤醒主循环（前台工具执行期间触发突发思考）。旧版 `clock.json` 在首次升级时自动迁移并保留备份。
-- **纯双管标准 MCP 与起步套件**：默认内嵌 `telegram`（收发消息），随时可关闭并替换为外部 MCP。
+- **纯双管标准 MCP 与起步套件**：默认内嵌 `telegram`（收发消息），随时可关闭并替换为外部 MCP。开发调试可另开 `irc` 通道，连接单独部署的 Ergo，详见 [docs/irc-dev-channel.md](./docs/irc-dev-channel.md)。
 - **凭据物理隔离**：顶层 `secret/` 按 `(bot_id, scope)` 在 SQLite WAL 中逐条 AES-256-GCM 加密保管密钥（AAD 绑定身份，支持 X25519 信封写入与外置主密钥），仅在 HTTP `RoundTripper` 边界注入，推理上下文永不可见。
 - **本机与远程双模式运维**：`hbot/internal/server/opsapi` 提供默认关闭的 `/v1/ops/*` 远程控制面（`server.ops_addr`）、一次性内存配对码（`hbot server pair` → `hbot ops pair`）与 Admin Token 鉴权；支持单 Bot 启停/重启、X25519 密文写密钥、Hook 接管、日志查看与轻状态包流式迁移。
 
-## 仓库结构（扁平 `go.work` 五模块）
+## 仓库结构（扁平 `go.work` 六模块）
 
 ```text
 hbot/ (go.work)
@@ -60,6 +62,7 @@ hbot/ (go.work)
 ├── botcore/      # 纯 Go 单一主体微内核库（仅暴露根包，含 engine / store / llm / mcp，零横向依赖）
 ├── secret/       # 顶层独立加密凭据模块（零仓库内依赖，SQLite WAL 逐条 AAD + X25519 信封 + AuthInjector）
 ├── telegram/     # 顶层平级官方起步模块（标准 MCP + Events，游标用真实 update.ID）
+├── irc/          # 顶层平级 IRC 开发通道（标准 MCP + Events，只作为客户端连接外部服务器）
 └── hbot/         # 唯一宿主二进制（cmd/hbot + internal/{localipc, server/*, client/*}）
 ```
 
@@ -68,9 +71,10 @@ hbot/ (go.work)
 | 我想…… | 看这份文档 |
 | --- | --- |
 | 了解设计理念、双运行模式、伴生模块愿景与典型场景 | [VISION.md](./VISION.md) |
-| 了解五模块拓扑、4 个对称微内核包、纯 Go 主循环与依赖边界 | [ARCHITECTURE.md](./ARCHITECTURE.md) |
+| 了解六模块拓扑、4 个对称微内核包、纯 Go 主循环与依赖边界 | [ARCHITECTURE.md](./ARCHITECTURE.md) |
 | 查阅项目统一核心术语与分层命名 | [GLOSSARY.md](./GLOSSARY.md) |
 | 查看结构化运行事件日志的位置、字段与 jq / DuckDB 查询 | [docs/event-log.md](./docs/event-log.md) |
+| 配置 IRC 开发通道并用命令行与 bot 对话 | [docs/irc-dev-channel.md](./docs/irc-dev-channel.md) |
 
 ## 常驻运行（macOS Mac mini / Linux）
 
