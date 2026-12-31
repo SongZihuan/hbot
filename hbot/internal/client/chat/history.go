@@ -102,30 +102,21 @@ func (s *session) requestHistory(to, since string) error {
 func (s *session) waitBatch(ctx context.Context) error {
 	timer := time.NewTimer(10 * time.Second)
 	defer timer.Stop()
-	select {
-	case err := <-s.batchDone:
-		return err
-	case <-s.down:
-		if s.haltOnDown.Load() {
-			return fmt.Errorf("chat: disconnected")
+	down := s.down
+	for {
+		select {
+		case err := <-s.batchDone:
+			return err
+		case <-down:
+			if s.haltOnDown.Load() {
+				return fmt.Errorf("chat: disconnected")
+			}
+			down = nil
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+			return fmt.Errorf("chat: timed out waiting for chathistory")
 		}
-		return s.waitBatchAfterDown(ctx, timer)
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return fmt.Errorf("chat: timed out waiting for chathistory")
-	}
-}
-
-// waitBatchAfterDown 在非 follow 会话上忽略断开信号，继续等到 batch 或超时。
-func (s *session) waitBatchAfterDown(ctx context.Context, timer *time.Timer) error {
-	select {
-	case err := <-s.batchDone:
-		return err
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return fmt.Errorf("chat: timed out waiting for chathistory")
 	}
 }
 

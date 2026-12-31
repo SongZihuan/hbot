@@ -72,7 +72,7 @@ func Tail(ctx context.Context, opt Options) error {
 	seen := map[string]bool{}
 	if sess.hasCap("draft/chathistory") {
 		seen, err = sess.history(ctx, opt, seen)
-		if err != nil && (!opt.Follow || !sess.disconnected() || ctx.Err() != nil) {
+		if err != nil && (!opt.Follow || !sess.isDown() || ctx.Err() != nil) {
 			return err
 		}
 	} else if err := opt.noteNoHistory(); err != nil {
@@ -205,18 +205,8 @@ func (s *session) lastCursor() string {
 	return s.cursor
 }
 
-// setCursor 在新会话上恢复断线前的补读游标。
-func (s *session) setCursor(cursor string) {
-	if cursor == "" {
-		return
-	}
-	s.mu.Lock()
-	s.cursor = cursor
-	s.mu.Unlock()
-}
-
-// disconnected 报告当前会话是否已经收到断开信号。
-func (s *session) disconnected() bool {
+// isDown 报告当前会话是否已经收到断开信号。
+func (s *session) isDown() bool {
 	select {
 	case <-s.down:
 		return true
