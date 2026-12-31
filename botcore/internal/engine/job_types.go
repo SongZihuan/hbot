@@ -153,6 +153,8 @@ type jobHandle struct {
 	timer *time.Timer
 	// finalized 标记终态是否已被抢占提交，受 jobManager.mu 保护。
 	finalized bool
+	// workerResult 保存工作协程结束后的真实结果；协程尚未结束时为 nil。受 jobManager.mu 保护。
+	workerResult *jobFinishInput
 }
 
 // jobNoticeSyncer 由可选的任务存储实现，用于在启动时把终态任务通知幂等补投到待办队列。

@@ -216,7 +216,8 @@ func createSchemaTablesTx(ctx context.Context, tx *sql.Tx) error {
 			created_at TEXT NOT NULL,
 			started_background_at TEXT NOT NULL,
 			finished_at TEXT NOT NULL DEFAULT '',
-			updated_at TEXT NOT NULL
+			updated_at TEXT NOT NULL,
+			notice_forwarded INTEGER NOT NULL DEFAULT 0
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_background_jobs_status ON background_jobs(status, seq)`,
 	}
