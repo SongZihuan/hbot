@@ -2,10 +2,13 @@ package tests
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -18,6 +21,7 @@ import (
 	"github.com/SongZihuan/hbot/botcore"
 	"github.com/SongZihuan/hbot/contract"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	_ "modernc.org/sqlite"
 )
 
 type listParams struct {
@@ -303,6 +307,48 @@ func newE2ELLMServer(t *testing.T) *e2eLLMServer {
 	return m
 }
 
+// waitTodoDone 在超时前只读轮询 state.db，等待指定 (source, event_id) 对应的待办进入 done 状态。
+//
+// 使用 SQLite 只读 URI 打开，避免干扰正在运行的实例连接或触发写锁竞争；
+// 若数据库文件或对应记录尚未落盘则继续重试直至超时。
+func waitTodoDone(dir, source, eventID string, timeout time.Duration) error {
+	dbURI := (&url.URL{
+		Scheme:   "file",
+		Path:     filepath.ToSlash(filepath.Join(dir, "state.db")),
+		RawQuery: "mode=ro&_pragma=busy_timeout(5000)",
+	}).String()
+	db, err := sql.Open("sqlite", dbURI)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }()
+
+	deadline := time.Now().Add(timeout)
+	var lastStatus string
+	var lastErr error
+	for {
+		var status string
+		err := db.QueryRow(
+			`SELECT status FROM todos WHERE source = ? AND event_id = ?`,
+			source, eventID,
+		).Scan(&status)
+		if err == nil {
+			if status == string(botcore.TodoDone) {
+				return nil
+			}
+			lastStatus = status
+			lastErr = nil
+		} else {
+			lastErr = err
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("todo (%s, %s) did not reach done before %s (lastStatus=%q, lastErr=%v)",
+				source, eventID, timeout, lastStatus, lastErr)
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+}
+
 func TestBotCoreE2ESingleMindMemoryTodoAndRestart(t *testing.T) {
 	dir := t.TempDir()
 	memDir := filepath.Join(dir, "memory")
@@ -355,6 +401,16 @@ func TestBotCoreE2ESingleMindMemoryTodoAndRestart(t *testing.T) {
 	if got := imMock.replies(); len(got) != 1 || got[0] != "hello back" {
 		t.Fatalf("expected reply 'hello back', got %v", got)
 	}
+	// 等待 evt-1 对应的 T1 落盘为 done，确保同一批串行工具调用中的 memory__write 与 todo__complete 已完成，
+	// 避免随后推送 evt-dyn 时触发突发思考跳过前序工具。
+	if err := waitTodoDone(dir, "im", "evt-1", 3*time.Second); err != nil {
+		cancel1()
+		if runErr := <-runErr1; runErr != nil {
+			t.Errorf("inst1.Run: %v", runErr)
+		}
+		_ = inst1.Close()
+		t.Fatalf("wait evt-1 done: %v", err)
+	}
 
 	// 动态注册工具后，通过真实 MCP 事件触发下次思考，黑盒验证新工具出现在模型请求 tools 中。
 	mcp.AddTool(imMock.srv, &mcp.Tool{Name: "status", Description: "status"},
@@ -378,7 +434,22 @@ func TestBotCoreE2ESingleMindMemoryTodoAndRestart(t *testing.T) {
 	sawDyn := model.sawDynamicTool
 	model.mu.Unlock()
 	if !sawDyn {
+		cancel1()
+		if runErr := <-runErr1; runErr != nil {
+			t.Errorf("inst1.Run: %v", runErr)
+		}
+		_ = inst1.Close()
 		t.Fatal("expected dynamically added tool im__status in LLM request tools")
+	}
+	// 等待 evt-dyn 对应的 T2 实际落盘为 done 后再取消第一次运行，
+	// 避免重启后 T2 仍为 pending 被再次投递并提前占满历史记录数。
+	if err := waitTodoDone(dir, "im", "evt-dyn", 3*time.Second); err != nil {
+		cancel1()
+		if runErr := <-runErr1; runErr != nil {
+			t.Errorf("inst1.Run: %v", runErr)
+		}
+		_ = inst1.Close()
+		t.Fatalf("wait evt-dyn done: %v", err)
 	}
 
 	cancel1()
@@ -416,11 +487,17 @@ func TestBotCoreE2ESingleMindMemoryTodoAndRestart(t *testing.T) {
 	go func() { runErr2 <- inst2.Run(ctx2) }()
 
 	deadline = time.Now().Add(3 * time.Second)
+	var sawWorkEvent bool
 	for time.Now().Before(deadline) {
 		model.mu.Lock()
-		n := len(model.seenHistory)
+		for _, h := range model.seenHistory {
+			if strings.Contains(h, "do you remember im?") {
+				sawWorkEvent = true
+				break
+			}
+		}
 		model.mu.Unlock()
-		if n >= 3 {
+		if sawWorkEvent {
 			break
 		}
 		time.Sleep(25 * time.Millisecond)
@@ -431,6 +508,12 @@ func TestBotCoreE2ESingleMindMemoryTodoAndRestart(t *testing.T) {
 	}
 	if err := inst2.Close(); err != nil {
 		t.Fatalf("inst2.Close: %v", err)
+	}
+	if !sawWorkEvent {
+		model.mu.Lock()
+		hist := append([]string(nil), model.seenHistory...)
+		model.mu.Unlock()
+		t.Fatalf("timed out waiting for 'do you remember im?' in seenHistory, got %v", hist)
 	}
 
 	model.mu.Lock()
