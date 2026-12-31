@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -56,6 +55,7 @@ type Service struct {
 	lastCursor uint64
 	events     []Recorded
 	notify     chan struct{}
+	pending    []*sendWaiter
 }
 
 // New 构造 IRC 服务。它不会立刻连接服务器。
@@ -101,7 +101,7 @@ func (s *Service) Run(ctx context.Context) {
 	conn.Loop()
 }
 
-// newConn 按当前配置构造 irc-go 连接，并注册私聊回调。
+// newConn 按当前配置构造 irc-go 连接，并注册私聊与发送失败数字回复回调。
 func (s *Service) newConn() *ircevent.Connection {
 	conn := &ircevent.Connection{
 		Server:        s.cfg.Addr,
@@ -120,26 +120,8 @@ func (s *Service) newConn() *ircevent.Connection {
 		conn.SASLOptional = true
 	}
 	conn.AddCallback("PRIVMSG", s.handlePrivmsg)
+	s.registerSendErrorCallbacks(conn)
 	return conn
-}
-
-// Send 向 nick 发送文本；多行或超长文本会拆成多条 PRIVMSG。
-func (s *Service) Send(ctx context.Context, nick, text string) (SentMessage, error) {
-	nick = strings.TrimSpace(nick)
-	if nick == "" || strings.TrimSpace(text) == "" {
-		return SentMessage{}, errors.New("nick and text are required")
-	}
-	conn, err := s.waitConn(ctx)
-	if err != nil {
-		return SentMessage{}, err
-	}
-	lines := splitMessage(text)
-	for _, line := range lines {
-		if err := conn.Privmsg(nick, line); err != nil {
-			return SentMessage{}, fmt.Errorf("irc privmsg: %w", err)
-		}
-	}
-	return SentMessage{Nick: nick, Lines: len(lines)}, nil
 }
 
 // waitConn 等到 IRC 连接处于 Connected 状态，避免在重连窗口里发送。

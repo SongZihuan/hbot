@@ -31,9 +31,10 @@ type pollResult struct {
 func TestServerSendMessageAndEventsPoll(t *testing.T) {
 	fake := startFakeIRC(t)
 	svc, err := NewService(Config{
-		Addr:          fake.addr(),
-		Nick:          "hbot",
-		ReconnectFreq: 200 * time.Millisecond,
+		Addr:           fake.addr(),
+		Nick:           "hbot",
+		ReconnectFreq:  200 * time.Millisecond,
+		SendAckTimeout: 80 * time.Millisecond,
 	})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
@@ -116,9 +117,10 @@ func TestServerSendMessageAndEventsPoll(t *testing.T) {
 func TestReconnectReceivesAfterDrop(t *testing.T) {
 	fake := startFakeIRC(t)
 	svc, err := NewService(Config{
-		Addr:          fake.addr(),
-		Nick:          "hbot",
-		ReconnectFreq: 150 * time.Millisecond,
+		Addr:           fake.addr(),
+		Nick:           "hbot",
+		ReconnectFreq:  150 * time.Millisecond,
+		SendAckTimeout: 80 * time.Millisecond,
 	})
 	if err != nil {
 		t.Fatal(err)

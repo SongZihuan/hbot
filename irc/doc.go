@@ -6,6 +6,6 @@
 // 推荐阅读顺序：
 //   - doc.go：包职责与阅读顺序
 //   - irc.go：对外类型别名、[NewService] 与 [NewServer]
-//   - internal/service：IRC 连接、重连、事件缓冲与按行长拆分发送
+//   - internal/service：IRC 连接、重连、事件缓冲、按行长拆分发送，以及发送失败确认
 //   - internal/mcp：send_message 工具与 SEP-3415 事件适配
 package irc
