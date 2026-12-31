@@ -115,6 +115,21 @@ func TestBotCoreE2ECronScheduleDeferWakeAndRestart(t *testing.T) {
 	}
 	errCh1 := make(chan error, 1)
 	go func() { errCh1 <- inst1.Run(ctx1) }()
+	var (
+		stopOnce sync.Once
+		runErr1  error
+	)
+	stop1 := func() error {
+		stopOnce.Do(func() {
+			cancel1()
+			runErr1 = <-errCh1
+			if err := inst1.Close(); err != nil && runErr1 == nil {
+				runErr1 = err
+			}
+		})
+		return runErr1
+	}
+	t.Cleanup(func() { _ = stop1() })
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		mu.Lock()
@@ -127,12 +142,8 @@ func TestBotCoreE2ECronScheduleDeferWakeAndRestart(t *testing.T) {
 	}
 	waitCronStatus(t, dir, "keep-cron", "pending", 2*time.Second)
 	waitCronStatus(t, dir, "drop-cron", "cancelled", 2*time.Second)
-	cancel1()
-	if err := <-errCh1; err != nil {
-		t.Fatalf("Run 1: %v", err)
-	}
-	if err := inst1.Close(); err != nil {
-		t.Fatalf("Close 1: %v", err)
+	if err := stop1(); err != nil {
+		t.Fatalf("stop 1: %v", err)
 	}
 
 	// 第 2 次启动：主循环先睡眠，到点后由引擎 cron 唤醒且每条只产生 1 条待办。
