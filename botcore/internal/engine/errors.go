@@ -12,4 +12,6 @@ var (
 	ErrBudgetExceeded = errors.New("botcore: budget exceeded")
 	// ErrUnsupported 表示请求的功能或协议模式不受支持。
 	ErrUnsupported = errors.New("botcore: unsupported")
+	// ErrAlreadyRunning 表示引擎正在运行中，禁止并发重复启动。
+	ErrAlreadyRunning = errors.New("botcore: already running")
 )

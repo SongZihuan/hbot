@@ -20,6 +20,8 @@ var (
 	ErrBudgetExceeded = engine.ErrBudgetExceeded
 	// ErrUnsupported 表示请求的功能或协议模式不受支持。
 	ErrUnsupported = engine.ErrUnsupported
+	// ErrAlreadyRunning 表示引擎正在运行中，禁止并发重复启动。
+	ErrAlreadyRunning = engine.ErrAlreadyRunning
 	// ErrClosed 表示实例已关闭。
 	ErrClosed = errors.New("botcore: closed")
 )
