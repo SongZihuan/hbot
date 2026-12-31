@@ -14,6 +14,8 @@ const (
 	maxPromptTodos = 50
 	// maxTodoDetailPromptBytes 限制单条待办详情在临时提示中的最大字节数。
 	maxTodoDetailPromptBytes = 4096
+	// unhandledTodoReminder 是上一轮已唤醒但仍未处理待办在下一轮附带的明确提醒文案。
+	unhandledTodoReminder = "这条待办尚未处理，请清掉或挂 cron 延后"
 )
 
 // kernelProtocolPrompt 是极简内核协作协议，约束模型通过工具对外行动并显式关闭待办。
@@ -21,8 +23,9 @@ const kernelProtocolPrompt = `You are a single continuously running digital empl
 - External events, scheduled wakeups, and self-created tasks all arrive in one persistent pending todo queue.
 - Your plain text output is internal reasoning/notes and is NOT sent externally; use tools to reply or take external action.
 - Reading or handling a todo does NOT remove it from the queue; you will keep being woken up while any pending todo remains.
-- Close every pending todo with exactly one outcome: ` + ToolTodoComplete + ` (done), ` + ToolTodoAbandon + ` (abandoned), or ` + ToolTodoDefer + ` (deferred to a future wakeup).
-- For future tasks or follow-up reminders, schedule a persisted cron entry with ` + ToolCronSchedule + ` (inspect with ` + ToolCronList + `, cancel with ` + ToolCronCancel + `, check current time with ` + ToolCronNow + `). The engine does not automatically defer or back off todos.
+- Every pending todo has two exits: resolve and clear it with ` + ToolTodoComplete + ` (done) / ` + ToolTodoAbandon + ` (abandoned), or defer it to a future cron wakeup and clear the current item with ` + ToolTodoDefer + ` (or ` + ToolCronSchedule + ` plus clearing the todo).
+- Any todo woken up in the previous round that remains pending will be kept in the queue and explicitly reminded in the next round. The engine has no wake limit, dead-letter queue, auto-defer, or todo backoff.
+- For future tasks or follow-up reminders, schedule a persisted cron entry with ` + ToolCronSchedule + ` (inspect with ` + ToolCronList + `, cancel with ` + ToolCronCancel + `, check current time with ` + ToolCronNow + `).
 - Long-running tool calls may hand off to background and return a running receipt with job_id; their final result arrives as a new todo event. Use ` + ToolJobStatus + ` or ` + ToolJobCancel + ` to manage background jobs.
 - If a new event arrives while a foreground tool is running (urgent thinking), background-capable tools hand off immediately with a job_id receipt, foreground-only tools are cancelled without waiting ("side effects uncertain"), and remaining unexecuted calls in the same step are recorded as skipped paired results so you can handle the new event right away.
 - Use memory__* tools to maintain long-term Markdown memory (e.g. AGENTS.md).`
@@ -75,10 +78,20 @@ func newTimelineManager(cfg timelineConfig, store TimelineStore, logger *slog.Lo
 	return &timelineManager{cfg: cfg, store: store, logger: logger}
 }
 
+// thinkBuildInput 汇总单次思考请求组装所需的临时上下文参数。
+type thinkBuildInput struct {
+	// pending 是当前处于 pending 状态的待办列表。
+	pending []TodoItem
+	// reminded 是上一轮已被唤醒但仍未处理、需在本轮附带明确提醒的待办 ID 集合。
+	reminded map[string]struct{}
+	// tools 是本次允许模型调用的有序工具定义列表。
+	tools []ToolSpec
+}
+
 // build 组装系统提示、历史摘要、活跃时间线及当前待办临时视图。
 //
-// pending 只附加在本次 [ThinkRequest.Messages] 末尾，不会提前落盘污染时间线。
-func (m *timelineManager) build(ctx context.Context, pending []TodoItem, tools []ToolSpec) (ThinkRequest, error) {
+// pending 与未处理提醒只附加在本次 [ThinkRequest.Messages] 末尾，不会提前落盘污染时间线。
+func (m *timelineManager) build(ctx context.Context, in thinkBuildInput) (ThinkRequest, error) {
 	systemParts := []string{kernelProtocolPrompt}
 	if u := strings.TrimSpace(m.cfg.systemPrompt); u != "" {
 		systemParts = append(systemParts, u)
@@ -106,14 +119,14 @@ func (m *timelineManager) build(ctx context.Context, pending []TodoItem, tools [
 		return ThinkRequest{}, fmt.Errorf("engine: list active timeline: %w", err)
 	}
 	msgs = append(msgs, active...)
-	if len(pending) > 0 {
+	if len(in.pending) > 0 {
 		msgs = append(msgs, Message{
 			Role:      RoleUser,
-			Content:   formatPendingTodos(time.Now().Format(time.RFC3339), pending),
+			Content:   formatPendingTodos(time.Now().Format(time.RFC3339), in.pending, in.reminded),
 			CreatedAt: time.Now().UTC(),
 		})
 	}
-	return ThinkRequest{System: system, Messages: msgs, Tools: tools}, nil
+	return ThinkRequest{System: system, Messages: msgs, Tools: in.tools}, nil
 }
 
 // commitThink 在思考成功后依次落盘本次看到的待办视图与助手消息。
@@ -149,7 +162,7 @@ func (m *timelineManager) persistPendingSnapshot(ctx context.Context, pending []
 	}
 	if _, err := m.store.AppendTimeline(ctx, Message{
 		Role:      RoleUser,
-		Content:   formatPendingTodos(time.Now().Format(time.RFC3339), pending),
+		Content:   formatPendingTodos(time.Now().Format(time.RFC3339), pending, nil),
 		CreatedAt: time.Now().UTC(),
 	}); err != nil {
 		return fmt.Errorf("engine: persist pending todo snapshot: %w", err)
@@ -264,7 +277,12 @@ func buildCompactPrompt(prevSum *TimelineSummary, older []Message) string {
 }
 
 // formatPendingTodos 把当前待办队列渲染为供模型本次思考查看的临时消息。
-func formatPendingTodos(nowStr string, pending []TodoItem) string {
+//
+// 参数：
+//   - nowStr：当前 RFC3339 时间文本。
+//   - pending：当前处于 [TodoPending] 状态的待办列表。
+//   - reminded：可选；命中集合的待办会在头行后附带 [unhandledTodoReminder] 提醒。
+func formatPendingTodos(nowStr string, pending []TodoItem, reminded map[string]struct{}) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "[now: %s]\n[Pending Todos: %d]\n", nowStr, len(pending))
 	limit := len(pending)
@@ -283,6 +301,10 @@ func formatPendingTodos(nowStr string, pending []TodoItem) string {
 			fmt.Fprintf(&b, " event_id=%s", item.EventID)
 		}
 		b.WriteString("]\n")
+		if _, ok := reminded[item.ID]; ok {
+			fmt.Fprintf(&b, "[提醒] %s（可使用 %s / %s 清掉，或使用 %s / %s 挂 cron 延后并清掉当前待办）。\n",
+				unhandledTodoReminder, ToolTodoComplete, ToolTodoAbandon, ToolTodoDefer, ToolCronSchedule)
+		}
 		if title := strings.TrimSpace(item.Title); title != "" {
 			b.WriteString(title)
 			b.WriteByte('\n')

@@ -59,7 +59,7 @@ contract/ （仅依赖 Go 标准库的 SEP-3415 MCP 事件线协议模块，仅�
 - **统一待办队列**：合并原 `inbox` 与 `todo` 为单一 SQLite `todos` 表（schema v4），只保留 `pending` 事项驱动主循环。首次打开旧目录时，会在单事务内把旧 `inbox` 表与 `todo.json` / `workboard.json` 幂等迁入 `todos`。
 - **触达即签收**：后台事件源进入 `ObservationSink` 后，在同一 SQLite 事务内按 `(source, event_id)` 幂等写入 `todos(status=pending)` 并推进上游 `cursor`，再向容量为 1 的 `wakeCh` 非阻塞发信号。
 - **零轮询与防丢唤醒**：主循环固定按 `drainWake -> listPending -> 为空时 waitWake` 顺序运行；启动时恢复全部持久化 `pending` 待办，加载失败直接返回错误。
-- **三种结局与串行工具**：每条待办只能通过 `todo__complete`（办完）、`todo__abandon`（放弃）或 `todo__defer`（推迟到引擎内 `cron` 定时唤醒）移出队列；读取不自动移出，队列不空就持续调用模型。同一步内的工具调用按序串行执行；助手消息时间线落盘失败时不执行工具。
+- **两个出路与未处理提醒**：每条待办只有两个出路——处理完并清掉（`todo__complete` / `todo__abandon`），或者由模型自己挂 `cron` 延后并清掉当前待办（`todo__defer` 或 `cron__schedule` 配合清掉待办）。读取不自动移出，每轮结束时引擎检查本轮被唤醒的待办：既未清掉也未挂 `cron` 延后的待办保留在队列中（不扣留、不丢弃），下一轮唤醒时在上下文末尾明确提醒模型「这条待办尚未处理，请清掉或挂 cron 延后」。不存在唤醒次数上限、死信队列或待办退避，空转由 LLM 层现有的临时限流（`WithGuard`）兜底。同一步内的工具调用按序串行执行；助手消息时间线落盘失败时不执行工具。
 - **引擎内定时唤醒（`cron`）**：
   - `cron` 是真正的延后待办机制，保存所有以后再做的事与兜底追问，每条均带触发时间并持久化在 SQLite `cron_jobs` 表（schema v6）。模型通过 `cron__schedule` / `cron__cancel` / `cron__list` / `cron__now`（均仅允许前台 `bg=0`）或 `todo__defer` 自行安排定时；引擎不替模型自动延后或退避。
   - 后台定时协程零忙轮询：无待触发条目时阻塞等待变更通知，有条目时精确等待最早触发时刻（固定宽度 UTC 文本存储避免字典序错乱）。到点后在单事务内将条目标记为 `fired` 并以 `(source='cron', event_id='cron-<seq>-<id>')` 幂等写入 `todos`（每条定时到点只产生一条待办），再通过 `wakeCh` 唤醒主循环；前台工具执行期间到点同样按突发思考规则触发 `urgentCh`。
