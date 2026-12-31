@@ -1,6 +1,7 @@
 package eventlog
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -61,6 +62,37 @@ func TestRedactValueWalksStructuredPayloads(t *testing.T) {
 	}
 	if strings.Contains(string(raw), secret) {
 		t.Fatalf("slice secret leaked: %s", raw)
+	}
+}
+
+func TestRedactValueKeepsNestedBytesAsText(t *testing.T) {
+	secret := "live-secret-value"
+	got := redactValue(map[string]any{"blob": []byte(secret)}, []string{secret})
+	raw, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), secret) {
+		t.Fatalf("nested []byte secret leaked: %s", raw)
+	}
+	encoded := base64.StdEncoding.EncodeToString([]byte(secret))
+	if strings.Contains(string(raw), encoded) {
+		t.Fatalf("nested []byte was logged as base64: %s", raw)
+	}
+	if !strings.Contains(string(raw), Redacted) {
+		t.Fatalf("expected placeholder in %s", raw)
+	}
+}
+
+func TestRedactValuePreservesLargeIntegers(t *testing.T) {
+	const id int64 = 9007199254740993 // 2^53+1，float64 无法精确表示
+	got := redactValue(map[string]any{"message_id": id, "nested": []any{id}}, nil)
+	raw, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "9007199254740993") {
+		t.Fatalf("large integer was rounded: %s", raw)
 	}
 }
 

@@ -192,6 +192,53 @@ func TestDailyWriterRollsBackPartialWrite(t *testing.T) {
 	}
 }
 
+func TestDailyWriterOpensWithoutAppendFlag(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2027, 1, 1, 8, 0, 0, 0, time.UTC)
+	w, err := openDaily(dailyOptions{
+		dir:        dir,
+		retainDays: 30,
+		now:        func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("openDaily: %v", err)
+	}
+	t.Cleanup(func() { _ = w.Close() })
+	if _, err := w.Write([]byte("{\"event\":\"first\"}\n")); err != nil {
+		t.Fatalf("first write: %v", err)
+	}
+	f, ok := w.file.(*os.File)
+	if !ok {
+		t.Fatalf("expected *os.File, got %T", w.file)
+	}
+	if err := f.Truncate(0); err != nil {
+		t.Fatalf("Truncate should work on the daily handle: %v", err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	w2, err := openDaily(dailyOptions{
+		dir:        dir,
+		retainDays: 30,
+		now:        func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	t.Cleanup(func() { _ = w2.Close() })
+	if _, err := w2.Write([]byte("{\"event\":\"second\"}\n")); err != nil {
+		t.Fatalf("second write: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "2027-01-01.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != "{\"event\":\"second\"}\n" {
+		t.Fatalf("reopen should keep existing prefix only if truncate persisted, got %q", raw)
+	}
+}
+
 func TestDailyWriterKeepsForeverWhenRetainDaysNegative(t *testing.T) {
 	dir := t.TempDir()
 	old := filepath.Join(dir, "2020-01-01.jsonl")

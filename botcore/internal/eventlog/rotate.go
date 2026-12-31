@@ -127,7 +127,9 @@ func (w *dailyWriter) rotateLocked() error {
 		w.file = nil
 	}
 	path := filepath.Join(w.dir, day+".jsonl")
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	// 不用 O_APPEND：Windows 上该标志会去掉 FILE_WRITE_DATA，导致 Truncate 无法回滚短写。
+	// 追加位置由 writeFull 在写入前 Seek 到文件末尾保证。
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return fmt.Errorf("eventlog: open %s: %w", path, err)
 	}
