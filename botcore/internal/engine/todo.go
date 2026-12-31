@@ -9,40 +9,14 @@ import (
 	"time"
 )
 
-// deferScheduleInput 封装推迟待办时传给过渡期定时调度器的参数。
-type deferScheduleInput struct {
-	// Todo 是待推迟的原始 pending 待办条目。
-	Todo TodoItem
-	// After 是相对时长字符串（例如 30m、2h）。
-	After string
-	// At 是绝对 RFC3339 时间戳字符串。
-	At string
-	// Reason 是推迟原因，会在唤醒时作为提示信息返回。
-	Reason string
-}
-
-// deferCancelFunc 在推迟标记失败时尽力撤回已安排的定时唤醒，避免同一事项产生重复待办。
-//
-// 返回值表示是否确认撤回成功；撤回工具缺失、调用失败或闹钟已触发时返回 false。
-type deferCancelFunc func(ctx context.Context, todoID string) bool
-
-// deferScheduleFunc 在 cron 并入引擎前，把待办安全调度到外部定时组件。
-//
-// 返回值：
-//   - string：调度成功后写入待办 resolution 的确认摘要。
-//   - error：调度失败时返回错误；调用方不得把待办标记为 deferred，避免丢失待办。
-type deferScheduleFunc func(ctx context.Context, in deferScheduleInput) (string, error)
-
 // todoService 封装 [TodoStore]，管理外部事件入队、待办查询与内置 todo__* 工具集。
 type todoService struct {
 	// store 是统一待办队列持久化端口。
 	store TodoStore
 	// fgTimeout 是内置待办工具的前台超时时长。
 	fgTimeout time.Duration
-	// deferFn 是推迟到定时唤醒的过渡调度回调。
-	deferFn deferScheduleFunc
-	// cancelDeferFn 可选；推迟标记失败时撤回已安排的定时唤醒。
-	cancelDeferFn deferCancelFunc
+	// cron 是引擎内置定时调度器，用于推迟待办与在办完/放弃时清理关联定时。
+	cron *cronManager
 	// logger 用于记录非致命日志。
 	logger *slog.Logger
 }
@@ -55,10 +29,9 @@ func newTodoService(store TodoStore, logger *slog.Logger) *todoService {
 	return &todoService{store: store, fgTimeout: defaultActionTimeout, logger: logger}
 }
 
-// setDeferScheduler 绑定推迟待办使用的过渡期定时调度器。
-func (s *todoService) setDeferScheduler(fn deferScheduleFunc, cancelFn deferCancelFunc) {
-	s.deferFn = fn
-	s.cancelDeferFn = cancelFn
+// setCron 绑定引擎内置定时调度器。
+func (s *todoService) setCron(c *cronManager) {
+	s.cron = c
 }
 
 // enqueueObservation 将外部观察幂等写入统一待办队列。
@@ -104,7 +77,7 @@ func (s *todoService) ListTools() []ToolSpec {
 		},
 		{
 			Name:        ToolTodoDefer,
-			Description: "Defer a pending todo item to a future clock wakeup (provide after duration or at RFC3339). The item stays pending if scheduling fails.",
+			Description: "Defer a pending todo item to a future cron wakeup (provide after duration or at RFC3339). The item stays pending if scheduling fails.",
 			InputSchema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string","description":"Todo ID to defer"},"after":{"type":"string","description":"Relative Go duration (e.g. 30m, 2h)"},"at":{"type":"string","description":"Absolute RFC3339 timestamp"},"reason":{"type":"string","description":"Reminder reason surfaced when woken up"}},"required":["id"]}`),
 			Timeout:     fg,
 		},
@@ -180,6 +153,7 @@ func (s *todoService) callComplete(ctx context.Context, call ToolCall) ToolResul
 	if err != nil {
 		return toolErrResult(call, err.Error())
 	}
+	s.cancelLinkedCrons(ctx, item.ID)
 	return toolJSONResult(call, item)
 }
 
@@ -200,7 +174,18 @@ func (s *todoService) callAbandon(ctx context.Context, call ToolCall) ToolResult
 	if err != nil {
 		return toolErrResult(call, err.Error())
 	}
+	s.cancelLinkedCrons(ctx, item.ID)
 	return toolJSONResult(call, item)
+}
+
+// cancelLinkedCrons 在待办办完或放弃后尽力清理绑定到该待办的未触发定时，不影响独立调度的定时。
+func (s *todoService) cancelLinkedCrons(ctx context.Context, todoID string) {
+	if s.cron == nil {
+		return
+	}
+	if _, err := s.cron.cancelByTodo(ctx, todoID); err != nil {
+		s.logger.Warn("engine: cancel linked crons failed", "todo_id", todoID, "err", err)
+	}
 }
 
 // callDefer 处理 todo__defer 调用，先成功调度定时唤醒，再把待办标记为 deferred。
@@ -229,10 +214,10 @@ func (s *todoService) callDefer(ctx context.Context, call ToolCall) ToolResult {
 	if item.Status != TodoPending {
 		return toolErrResult(call, fmt.Sprintf("todo %q is not pending (status=%s)", item.ID, item.Status))
 	}
-	if s.deferFn == nil {
+	if s.cron == nil {
 		return toolErrResult(call, "defer scheduler unavailable; todo remains pending")
 	}
-	schedOut, err := s.deferFn(ctx, deferScheduleInput{
+	entry, err := s.cron.deferTodo(ctx, deferTodoInput{
 		Todo:   item,
 		After:  strings.TrimSpace(args.After),
 		At:     strings.TrimSpace(args.At),
@@ -241,18 +226,16 @@ func (s *todoService) callDefer(ctx context.Context, call ToolCall) ToolResult {
 	if err != nil {
 		return toolErrResult(call, fmt.Sprintf("defer schedule failed (todo remains pending): %v", err))
 	}
-	resolution := formatDeferResolution(args.Reason, schedOut)
+	schedRaw, _ := json.Marshal(entry)
+	resolution := formatDeferResolution(args.Reason, string(schedRaw))
 	resolved, err := s.store.ResolveTodo(ctx, TodoResolveInput{
 		ID:         item.ID,
 		Status:     TodoDeferred,
 		Resolution: resolution,
 	})
 	if err != nil {
-		// 闹钟已安排但待办仍为 pending，撤回闹钟，避免到点后又生成一条重复待办。
-		cancelled := false
-		if s.cancelDeferFn != nil {
-			cancelled = s.cancelDeferFn(ctx, item.ID)
-		}
+		// 定时已安排但待办仍为 pending，撤回定时，避免到点后又生成一条重复待办。
+		cancelled := s.cron.cancelDeferredTodo(ctx, item.ID)
 		if cancelled {
 			return toolErrResult(call, fmt.Sprintf("defer mark failed (todo remains pending, scheduled wakeup cancelled): %v", err))
 		}

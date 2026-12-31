@@ -12,6 +12,7 @@ import (
 	"strings"
 )
 
+// bundleTopEntries 列出轻状态包导出/导入白名单；保留 todo.json、workboard.json 与 clock.json 以兼容旧版数据自动迁移。
 var bundleTopEntries = []string{"manifest.json", "state.db", "memory", "todo.json", "workboard.json", "clock.json"}
 
 // ExportBundle packs a bot's light state bundle into outTarGz.

@@ -2,7 +2,6 @@ package botcore
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -81,6 +80,7 @@ func New(cfg Config, opts ...Option) (*Instance, error) {
 	}
 	todoStore := o.todoStore
 	var jobStore engine.JobStore = st
+	var cronStore engine.CronStore = st
 	if todoStore == nil {
 		todoStore = st
 	} else {
@@ -88,6 +88,7 @@ func New(cfg Config, opts ...Option) (*Instance, error) {
 		// 这里在入队成功后同步推进 SQLite 游标，避免重启后重放旧事件。
 		todoStore = todoStoreWithCursor{TodoStore: todoStore, cursors: st}
 		jobStore = jobStoreWithTodo{JobStore: st, todo: todoStore}
+		cronStore = cronStoreWithTodo{CronStore: st, todo: todoStore}
 	}
 
 	hub := mcpclient.NewHub(toMCPEndpoints(o.endpoints), mcpclient.HubOptions{
@@ -103,6 +104,7 @@ func New(cfg Config, opts ...Option) (*Instance, error) {
 		Timeline: st,
 		Todo:     todoStore,
 		Jobs:     jobStore,
+		Cron:     cronStore,
 		Memory:   memStore,
 		Sources:  map[string]engine.EventSource{"mcp": hub},
 		Model:    model,
@@ -177,131 +179,4 @@ func (i *Instance) Close() error {
 		}
 	}
 	return firstErr
-}
-
-// todoStoreWithCursor 包装自定义统一待办队列存储，在外部观察入队成功后推进默认 SQLite 存储中的事件游标。
-type todoStoreWithCursor struct {
-	engine.TodoStore
-	// cursors 是保存事件游标的默认 SQLite 存储。
-	cursors *store.Store
-}
-
-// EnqueueObservation 先写入自定义待办存储，成功后再推进 SQLite 事件游标。
-//
-// 游标推进失败只影响重启后的重放位置，事件本身已入队，因此不作为入队失败返回。
-func (s todoStoreWithCursor) EnqueueObservation(ctx context.Context, obs engine.Observation) (engine.TodoItem, bool, error) {
-	item, newly, err := s.TodoStore.EnqueueObservation(ctx, obs)
-	if err != nil {
-		return item, newly, err
-	}
-	if obs.Cursor != "" && obs.EventName != "" {
-		_ = s.cursors.SaveEventCursor(ctx, engine.CursorRecord{
-			EndpointID: obs.EndpointID,
-			EventName:  obs.EventName,
-			Cursor:     obs.Cursor,
-			UpdatedAt:  obs.Timestamp,
-		})
-	}
-	return item, newly, nil
-}
-
-// jobStoreWithTodo 在使用自定义 [TodoStore] 时，把 SQLite 持久化后的后台任务事件同步转发到自定义待办存储。
-type jobStoreWithTodo struct {
-	engine.JobStore
-	// todo 是自定义待办存储端口。
-	todo engine.TodoStore
-}
-
-// jobNoticeForwarder 是 SQLite 存储提供的通知转发进度记录能力。
-type jobNoticeForwarder interface {
-	ListUnforwardedJobNotices(ctx context.Context) ([]engine.Job, error)
-	MarkJobNoticeForwarded(ctx context.Context, id string) error
-}
-
-// forwardJobNotice 把一条后台任务通知幂等写入自定义待办存储，成功后在 SQLite 中标记已转发。
-func (s jobStoreWithTodo) forwardJobNotice(ctx context.Context, job engine.Job, notice engine.JobTodoNotice) (bool, error) {
-	_, newly, err := s.todo.EnqueueObservation(ctx, engine.Observation{
-		EndpointID: "job",
-		EventID:    job.ID,
-		EventName:  notice.EventName,
-		Text:       notice.Title,
-		RawData:    notice.Detail,
-		Timestamp:  job.FinishedAt,
-	})
-	if err != nil {
-		return false, err
-	}
-	// 通知已写入自定义待办存储；标记失败不影响本次投递结果，最多导致下次启动再幂等补投一次。
-	if fw, ok := s.JobStore.(jobNoticeForwarder); ok {
-		_ = fw.MarkJobNoticeForwarded(ctx, job.ID)
-	}
-	return newly, nil
-}
-
-// CompleteJob 在 SQLite 原子更新完成后，若存在新待办通知则同步写入自定义待办存储。
-func (s jobStoreWithTodo) CompleteJob(ctx context.Context, in engine.JobCompleteInput) (engine.Job, bool, error) {
-	job, newly, err := s.JobStore.CompleteJob(ctx, in)
-	if err != nil || !newly || in.Todo == nil {
-		return job, newly, err
-	}
-	forwarded, enqErr := s.forwardJobNotice(ctx, job, *in.Todo)
-	if enqErr != nil {
-		return job, newly, enqErr
-	}
-	return job, forwarded, nil
-}
-
-// InterruptRunningJobs 在 SQLite 原子标记中断后，把中断事件幂等转发到自定义待办存储。
-func (s jobStoreWithTodo) InterruptRunningJobs(ctx context.Context, now time.Time) ([]engine.Job, int, error) {
-	jobs, newly, err := s.JobStore.InterruptRunningJobs(ctx, now)
-	if err != nil {
-		return jobs, newly, err
-	}
-	for _, job := range jobs {
-		if _, enqErr := s.forwardJobNotice(ctx, job, jobNotice(job)); enqErr != nil {
-			return jobs, newly, enqErr
-		}
-	}
-	return jobs, newly, nil
-}
-
-// SyncJobNotices 在启动时把尚未成功转发到自定义待办存储的终态通知补投一次。
-//
-// 只补投 SQLite 中标记为未转发的任务，已转发过的通知即使后来被自定义存储办结或删除，也不会再次写入。
-func (s jobStoreWithTodo) SyncJobNotices(ctx context.Context) (int, error) {
-	fw, ok := s.JobStore.(jobNoticeForwarder)
-	if !ok {
-		return 0, nil
-	}
-	jobs, err := fw.ListUnforwardedJobNotices(ctx)
-	if err != nil {
-		return 0, err
-	}
-	newlyCount := 0
-	for _, job := range jobs {
-		newly, enqErr := s.forwardJobNotice(ctx, job, jobNotice(job))
-		if enqErr != nil {
-			return newlyCount, enqErr
-		}
-		if newly {
-			newlyCount++
-		}
-	}
-	return newlyCount, nil
-}
-
-// jobNotice 生成后台任务终态通知的待办内容。
-func jobNotice(job engine.Job) engine.JobTodoNotice {
-	raw, _ := json.Marshal(map[string]any{
-		"job_id":    job.ID,
-		"tool_name": job.ToolName,
-		"status":    job.Status,
-		"is_error":  job.IsError,
-		"result":    job.Result,
-	})
-	return engine.JobTodoNotice{
-		EventName: "job." + string(job.Status),
-		Title:     fmt.Sprintf("background job %s %s (%s)", job.ID, job.Status, job.ToolName),
-		Detail:    raw,
-	}
 }

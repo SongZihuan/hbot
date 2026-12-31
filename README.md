@@ -17,7 +17,7 @@ flowchart TB
     end
 
     subgraph Kernel["botcore（单一主体嵌入式微内核，仅暴露根包与唯一装配层）"]
-        Engine["engine（纯 Go 同步常驻主循环 + 统一待办队列 + timeline + memory）"]
+        Engine["engine（纯 Go 同步常驻主循环 + 统一待办队列 + cron + timeline + memory）"]
         Store["store（SQLite WAL + memory/ Markdown）"]
         LLM["llm（OpenAI / Anthropic + WithGuard + 协议修复）"]
         MCP["mcp（纯双管 MCP：Tools + SEP-3415 Events + Registry）"]
@@ -25,7 +25,6 @@ flowchart TB
 
     subgraph Starter["可替换起步标准 MCP 组件（顶层平级模块）"]
         TG["telegram（收发消息）"]
-        Clk["clock（时间与闹钟）"]
     end
 
     subgraph External["外部标准 MCP 端点（即插即用）"]
@@ -35,25 +34,25 @@ flowchart TB
 
     Host --> Kernel
     TG -.->|"net.Pipe 标准 MCP"| MCP
-    Clk -.->|"net.Pipe 标准 MCP"| MCP
     MCP <-->|"Events (入) / Tools (出)"| Hbots
     MCP <-->|"Events (入) / Tools (出)"| Others
 ```
 
 ## 核心特性
 
-- **单一主体（Single Mind）**：彻底废除按聊天窗口割裂的 `SessionID`，整个 Bot 共享一条连续时间线（`timeline` + 滚动摘要 `timeline_summary`），跨渠道事件（Telegram / Clock / `hbots`）自然互通。
+- **单一主体（Single Mind）**：彻底废除按聊天窗口割裂的 `SessionID`，整个 Bot 共享一条连续时间线（`timeline` + 滚动摘要 `timeline_summary`），跨渠道事件（Telegram / 内置 `cron` / `hbots`）自然互通。
 - **对称的 4 包六边形微内核**：`botcore/internal/` 精简为 `engine`（纯 Go 同步常驻主循环 + 统一待办队列 + `timeline` + `memory`，零第三方依赖）、`store`（SQLite WAL + Markdown）、`llm`（模型适配 + `WithGuard` + `sanitizeMessages`）、`mcp`（MCP 客户端与注册表），彼此严禁横向 `import`。
 - **统一持久化待办队列**：合并原 `inbox` 与 `todo` 为单一 SQLite `todos` 表；外部观察入队与推进上游 `cursor` 在同一 SQLite 事务完成（触达即签收），队列不空就持续唤醒模型，每条待办只能通过 `todo__complete`、`todo__abandon` 或 `todo__defer` 关闭。旧版 `inbox` 表与 `todo.json` / `workboard.json` 在首次升级到 schema v4 时自动迁入 `todos`。
 - **任务前后台超时与后台任务管理**：每个工具支持声明前后台超时默认值与上限，模型可在上限内覆盖；前台超时后任务继续在后台运行并立即返回 `job_id` 回执，终态与进程重启中断均在 schema v5 的 `background_jobs` 表与 `todos` 间原子落盘并唤醒主循环，内置 `job__status` 与 `job__cancel`。
 - **突发思考转后台与取消**：前台工具执行期间有新事件入队时，可转后台任务立即转入后台返回 `job_id` 回执（并发上限满时取消并标明「副作用不确定」），不可转后台任务立即取消且不等待协程退出（返回「副作用不确定」）；同一步剩余未执行调用写入配对跳过结果，立即交由模型处理新事件。
 - **记忆与待办一等内聚**：长期记忆（`memory/` Markdown，自动置顶 `AGENTS.md`）与统一待办队列（`todos`）作为内核一等能力，每次思考前自动注入记忆快照与待办临时视图，并可通过 `WithMemoryStore` / `WithTodoStore` 替换存储实现。
 - **带外模型护栏与协议修复**：调用频率窗口、Token 窗口预算、瞬时错误重试（`WithGuard`）与 `assistant(tool_calls)` ↔ `tool_result` 邻接修复（`sanitizeMessages`）全部收敛在 `llm` 层，不侵入主循环。
-- **纯双管标准 MCP 与起步套件**：默认内嵌 `telegram` 与 `clock`（时间与跨天持久化闹钟），随时可关闭并替换为外部 MCP。
+- **引擎内定时唤醒（`cron`）**：取代独立 `clock` 模块，内置 `cron__schedule` / `cron__cancel` / `cron__list` / `cron__now` 并驱动 `todo__defer`；所有条目持久化在 schema v6 的 `cron_jobs` 表，后台协程零忙轮询，到点原子写入 `todos` 并唤醒主循环（前台工具执行期间触发突发思考）。旧版 `clock.json` 在首次升级时自动迁移并保留备份。
+- **纯双管标准 MCP 与起步套件**：默认内嵌 `telegram`（收发消息），随时可关闭并替换为外部 MCP。
 - **凭据物理隔离**：顶层 `secret/` 按 `(bot_id, scope)` 在 SQLite WAL 中逐条 AES-256-GCM 加密保管密钥（AAD 绑定身份，支持 X25519 信封写入与外置主密钥），仅在 HTTP `RoundTripper` 边界注入，推理上下文永不可见。
 - **本机与远程双模式运维**：`hbot/internal/server/opsapi` 提供默认关闭的 `/v1/ops/*` 远程控制面（`server.ops_addr`）、一次性内存配对码（`hbot server pair` → `hbot ops pair`）与 Admin Token 鉴权；支持单 Bot 启停/重启、X25519 密文写密钥、Hook 接管、日志查看与轻状态包流式迁移。
 
-## 仓库结构（扁平 `go.work` 六模块）
+## 仓库结构（扁平 `go.work` 五模块）
 
 ```text
 hbot/ (go.work)
@@ -61,7 +60,6 @@ hbot/ (go.work)
 ├── botcore/      # 纯 Go 单一主体微内核库（仅暴露根包，含 engine / store / llm / mcp，零横向依赖）
 ├── secret/       # 顶层独立加密凭据模块（零仓库内依赖，SQLite WAL 逐条 AAD + X25519 信封 + AuthInjector）
 ├── telegram/     # 顶层平级官方起步模块（标准 MCP + Events，游标用真实 update.ID）
-├── clock/        # 顶层平级官方起步模块（当前时间 + 持久化闹钟与 clock.wakeup 事件）
 └── hbot/         # 唯一宿主二进制（cmd/hbot + internal/{localipc, server/*, client/*}）
 ```
 
@@ -70,7 +68,7 @@ hbot/ (go.work)
 | 我想…… | 看这份文档 |
 | --- | --- |
 | 了解设计理念、双运行模式、伴生模块愿景与典型场景 | [VISION.md](./VISION.md) |
-| 了解六模块拓扑、4 个对称微内核包、纯 Go 主循环与依赖边界 | [ARCHITECTURE.md](./ARCHITECTURE.md) |
+| 了解五模块拓扑、4 个对称微内核包、纯 Go 主循环与依赖边界 | [ARCHITECTURE.md](./ARCHITECTURE.md) |
 | 查阅项目统一核心术语与分层命名 | [GLOSSARY.md](./GLOSSARY.md) |
 
 ## 常驻运行（macOS Mac mini / Linux）

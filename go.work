@@ -8,6 +8,4 @@ use ./secret
 
 use ./telegram
 
-use ./clock
-
 use ./hbot

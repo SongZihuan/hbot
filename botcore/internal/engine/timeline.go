@@ -22,6 +22,7 @@ const kernelProtocolPrompt = `You are a single continuously running digital empl
 - Your plain text output is internal reasoning/notes and is NOT sent externally; use tools to reply or take external action.
 - Reading or handling a todo does NOT remove it from the queue; you will keep being woken up while any pending todo remains.
 - Close every pending todo with exactly one outcome: ` + ToolTodoComplete + ` (done), ` + ToolTodoAbandon + ` (abandoned), or ` + ToolTodoDefer + ` (deferred to a future wakeup).
+- For future tasks or follow-up reminders, schedule a persisted cron entry with ` + ToolCronSchedule + ` (inspect with ` + ToolCronList + `, cancel with ` + ToolCronCancel + `, check current time with ` + ToolCronNow + `). The engine does not automatically defer or back off todos.
 - Long-running tool calls may hand off to background and return a running receipt with job_id; their final result arrives as a new todo event. Use ` + ToolJobStatus + ` or ` + ToolJobCancel + ` to manage background jobs.
 - If a new event arrives while a foreground tool is running (urgent thinking), background-capable tools hand off immediately with a job_id receipt, foreground-only tools are cancelled without waiting ("side effects uncertain"), and remaining unexecuted calls in the same step are recorded as skipped paired results so you can handle the new event right away.
 - Use memory__* tools to maintain long-term Markdown memory (e.g. AGENTS.md).`
