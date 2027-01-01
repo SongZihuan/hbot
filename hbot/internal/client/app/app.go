@@ -12,6 +12,9 @@ import (
 // ErrURLRequired 表示未配置远程 Ops 服务地址。
 var ErrURLRequired = errors.New("remote ops URL not configured (run `hbot ops pair` or pass --url)")
 
+// ErrPairURLRequired 表示配对时未提供远程 Ops 服务地址。
+var ErrPairURLRequired = errors.New("--url is required for pairing")
+
 // ErrCodeRequired 表示配对时缺少一次性配对码。
 var ErrCodeRequired = errors.New("--code is required for pairing")
 
@@ -54,7 +57,7 @@ func Pair(ctx context.Context, opts Options, code, label string) (PairResult, er
 		return PairResult{}, err
 	}
 	if resolved.URL == "" {
-		return PairResult{}, ErrURLRequired
+		return PairResult{}, ErrPairURLRequired
 	}
 	if strings.TrimSpace(code) == "" {
 		return PairResult{}, ErrCodeRequired
