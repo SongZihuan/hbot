@@ -6,7 +6,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/SongZihuan/hbot/botcore/internal/engine"
+	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
 )
 
 // CapabilityRegistry 维护限定工具名到端点绑定的线程安全映射。
@@ -52,7 +52,7 @@ func sanitizeIdentifier(s string) string {
 }
 
 // ReplaceEndpointTools 原子替换属于 endpointID 的全部已注册工具。
-func (r *CapabilityRegistry) ReplaceEndpointTools(endpointID string, specs []engine.ToolSpec) {
+func (r *CapabilityRegistry) ReplaceEndpointTools(endpointID string, specs []llmcontract.ToolSpec) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -97,10 +97,10 @@ func (r *CapabilityRegistry) Resolve(qualifiedName string) (ToolBinding, error) 
 }
 
 // ToolSpecs 返回全部已注册工具，并按限定名确定性排序。
-func (r *CapabilityRegistry) ToolSpecs() []engine.ToolSpec {
+func (r *CapabilityRegistry) ToolSpecs() []llmcontract.ToolSpec {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	out := make([]engine.ToolSpec, 0, len(r.byName))
+	out := make([]llmcontract.ToolSpec, 0, len(r.byName))
 	for _, b := range r.byName {
 		out = append(out, b.Spec)
 	}

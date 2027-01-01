@@ -1,7 +1,7 @@
 // Package llm 提供 botcore 内置的模型通信适配器与瞬时错误重试。
 //
 // 本包把 OpenAI 兼容接口（Chat Completions / Responses）与 Anthropic Messages
-// 实现为 [engine.Model] 端口，不依赖其他外部适配器包或 contract。
+// 实现为 common/llm 的 Model 端口，仅依赖 common/llm 契约包，不依赖引擎、其他适配器或 contract。
 // 线协议修复（如 tool_call 与 tool_result 邻接补齐）以及瞬时错误重试
 // 均在本包内闭环完成。
 //

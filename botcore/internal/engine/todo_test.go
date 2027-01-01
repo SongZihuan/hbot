@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
 )
 
 func TestTodoServiceLifecycleAndTools(t *testing.T) {
@@ -27,7 +29,7 @@ func TestTodoServiceLifecycleAndTools(t *testing.T) {
 	}
 
 	// 读取列表不会移出队列。
-	res, err := svc.Call(ctx, ToolCall{ID: "c1", Name: ToolTodoList})
+	res, err := svc.Call(ctx, llmcontract.ToolCall{ID: "c1", Name: ToolTodoList})
 	if err != nil || res.IsError || !strings.Contains(res.Content, item1.ID) {
 		t.Fatalf("todo__list failed: %+v err=%v", res, err)
 	}
@@ -37,7 +39,7 @@ func TestTodoServiceLifecycleAndTools(t *testing.T) {
 	}
 
 	// 创建、更新并办完。
-	res, err = svc.Call(ctx, ToolCall{
+	res, err = svc.Call(ctx, llmcontract.ToolCall{
 		ID: "c2", Name: ToolTodoCreate,
 		Arguments: json.RawMessage(`{"title":"Draft reply","detail":"initial"}`),
 	})
@@ -48,14 +50,14 @@ func TestTodoServiceLifecycleAndTools(t *testing.T) {
 	if err := json.Unmarshal([]byte(res.Content), &created); err != nil {
 		t.Fatalf("decode created: %v", err)
 	}
-	res, err = svc.Call(ctx, ToolCall{
+	res, err = svc.Call(ctx, llmcontract.ToolCall{
 		ID: "c3", Name: ToolTodoUpdate,
 		Arguments: json.RawMessage(`{"id":"` + created.ID + `","detail":"updated"}`),
 	})
 	if err != nil || res.IsError || !strings.Contains(res.Content, "updated") {
 		t.Fatalf("todo__update failed: %+v err=%v", res, err)
 	}
-	res, err = svc.Call(ctx, ToolCall{
+	res, err = svc.Call(ctx, llmcontract.ToolCall{
 		ID: "c4", Name: ToolTodoComplete,
 		Arguments: json.RawMessage(`{"id":"` + created.ID + `","notes":"sent"}`),
 	})
@@ -64,7 +66,7 @@ func TestTodoServiceLifecycleAndTools(t *testing.T) {
 	}
 
 	// 放弃 item1。
-	res, err = svc.Call(ctx, ToolCall{
+	res, err = svc.Call(ctx, llmcontract.ToolCall{
 		ID: "c5", Name: ToolTodoAbandon,
 		Arguments: json.RawMessage(`{"id":"` + item1.ID + `","reason":"obsolete"}`),
 	})
@@ -92,11 +94,11 @@ func TestTodoCompleteAndAbandonCancelLinkedCronsOnly(t *testing.T) {
 	_, _ = cronStore.ScheduleCron(ctx, CronScheduleInput{ID: "linked-T2", FireAt: future, Reason: "linked T2", TodoID: tAbandon.ID})
 	_, _ = cronStore.ScheduleCron(ctx, CronScheduleInput{ID: "independent", FireAt: future, Reason: "keep me"})
 
-	res, _ := svc.Call(ctx, ToolCall{ID: "c1", Name: ToolTodoComplete, Arguments: json.RawMessage(`{"id":"T1"}`)})
+	res, _ := svc.Call(ctx, llmcontract.ToolCall{ID: "c1", Name: ToolTodoComplete, Arguments: json.RawMessage(`{"id":"T1"}`)})
 	if res.IsError {
 		t.Fatalf("todo__complete: %+v", res)
 	}
-	res, _ = svc.Call(ctx, ToolCall{ID: "c2", Name: ToolTodoAbandon, Arguments: json.RawMessage(`{"id":"T2","reason":"no longer needed"}`)})
+	res, _ = svc.Call(ctx, llmcontract.ToolCall{ID: "c2", Name: ToolTodoAbandon, Arguments: json.RawMessage(`{"id":"T2","reason":"no longer needed"}`)})
 	if res.IsError {
 		t.Fatalf("todo__abandon: %+v", res)
 	}

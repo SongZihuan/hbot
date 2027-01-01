@@ -11,12 +11,14 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
 )
 
 type memStore struct {
 	mu        sync.Mutex
 	nextMsgID int64
-	msgs      []Message
+	msgs      []llmcontract.Message
 	sum       *TimelineSummary
 
 	memories map[string]string
@@ -37,7 +39,7 @@ func newMemStore() *memStore {
 	}
 }
 
-func (m *memStore) AppendTimeline(_ context.Context, msg Message) (int64, error) {
+func (m *memStore) AppendTimeline(_ context.Context, msg llmcontract.Message) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.nextMsgID++
@@ -46,13 +48,13 @@ func (m *memStore) AppendTimeline(_ context.Context, msg Message) (int64, error)
 	return msg.ID, nil
 }
 
-func (m *memStore) ListActiveTimeline(_ context.Context, limit int) ([]Message, error) {
+func (m *memStore) ListActiveTimeline(_ context.Context, limit int) ([]llmcontract.Message, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if limit > 0 && len(m.msgs) > limit {
-		return append([]Message(nil), m.msgs[len(m.msgs)-limit:]...), nil
+		return append([]llmcontract.Message(nil), m.msgs[len(m.msgs)-limit:]...), nil
 	}
-	return append([]Message(nil), m.msgs...), nil
+	return append([]llmcontract.Message(nil), m.msgs...), nil
 }
 
 func (m *memStore) CompactTimeline(_ context.Context, upToID int64, sum TimelineSummary) error {
@@ -60,7 +62,7 @@ func (m *memStore) CompactTimeline(_ context.Context, upToID int64, sum Timeline
 	defer m.mu.Unlock()
 	cp := sum
 	m.sum = &cp
-	var kept []Message
+	var kept []llmcontract.Message
 	for _, msg := range m.msgs {
 		if msg.ID > upToID {
 			kept = append(kept, msg)
@@ -283,20 +285,20 @@ func (m *memStore) DeleteMemory(_ context.Context, name string) (string, error) 
 }
 
 type funcModel struct {
-	fn func(context.Context, ThinkRequest) (*ThinkResponse, error)
+	fn func(context.Context, llmcontract.ThinkRequest) (*llmcontract.ThinkResponse, error)
 }
 
-func (m funcModel) Generate(ctx context.Context, req ThinkRequest) (*ThinkResponse, error) {
+func (m funcModel) Generate(ctx context.Context, req llmcontract.ThinkRequest) (*llmcontract.ThinkResponse, error) {
 	return m.fn(ctx, req)
 }
 
 type funcToolset struct {
-	specs []ToolSpec
-	fn    func(context.Context, ToolCall) (ToolResult, error)
+	specs []llmcontract.ToolSpec
+	fn    func(context.Context, llmcontract.ToolCall) (llmcontract.ToolResult, error)
 }
 
-func (t funcToolset) ListTools() []ToolSpec { return t.specs }
-func (t funcToolset) Call(ctx context.Context, call ToolCall) (ToolResult, error) {
+func (t funcToolset) ListTools() []llmcontract.ToolSpec { return t.specs }
+func (t funcToolset) Call(ctx context.Context, call llmcontract.ToolCall) (llmcontract.ToolResult, error) {
 	return t.fn(ctx, call)
 }
 
@@ -324,34 +326,34 @@ func TestSyncLoopKeepsWakingBlocksWhenEmptyAndWakesOnEvent(t *testing.T) {
 	var sawMemSnap atomic.Bool
 	var sawWokenEvent atomic.Bool
 
-	model := funcModel{fn: func(_ context.Context, req ThinkRequest) (*ThinkResponse, error) {
+	model := funcModel{fn: func(_ context.Context, req llmcontract.ThinkRequest) (*llmcontract.ThinkResponse, error) {
 		if strings.Contains(req.System, "Always verify facts.") {
 			sawMemSnap.Store(true)
 		}
 		switch calls.Add(1) {
 		case 1:
 			// 纯文本输出不会移出队列，主循环必须继续唤醒。
-			return &ThinkResponse{Content: "thinking without resolving"}, nil
+			return &llmcontract.ThinkResponse{Content: "thinking without resolving"}, nil
 		case 2:
 			// 只读 todo__list 也不会移出队列。
-			return &ThinkResponse{ToolCalls: []ToolCall{{ID: "l1", Name: ToolTodoList}}}, nil
+			return &llmcontract.ThinkResponse{ToolCalls: []llmcontract.ToolCall{{ID: "l1", Name: ToolTodoList}}}, nil
 		case 3:
 			// 分别通过三种结局清空 T1、T2、T3。
-			return &ThinkResponse{ToolCalls: []ToolCall{
+			return &llmcontract.ThinkResponse{ToolCalls: []llmcontract.ToolCall{
 				{ID: "r1", Name: ToolTodoComplete, Arguments: json.RawMessage(`{"id":"` + t1.ID + `","notes":"ok"}`)},
 				{ID: "r2", Name: ToolTodoAbandon, Arguments: json.RawMessage(`{"id":"` + t2.ID + `","reason":"nope"}`)},
 				{ID: "r3", Name: ToolTodoDefer, Arguments: json.RawMessage(`{"id":"` + t3.ID + `","after":"30m","reason":"later"}`)},
 			}}, nil
 		default:
 			for _, msg := range req.Messages {
-				if msg.Role == RoleUser && strings.Contains(msg.Content, "wake-after-sleep") {
+				if msg.Role == llmcontract.RoleUser && strings.Contains(msg.Content, "wake-after-sleep") {
 					sawWokenEvent.Store(true)
-					return &ThinkResponse{ToolCalls: []ToolCall{
+					return &llmcontract.ThinkResponse{ToolCalls: []llmcontract.ToolCall{
 						{ID: "r4", Name: ToolTodoComplete, Arguments: json.RawMessage(`{"id":"T4"}`)},
 					}}, nil
 				}
 			}
-			return &ThinkResponse{Content: "unexpected"}, nil
+			return &llmcontract.ThinkResponse{Content: "unexpected"}, nil
 		}
 	}}
 
@@ -434,8 +436,8 @@ func TestSyncLoopExecutesToolsSeriallyInOrder(t *testing.T) {
 	var inFlight atomic.Int32
 	var sawOverlap atomic.Bool
 
-	model := funcModel{fn: func(_ context.Context, _ ThinkRequest) (*ThinkResponse, error) {
-		return &ThinkResponse{ToolCalls: []ToolCall{
+	model := funcModel{fn: func(_ context.Context, _ llmcontract.ThinkRequest) (*llmcontract.ThinkResponse, error) {
+		return &llmcontract.ThinkResponse{ToolCalls: []llmcontract.ToolCall{
 			{ID: "c1", Name: "op__step1"},
 			{ID: "c2", Name: "op__step2"},
 			{ID: "c3", Name: "op__step3"},
@@ -443,8 +445,8 @@ func TestSyncLoopExecutesToolsSeriallyInOrder(t *testing.T) {
 		}}, nil
 	}}
 	opTS := funcToolset{
-		specs: []ToolSpec{{Name: "op__step1"}, {Name: "op__step2"}, {Name: "op__step3"}},
-		fn: func(_ context.Context, call ToolCall) (ToolResult, error) {
+		specs: []llmcontract.ToolSpec{{Name: "op__step1"}, {Name: "op__step2"}, {Name: "op__step3"}},
+		fn: func(_ context.Context, call llmcontract.ToolCall) (llmcontract.ToolResult, error) {
 			if inFlight.Add(1) > 1 {
 				sawOverlap.Store(true)
 			}
@@ -456,7 +458,7 @@ func TestSyncLoopExecutesToolsSeriallyInOrder(t *testing.T) {
 			events = append(events, "end:"+call.Name)
 			mu.Unlock()
 			inFlight.Add(-1)
-			return ToolResult{ToolCallID: call.ID, Name: call.Name, Content: "ok:" + call.ID}, nil
+			return llmcontract.ToolResult{ToolCallID: call.ID, Name: call.Name, Content: "ok:" + call.ID}, nil
 		},
 	}
 
@@ -496,8 +498,8 @@ func TestSyncLoopExecutesToolsSeriallyInOrder(t *testing.T) {
 	}
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	if len(st.msgs) != 6 || st.msgs[0].Role != RoleUser || !strings.Contains(st.msgs[0].Content, "id=T1") ||
-		st.msgs[1].Role != RoleAssistant {
+	if len(st.msgs) != 6 || st.msgs[0].Role != llmcontract.RoleUser || !strings.Contains(st.msgs[0].Content, "id=T1") ||
+		st.msgs[1].Role != llmcontract.RoleAssistant {
 		t.Fatalf("expected pending todo snapshot + 1 assistant + 4 tool results, got %+v", st.msgs)
 	}
 	for i, wantID := range []string{"c1", "c2", "c3", "c4"} {
@@ -518,24 +520,24 @@ func TestSyncLoopRetainsTodosArrivingDuringThink(t *testing.T) {
 	var sawSecond atomic.Bool
 	var calls atomic.Int32
 
-	model := funcModel{fn: func(_ context.Context, req ThinkRequest) (*ThinkResponse, error) {
+	model := funcModel{fn: func(_ context.Context, req llmcontract.ThinkRequest) (*llmcontract.ThinkResponse, error) {
 		n := calls.Add(1)
 		if n == 1 {
 			close(think1Entered)
 			<-releaseThink1
-			return &ThinkResponse{ToolCalls: []ToolCall{
+			return &llmcontract.ThinkResponse{ToolCalls: []llmcontract.ToolCall{
 				{ID: "c1", Name: ToolTodoComplete, Arguments: json.RawMessage(`{"id":"T1"}`)},
 			}}, nil
 		}
 		for _, m := range req.Messages {
-			if m.Role == RoleUser && strings.Contains(m.Content, "during-think-event") {
+			if m.Role == llmcontract.RoleUser && strings.Contains(m.Content, "during-think-event") {
 				sawSecond.Store(true)
-				return &ThinkResponse{ToolCalls: []ToolCall{
+				return &llmcontract.ThinkResponse{ToolCalls: []llmcontract.ToolCall{
 					{ID: "c2", Name: ToolTodoComplete, Arguments: json.RawMessage(`{"id":"T2"}`)},
 				}}, nil
 			}
 		}
-		return &ThinkResponse{Content: "missing event"}, nil
+		return &llmcontract.ThinkResponse{Content: "missing event"}, nil
 	}}
 
 	emitCh := make(chan Observation, 1)
@@ -592,19 +594,19 @@ func TestSyncLoopRecoversAllTodosAndFailsOnStartupLoadError(t *testing.T) {
 	}
 
 	var calls atomic.Int32
-	model := funcModel{fn: func(_ context.Context, req ThinkRequest) (*ThinkResponse, error) {
+	model := funcModel{fn: func(_ context.Context, req llmcontract.ThinkRequest) (*llmcontract.ThinkResponse, error) {
 		calls.Add(1)
 		// 每轮直接通过 todo__list 获取全部并一次完成所有 pending。
 		pending, _ := st.ListTodos(ctx, TodoPending)
-		var tcs []ToolCall
+		var tcs []llmcontract.ToolCall
 		for i, item := range pending {
-			tcs = append(tcs, ToolCall{
+			tcs = append(tcs, llmcontract.ToolCall{
 				ID:        fmt.Sprintf("done-%d-%d", calls.Load(), i),
 				Name:      ToolTodoComplete,
 				Arguments: json.RawMessage(`{"id":"` + item.ID + `"}`),
 			})
 		}
-		return &ThinkResponse{ToolCalls: tcs}, nil
+		return &llmcontract.ThinkResponse{ToolCalls: tcs}, nil
 	}}
 
 	eng, err := New(Deps{Config: Config{BotID: "b-65"}, Timeline: st, Todo: st, Model: model})
@@ -642,11 +644,11 @@ func TestSyncLoopRetriesAfterThinkFailure(t *testing.T) {
 	_, _ = st.CreateTodo(context.Background(), TodoCreateInput{ID: "T1", Title: "survive error"})
 
 	var calls atomic.Int32
-	model := funcModel{fn: func(_ context.Context, _ ThinkRequest) (*ThinkResponse, error) {
+	model := funcModel{fn: func(_ context.Context, _ llmcontract.ThinkRequest) (*llmcontract.ThinkResponse, error) {
 		if calls.Add(1) <= 2 {
 			return nil, errors.New("temporary outage")
 		}
-		return &ThinkResponse{ToolCalls: []ToolCall{
+		return &llmcontract.ThinkResponse{ToolCalls: []llmcontract.ToolCall{
 			{ID: "c1", Name: ToolTodoComplete, Arguments: json.RawMessage(`{"id":"T1"}`)},
 		}}, nil
 	}}

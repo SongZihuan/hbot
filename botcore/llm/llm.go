@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/SongZihuan/hbot/botcore/internal/engine"
+	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
 )
 
 // AuthInjector 在 HTTP 传输边界注入凭据，避免密钥进入模型上下文。
@@ -31,17 +31,17 @@ type Config struct {
 	HTTPClient *http.Client
 }
 
-// NewModel 按 [Config.Provider] 创建对应的 [engine.Model] 实现。
+// NewModel 按 [Config.Provider] 创建对应的 [llmcontract.Model] 实现。
 //
-// 支持 openai 与 anthropic；其他提供方返回 [engine.ErrUnsupported]。
-func NewModel(cfg Config) (engine.Model, error) {
+// 支持 openai 与 anthropic；其他提供方返回 [llmcontract.ErrUnsupported]。
+func NewModel(cfg Config) (llmcontract.Model, error) {
 	switch strings.ToLower(strings.TrimSpace(cfg.Provider)) {
 	case "openai":
 		return NewOpenAI(cfg)
 	case "anthropic":
 		return NewAnthropic(cfg)
 	default:
-		return nil, fmt.Errorf("%w: llm provider %q (supported: openai, anthropic)", engine.ErrUnsupported, cfg.Provider)
+		return nil, fmt.Errorf("%w: llm provider %q (supported: openai, anthropic)", llmcontract.ErrUnsupported, cfg.Provider)
 	}
 }
 

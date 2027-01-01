@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
 	"github.com/SongZihuan/hbot/botcore/internal/engine"
 )
 
@@ -28,11 +29,11 @@ func TestStorePersistence(t *testing.T) {
 	}
 
 	// 时间线追加与压缩。
-	id1, err := s.AppendTimeline(ctx, engine.Message{Role: engine.RoleUser, Content: "msg-1"})
+	id1, err := s.AppendTimeline(ctx, llmcontract.Message{Role: llmcontract.RoleUser, Content: "msg-1"})
 	if err != nil {
 		t.Fatalf("AppendTimeline 1: %v", err)
 	}
-	id2, err := s.AppendTimeline(ctx, engine.Message{Role: engine.RoleAssistant, Content: "msg-2"})
+	id2, err := s.AppendTimeline(ctx, llmcontract.Message{Role: llmcontract.RoleAssistant, Content: "msg-2"})
 	if err != nil {
 		t.Fatalf("AppendTimeline 2: %v", err)
 	}

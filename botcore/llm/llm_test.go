@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SongZihuan/hbot/botcore/internal/engine"
+	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
 )
 
 type testInjector struct {
@@ -51,7 +51,7 @@ func TestOpenAIChatCompletionsAdapter(t *testing.T) {
 		body          string
 		injector      AuthInjector
 		wantAuth      string
-		req           engine.ThinkRequest
+		req           llmcontract.ThinkRequest
 		wantContent   string
 		wantReasoning string
 		wantToolName  string
@@ -81,10 +81,10 @@ func TestOpenAIChatCompletionsAdapter(t *testing.T) {
 			}`,
 			injector: testInjector{header: "Authorization", value: "Bearer real-vault-key"},
 			wantAuth: "Bearer real-vault-key",
-			req: engine.ThinkRequest{
+			req: llmcontract.ThinkRequest{
 				System:   "sys",
-				Messages: []engine.Message{{Role: engine.RoleUser, Content: "hi"}},
-				Tools:    []engine.ToolSpec{{Name: "echo", Description: "echo", InputSchema: json.RawMessage(`{"type":"object","properties":{"text":{"type":"string"}}}`)}},
+				Messages: []llmcontract.Message{{Role: llmcontract.RoleUser, Content: "hi"}},
+				Tools:    []llmcontract.ToolSpec{{Name: "echo", Description: "echo", InputSchema: json.RawMessage(`{"type":"object","properties":{"text":{"type":"string"}}}`)}},
 			},
 			wantContent:  "calling tool",
 			wantToolName: "echo",
@@ -104,8 +104,8 @@ func TestOpenAIChatCompletionsAdapter(t *testing.T) {
 				}],
 				"usage":{"prompt_tokens":4,"completion_tokens":2,"total_tokens":6}
 			}`,
-			req: engine.ThinkRequest{
-				Messages: []engine.Message{{Role: engine.RoleUser, Content: "hi"}},
+			req: llmcontract.ThinkRequest{
+				Messages: []llmcontract.Message{{Role: llmcontract.RoleUser, Content: "hi"}},
 			},
 			wantContent:   "ok",
 			wantReasoning: "step by step",
@@ -156,11 +156,11 @@ func TestAnthropicAdapter(t *testing.T) {
 		authHeader     string
 		wantAuth       string
 		body           string
-		req            engine.ThinkRequest
+		req            llmcontract.ThinkRequest
 		wantContent    string
 		wantReasoning  string
 		wantToolCallID string
-		wantStopReason engine.StopReason
+		wantStopReason llmcontract.StopReason
 		wantTotalTok   int
 	}{
 		{
@@ -186,9 +186,9 @@ func TestAnthropicAdapter(t *testing.T) {
 				],
 				"usage":{"input_tokens":12,"output_tokens":8}
 			}`,
-			req: engine.ThinkRequest{
+			req: llmcontract.ThinkRequest{
 				System:   "sys",
-				Messages: []engine.Message{{Role: engine.RoleUser, Content: "hi"}},
+				Messages: []llmcontract.Message{{Role: llmcontract.RoleUser, Content: "hi"}},
 			},
 			wantContent:    "thinking",
 			wantReasoning:  "consider tools",
@@ -213,11 +213,11 @@ func TestAnthropicAdapter(t *testing.T) {
 				],
 				"usage":{"input_tokens":7,"output_tokens":3,"total_tokens":10}
 			}`,
-			req: engine.ThinkRequest{
-				Messages: []engine.Message{{Role: engine.RoleUser, Content: "go"}},
+			req: llmcontract.ThinkRequest{
+				Messages: []llmcontract.Message{{Role: llmcontract.RoleUser, Content: "go"}},
 			},
 			wantToolCallID: "call_9",
-			wantStopReason: engine.StopReasonToolUse,
+			wantStopReason: llmcontract.StopReasonToolUse,
 			wantTotalTok:   10,
 		},
 	}

@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"sync"
 	"time"
+
+	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
 )
 
 const (
@@ -128,7 +130,7 @@ func (e *Engine) runStep(ctx context.Context, pending []TodoItem, reminded map[s
 	e.emitSystemPrompt(req.System)
 	e.emitRoundMessages(req.Messages)
 	started := time.Now()
-	resp, err := e.model.Generate(ContextWithRoundID(ctx, e.currentRound()), req)
+	resp, err := e.model.Generate(llmcontract.ContextWithRoundID(ctx, e.currentRound()), req)
 	if err != nil {
 		return fmt.Errorf("model generate: %w", err)
 	}
@@ -183,7 +185,7 @@ func unhandledTodoIDs(pending []TodoItem, prevWoken map[string]struct{}) map[str
 
 // runToolCalls 在同一助手步内串行执行工具调用；一旦收到新事件触发突发思考，
 // 剩余未执行调用全部写入配对的未执行结果后立即返回思考。
-func (e *Engine) runToolCalls(ctx context.Context, calls []ToolCall) error {
+func (e *Engine) runToolCalls(ctx context.Context, calls []llmcontract.ToolCall) error {
 	urgentCh, stopUrgent := e.beginForegroundTools()
 	defer stopUrgent()
 
@@ -193,7 +195,7 @@ func (e *Engine) runToolCalls(ctx context.Context, calls []ToolCall) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		var res ToolResult
+		var res llmcontract.ToolResult
 		e.emitToolCall(tc)
 		toolStarted := time.Now()
 		skipped := urgentTriggered || hasUrgentSignal(urgentCh)
@@ -227,7 +229,7 @@ func (e *Engine) runToolCalls(ctx context.Context, calls []ToolCall) error {
 }
 
 // executeTool 按工具前后台超时策略与突发思考信号执行单个工具调用，并补齐配对字段 tool_call_id 与 name。
-func (e *Engine) executeTool(ctx context.Context, call ToolCall, urgentCh <-chan struct{}) execOutcome {
+func (e *Engine) executeTool(ctx context.Context, call llmcontract.ToolCall, urgentCh <-chan struct{}) execOutcome {
 	ts, spec, ok := e.resolveTool(call.Name)
 	if !ok {
 		return execOutcome{

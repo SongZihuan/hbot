@@ -1,13 +1,14 @@
 package engine
 
 import (
-	"context"
 	"encoding/json"
 	"log/slog"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
+
+	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
 )
 
 // 事件名与 eventlog schema 对齐；engine 不能导入 eventlog，因此在此复写稳定字符串。
@@ -53,33 +54,8 @@ const (
 	maxEventPayloadBytes = 64 * 1024
 )
 
-// roundCtxKey 把当前 round_id 放进模型调用上下文，供 guard 重试事件串联。
-type roundCtxKey struct{}
-
-// ContextWithRoundID 把 round_id 写入 ctx；id 为空时原样返回。
-func ContextWithRoundID(ctx context.Context, id string) context.Context {
-	if ctx == nil || id == "" {
-		return ctx
-	}
-	return context.WithValue(ctx, roundCtxKey{}, id)
-}
-
-// RoundIDFromContext 读取 [ContextWithRoundID] 写入的 round_id；没有时返回空串。
-func RoundIDFromContext(ctx context.Context) string {
-	if ctx == nil {
-		return ""
-	}
-	id, _ := ctx.Value(roundCtxKey{}).(string)
-	return id
-}
-
-// EventSink 接收引擎运行事件；实现方必须自行吞掉写入失败，不得影响思考与工具执行。
-type EventSink interface {
-	Emit(event string, attrs ...slog.Attr)
-}
-
 // attachEvents 把事件槽接到时间线、待办、cron 与后台任务，供各节点埋点。
-func (e *Engine) attachEvents(sink EventSink) {
+func (e *Engine) attachEvents(sink llmcontract.EventSink) {
 	if e == nil {
 		return
 	}
@@ -143,7 +119,7 @@ func (e *Engine) emitSystemPrompt(system string) {
 // emitRoundMessages 记录本轮新增消息与组装上下文所用的消息编号。
 //
 // 这里只计算增量，不推进游标；游标要等本轮思考成功落盘后再提交，避免失败重试丢掉消息。
-func (e *Engine) emitRoundMessages(msgs []Message) {
+func (e *Engine) emitRoundMessages(msgs []llmcontract.Message) {
 	added, ids := e.collectRoundMessages(msgs)
 	e.emit(eventRoundMessages,
 		e.roundAttr(),
@@ -153,9 +129,9 @@ func (e *Engine) emitRoundMessages(msgs []Message) {
 }
 
 // collectRoundMessages 计算本轮新增消息与所用时间线编号，不修改已记录游标。
-func (e *Engine) collectRoundMessages(msgs []Message) ([]Message, []int64) {
+func (e *Engine) collectRoundMessages(msgs []llmcontract.Message) ([]llmcontract.Message, []int64) {
 	ids := make([]int64, 0, len(msgs))
-	var added []Message
+	var added []llmcontract.Message
 	var last int64
 	var lastSummary, lastPending string
 	if e.timeline != nil {
@@ -188,7 +164,7 @@ func (e *Engine) collectRoundMessages(msgs []Message) ([]Message, []int64) {
 }
 
 // commitRoundMessages 在本轮思考成功后推进已记录的消息游标与临时消息指纹。
-func (e *Engine) commitRoundMessages(msgs []Message) {
+func (e *Engine) commitRoundMessages(msgs []llmcontract.Message) {
 	if e == nil || e.timeline == nil {
 		return
 	}
@@ -214,7 +190,7 @@ func (e *Engine) commitRoundMessages(msgs []Message) {
 }
 
 // isPendingView 判断消息是否为本轮附带的待办临时视图。
-func isPendingView(msg Message) bool {
+func isPendingView(msg llmcontract.Message) bool {
 	return strings.Contains(msg.Content, "[Pending Todos:")
 }
 
@@ -229,7 +205,7 @@ func pendingViewKey(content string) string {
 }
 
 // emitThink 记录模型思考全文、推理内容、用量与耗时。
-func (e *Engine) emitThink(resp *ThinkResponse, started time.Time) {
+func (e *Engine) emitThink(resp *llmcontract.ThinkResponse, started time.Time) {
 	if resp == nil {
 		return
 	}
@@ -252,7 +228,7 @@ func (e *Engine) emitThink(resp *ThinkResponse, started time.Time) {
 }
 
 // emitToolCall 记录模型给出的工具名与完整参数。
-func (e *Engine) emitToolCall(call ToolCall) {
+func (e *Engine) emitToolCall(call llmcontract.ToolCall) {
 	e.emit(eventToolCall,
 		e.roundAttr(),
 		slog.String(fieldToolCallID, call.ID),
@@ -262,7 +238,7 @@ func (e *Engine) emitToolCall(call ToolCall) {
 }
 
 // emitToolStart 记录工具真正开始执行；被跳过的调用不写这条事件。
-func (e *Engine) emitToolStart(call ToolCall) {
+func (e *Engine) emitToolStart(call llmcontract.ToolCall) {
 	e.emit(eventToolStart,
 		e.roundAttr(),
 		slog.String(fieldToolCallID, call.ID),
@@ -271,7 +247,7 @@ func (e *Engine) emitToolStart(call ToolCall) {
 }
 
 // emitToolDone 记录工具结束、可选的超时转后台，以及配对结果。
-func (e *Engine) emitToolDone(call ToolCall, res ToolResult, started time.Time) {
+func (e *Engine) emitToolDone(call llmcontract.ToolCall, res llmcontract.ToolResult, started time.Time) {
 	attrs := []slog.Attr{
 		e.roundAttr(),
 		slog.String(fieldToolCallID, call.ID),
@@ -288,7 +264,7 @@ func (e *Engine) emitToolDone(call ToolCall, res ToolResult, started time.Time) 
 }
 
 // emitToolResult 记录工具配对结果；失败时附带截断后的 error，避免绕过载荷上限。
-func (e *Engine) emitToolResult(call ToolCall, res ToolResult) {
+func (e *Engine) emitToolResult(call llmcontract.ToolCall, res llmcontract.ToolResult) {
 	resultAttrs := []slog.Attr{
 		e.roundAttr(),
 		slog.String(fieldToolCallID, call.ID),
@@ -302,7 +278,7 @@ func (e *Engine) emitToolResult(call ToolCall, res ToolResult) {
 }
 
 // backgroundJobID 从转后台回执中取出 job_id；job__status 查询结果不是回执，返回空。
-func backgroundJobID(res ToolResult) string {
+func backgroundJobID(res llmcontract.ToolResult) string {
 	var rec struct {
 		JobID             string `json:"job_id"`
 		Status            string `json:"status"`

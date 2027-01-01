@@ -3,6 +3,8 @@ package engine
 import (
 	"context"
 	"time"
+
+	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
 )
 
 // ObservationSink 是后台事件源协程把外部观察写入持久化待办队列的投递口。
@@ -25,24 +27,19 @@ func (f EventSourceFunc) Run(ctx context.Context, emit ObservationSink) error {
 	return f(ctx, emit)
 }
 
-// Model 是供主循环同步调用的推理模型端口。
-type Model interface {
-	Generate(ctx context.Context, req ThinkRequest) (*ThinkResponse, error)
-}
-
 // Toolset 是供主循环同步调用的工具集合端口。
 //
 // 幂等约定：不允许转后台（后台超时为 0）且具有副作用的工具，实现方必须自行保证幂等（例如使用去重 ID）；
 // 前台超时或突发思考触发取消时，引擎只发送取消信号、不等待协程退出，并在工具结果中标注「副作用不确定」。
 type Toolset interface {
-	ListTools() []ToolSpec
-	Call(ctx context.Context, call ToolCall) (ToolResult, error)
+	ListTools() []llmcontract.ToolSpec
+	Call(ctx context.Context, call llmcontract.ToolCall) (llmcontract.ToolResult, error)
 }
 
 // TimelineStore 定义时间线与滚动摘要持久化端口。
 type TimelineStore interface {
-	AppendTimeline(ctx context.Context, msg Message) (int64, error)
-	ListActiveTimeline(ctx context.Context, limit int) ([]Message, error)
+	AppendTimeline(ctx context.Context, msg llmcontract.Message) (int64, error)
+	ListActiveTimeline(ctx context.Context, limit int) ([]llmcontract.Message, error)
 	CompactTimeline(ctx context.Context, upToID int64, sum TimelineSummary) error
 	LoadSummary(ctx context.Context) (*TimelineSummary, error)
 }

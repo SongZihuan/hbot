@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
 )
 
 const (
@@ -68,7 +70,7 @@ type timelineManager struct {
 	// lastPendingView 是最近一次成功落盘时待办临时视图的指纹，不含时钟行。
 	lastPendingView string
 	// events 是可选的结构化运行事件槽。
-	events EventSink
+	events llmcontract.EventSink
 }
 
 // newTimelineManager 构造 [timelineManager]。
@@ -95,13 +97,13 @@ type thinkBuildInput struct {
 	// reminded 是上一轮已被唤醒但仍未处理、需在本轮附带明确提醒的待办 ID 集合。
 	reminded map[string]struct{}
 	// tools 是本次允许模型调用的有序工具定义列表。
-	tools []ToolSpec
+	tools []llmcontract.ToolSpec
 }
 
 // build 组装系统提示、历史摘要、活跃时间线及当前待办临时视图。
 //
-// pending 与未处理提醒只附加在本次 [ThinkRequest.Messages] 末尾，不会提前落盘污染时间线。
-func (m *timelineManager) build(ctx context.Context, in thinkBuildInput) (ThinkRequest, error) {
+// pending 与未处理提醒只附加在本次 [llmcontract.ThinkRequest.Messages] 末尾，不会提前落盘污染时间线。
+func (m *timelineManager) build(ctx context.Context, in thinkBuildInput) (llmcontract.ThinkRequest, error) {
 	systemParts := []string{kernelProtocolPrompt}
 	if u := strings.TrimSpace(m.cfg.systemPrompt); u != "" {
 		systemParts = append(systemParts, u)
@@ -113,30 +115,30 @@ func (m *timelineManager) build(ctx context.Context, in thinkBuildInput) (ThinkR
 	}
 	system := strings.Join(systemParts, "\n\n---\n\n")
 
-	var msgs []Message
+	var msgs []llmcontract.Message
 	sum, err := m.store.LoadSummary(ctx)
 	if err != nil {
-		return ThinkRequest{}, fmt.Errorf("engine: load summary: %w", err)
+		return llmcontract.ThinkRequest{}, fmt.Errorf("engine: load summary: %w", err)
 	}
 	if sum != nil && strings.TrimSpace(sum.Summary) != "" {
-		msgs = append(msgs, Message{
-			Role:    RoleAssistant,
+		msgs = append(msgs, llmcontract.Message{
+			Role:    llmcontract.RoleAssistant,
 			Content: "[Recent timeline summary]\n" + sum.Summary,
 		})
 	}
 	active, err := m.store.ListActiveTimeline(ctx, m.cfg.timelineLimit)
 	if err != nil {
-		return ThinkRequest{}, fmt.Errorf("engine: list active timeline: %w", err)
+		return llmcontract.ThinkRequest{}, fmt.Errorf("engine: list active timeline: %w", err)
 	}
 	msgs = append(msgs, active...)
 	if len(in.pending) > 0 {
-		msgs = append(msgs, Message{
-			Role:      RoleUser,
+		msgs = append(msgs, llmcontract.Message{
+			Role:      llmcontract.RoleUser,
 			Content:   formatPendingTodos(time.Now().Format(time.RFC3339), in.pending, in.reminded),
 			CreatedAt: time.Now().UTC(),
 		})
 	}
-	return ThinkRequest{System: system, Messages: msgs, Tools: in.tools}, nil
+	return llmcontract.ThinkRequest{System: system, Messages: msgs, Tools: in.tools}, nil
 }
 
 // commitThink 在思考成功后依次落盘本次看到的待办视图与助手消息。
@@ -145,15 +147,15 @@ func (m *timelineManager) build(ctx context.Context, in thinkBuildInput) (ThinkR
 // 工具结果写入失败或进程中断时，事件内容会从后续上下文中消失。因此这里先把视图写入时间线，
 // 与上一次已落盘的视图相同时跳过。视图落盘失败时直接返回，调用方不会执行对应工具。
 // 助手内容与工具调用均为空时不写入空助手消息。
-func (m *timelineManager) commitThink(ctx context.Context, pending []TodoItem, thought string, calls []ToolCall) error {
+func (m *timelineManager) commitThink(ctx context.Context, pending []TodoItem, thought string, calls []llmcontract.ToolCall) error {
 	if err := m.persistPendingSnapshot(ctx, pending); err != nil {
 		return err
 	}
 	if strings.TrimSpace(thought) == "" && len(calls) == 0 {
 		return nil
 	}
-	_, err := m.store.AppendTimeline(ctx, Message{
-		Role:      RoleAssistant,
+	_, err := m.store.AppendTimeline(ctx, llmcontract.Message{
+		Role:      llmcontract.RoleAssistant,
 		Content:   thought,
 		ToolCalls: calls,
 		CreatedAt: time.Now().UTC(),
@@ -170,8 +172,8 @@ func (m *timelineManager) persistPendingSnapshot(ctx context.Context, pending []
 	if key == m.lastPendingKey {
 		return nil
 	}
-	if _, err := m.store.AppendTimeline(ctx, Message{
-		Role:      RoleUser,
+	if _, err := m.store.AppendTimeline(ctx, llmcontract.Message{
+		Role:      llmcontract.RoleUser,
 		Content:   formatPendingTodos(time.Now().Format(time.RFC3339), pending, nil),
 		CreatedAt: time.Now().UTC(),
 	}); err != nil {
@@ -192,10 +194,10 @@ func pendingSnapshotKey(pending []TodoItem) string {
 }
 
 // appendToolResult 按字节上限截断工具输出并写入时间线。
-func (m *timelineManager) appendToolResult(ctx context.Context, tr ToolResult) error {
+func (m *timelineManager) appendToolResult(ctx context.Context, tr llmcontract.ToolResult) error {
 	tr.Content = TruncateUTF8(tr.Content, m.cfg.maxToolOutputBytes)
-	_, err := m.store.AppendTimeline(ctx, Message{
-		Role:       RoleTool,
+	_, err := m.store.AppendTimeline(ctx, llmcontract.Message{
+		Role:       llmcontract.RoleTool,
 		ToolResult: &tr,
 		CreatedAt:  time.Now().UTC(),
 	})
@@ -206,7 +208,7 @@ func (m *timelineManager) appendToolResult(ctx context.Context, tr ToolResult) e
 //
 // 读取全部未压缩记录而不是最近一段，保证被标记为已压缩的每条记录都进入过摘要，
 // 即使待办长期未关闭、压缩被推迟导致时间线积压，也不会丢失未摘要的历史。
-func (m *timelineManager) compact(ctx context.Context, model Model) {
+func (m *timelineManager) compact(ctx context.Context, model llmcontract.Model) {
 	if m.cfg.compactThreshold <= 0 || model == nil {
 		return
 	}
@@ -230,16 +232,16 @@ func (m *timelineManager) compact(ctx context.Context, model Model) {
 }
 
 // compactOlder 用 model 摘要 older 并把其中最晚一条及更早的记录标记为已压缩；失败返回 false。
-func (m *timelineManager) compactOlder(ctx context.Context, model Model, older []Message) bool {
+func (m *timelineManager) compactOlder(ctx context.Context, model llmcontract.Model, older []llmcontract.Message) bool {
 	cutID := older[len(older)-1].ID
 	prevSum, _ := m.store.LoadSummary(ctx)
 	prompt := buildCompactPrompt(prevSum, older)
 
 	compactCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	resp, err := model.Generate(compactCtx, ThinkRequest{
+	resp, err := model.Generate(compactCtx, llmcontract.ThinkRequest{
 		System:    compactSystemPrompt,
-		Messages:  []Message{{Role: RoleUser, Content: prompt}},
+		Messages:  []llmcontract.Message{{Role: llmcontract.RoleUser, Content: prompt}},
 		MaxTokens: 512,
 	})
 	if err != nil || resp == nil || strings.TrimSpace(resp.Content) == "" {
@@ -265,7 +267,7 @@ func (m *timelineManager) compactOlder(ctx context.Context, model Model, older [
 }
 
 // buildCompactPrompt 构造合并旧摘要与待压缩时间线的提示词。
-func buildCompactPrompt(prevSum *TimelineSummary, older []Message) string {
+func buildCompactPrompt(prevSum *TimelineSummary, older []llmcontract.Message) string {
 	var b strings.Builder
 	if prevSum != nil && strings.TrimSpace(prevSum.Summary) != "" {
 		b.WriteString("Previous summary:\n")

@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/SongZihuan/hbot/botcore/internal/engine"
+	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
 	"github.com/anthropics/anthropic-sdk-go/v2"
 	"github.com/anthropics/anthropic-sdk-go/v2/option"
 )
@@ -14,7 +14,7 @@ import (
 // defaultAnthropicMaxTokens 是 Anthropic 未配置 MaxTokens 时的默认上限。
 const defaultAnthropicMaxTokens = 4096
 
-// AnthropicAdapter 把 github.com/anthropics/anthropic-sdk-go/v2 封装为 [engine.Model]。
+// AnthropicAdapter 把 github.com/anthropics/anthropic-sdk-go/v2 封装为 [llmcontract.Model]。
 type AnthropicAdapter struct {
 	client    anthropic.Client
 	model     string
@@ -26,7 +26,7 @@ type AnthropicAdapter struct {
 // Model 必填；MaxTokens <=0 时使用 [defaultAnthropicMaxTokens]。
 func NewAnthropic(cfg Config) (*AnthropicAdapter, error) {
 	if strings.TrimSpace(cfg.Model) == "" {
-		return nil, fmt.Errorf("%w: anthropic model is required", engine.ErrInvalidConfig)
+		return nil, fmt.Errorf("%w: anthropic model is required", llmcontract.ErrInvalidConfig)
 	}
 	hc := cloneHTTPClient(cfg.HTTPClient, cfg.AuthInjector)
 	opts := []option.RequestOption{
@@ -49,7 +49,7 @@ func NewAnthropic(cfg Config) (*AnthropicAdapter, error) {
 }
 
 // Generate 调用原生 Anthropic Messages API。
-func (a *AnthropicAdapter) Generate(ctx context.Context, req engine.ThinkRequest) (*engine.ThinkResponse, error) {
+func (a *AnthropicAdapter) Generate(ctx context.Context, req llmcontract.ThinkRequest) (*llmcontract.ThinkResponse, error) {
 	maxTok := req.MaxTokens
 	if maxTok <= 0 {
 		maxTok = a.maxTokens
@@ -72,13 +72,13 @@ func (a *AnthropicAdapter) Generate(ctx context.Context, req engine.ThinkRequest
 		return nil, fmt.Errorf("llm/anthropic messages: %w", err)
 	}
 
-	out := &engine.ThinkResponse{
-		Usage: engine.Usage{
+	out := &llmcontract.ThinkResponse{
+		Usage: llmcontract.Usage{
 			InputTokens:  int(resp.Usage.InputTokens),
 			OutputTokens: int(resp.Usage.OutputTokens),
 			TotalTokens:  int(resp.Usage.InputTokens + resp.Usage.OutputTokens),
 		},
-		StopReason: engine.StopReasonEndTurn,
+		StopReason: llmcontract.StopReasonEndTurn,
 	}
 	out.Content, out.Reasoning, out.ToolCalls = parseAnthropicContent(resp.Content)
 	out.StopReason = anthropicStopReason(string(resp.StopReason))
@@ -86,7 +86,7 @@ func (a *AnthropicAdapter) Generate(ctx context.Context, req engine.ThinkRequest
 }
 
 // anthropicMessages 把对话消息转成 Anthropic Messages 请求。
-func anthropicMessages(messages []engine.Message) []anthropic.MessageParam {
+func anthropicMessages(messages []llmcontract.Message) []anthropic.MessageParam {
 	msgs := make([]anthropic.MessageParam, 0, len(messages))
 	for _, m := range messages {
 		if converted, ok := anthropicMessage(m); ok {
@@ -97,17 +97,17 @@ func anthropicMessages(messages []engine.Message) []anthropic.MessageParam {
 }
 
 // anthropicMessage 转换单条对话消息；无法映射时返回 false。
-func anthropicMessage(m engine.Message) (anthropic.MessageParam, bool) {
+func anthropicMessage(m llmcontract.Message) (anthropic.MessageParam, bool) {
 	switch m.Role {
-	case engine.RoleUser:
+	case llmcontract.RoleUser:
 		return anthropic.NewUserMessage(anthropic.NewTextBlock(m.Content)), true
-	case engine.RoleAssistant:
+	case llmcontract.RoleAssistant:
 		blocks := anthropicAssistantBlocks(m)
 		if len(blocks) == 0 {
 			return anthropic.MessageParam{}, false
 		}
 		return anthropic.NewAssistantMessage(blocks...), true
-	case engine.RoleTool:
+	case llmcontract.RoleTool:
 		if m.ToolResult == nil {
 			return anthropic.MessageParam{}, false
 		}
@@ -120,7 +120,7 @@ func anthropicMessage(m engine.Message) (anthropic.MessageParam, bool) {
 }
 
 // anthropicAssistantBlocks 把助手文本与 tool_calls 转成 Anthropic content blocks。
-func anthropicAssistantBlocks(m engine.Message) []anthropic.ContentBlockParamUnion {
+func anthropicAssistantBlocks(m llmcontract.Message) []anthropic.ContentBlockParamUnion {
 	blocks := make([]anthropic.ContentBlockParamUnion, 0, len(m.ToolCalls)+1)
 	if m.Content != "" {
 		blocks = append(blocks, anthropic.NewTextBlock(m.Content))
@@ -136,7 +136,7 @@ func anthropicAssistantBlocks(m engine.Message) []anthropic.ContentBlockParamUni
 }
 
 // anthropicTools 把工具说明转成 Anthropic tools 列表。
-func anthropicTools(tools []engine.ToolSpec) []anthropic.ToolUnionParam {
+func anthropicTools(tools []llmcontract.ToolSpec) []anthropic.ToolUnionParam {
 	if len(tools) == 0 {
 		return nil
 	}
@@ -148,7 +148,7 @@ func anthropicTools(tools []engine.ToolSpec) []anthropic.ToolUnionParam {
 }
 
 // anthropicTool 转换单个工具，并补齐 required 字段。
-func anthropicTool(t engine.ToolSpec) anthropic.ToolUnionParam {
+func anthropicTool(t llmcontract.ToolSpec) anthropic.ToolUnionParam {
 	schemaMap := decodeSchemaMap(t.InputSchema)
 	schema := anthropic.ToolInputSchemaParam{
 		Properties: schemaMap["properties"],
@@ -168,10 +168,10 @@ func anthropicTool(t engine.ToolSpec) anthropic.ToolUnionParam {
 }
 
 // parseAnthropicContent 从 Anthropic 响应中拆出文本、thinking 与工具调用。
-func parseAnthropicContent(blocks []anthropic.ContentBlockUnion) (string, string, []engine.ToolCall) {
+func parseAnthropicContent(blocks []anthropic.ContentBlockUnion) (string, string, []llmcontract.ToolCall) {
 	var texts []string
 	var thinking []string
-	var calls []engine.ToolCall
+	var calls []llmcontract.ToolCall
 	for _, block := range blocks {
 		switch block.Type {
 		case "text":
@@ -183,7 +183,7 @@ func parseAnthropicContent(blocks []anthropic.ContentBlockUnion) (string, string
 				thinking = append(thinking, block.Thinking)
 			}
 		case "tool_use":
-			calls = append(calls, engine.ToolCall{
+			calls = append(calls, llmcontract.ToolCall{
 				ID:        block.ID,
 				Name:      block.Name,
 				Arguments: normalizeJSONRaw(string(block.Input)),
@@ -193,16 +193,16 @@ func parseAnthropicContent(blocks []anthropic.ContentBlockUnion) (string, string
 	return strings.Join(texts, "\n"), strings.Join(thinking, "\n"), calls
 }
 
-// anthropicStopReason 把 Anthropic stop_reason 映射为 [engine.StopReason]。
-func anthropicStopReason(reason string) engine.StopReason {
+// anthropicStopReason 把 Anthropic stop_reason 映射为 [llmcontract.StopReason]。
+func anthropicStopReason(reason string) llmcontract.StopReason {
 	switch reason {
 	case "tool_use":
-		return engine.StopReasonToolUse
+		return llmcontract.StopReasonToolUse
 	case "max_tokens":
-		return engine.StopReasonMaxTokens
+		return llmcontract.StopReasonMaxTokens
 	case "stop_sequence":
-		return engine.StopReasonStopSequence
+		return llmcontract.StopReasonStopSequence
 	default:
-		return engine.StopReasonEndTurn
+		return llmcontract.StopReasonEndTurn
 	}
 }

@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"strings"
 	"time"
+
+	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
 )
 
 // todoService 封装 [TodoStore]，管理外部事件入队、待办查询与内置 todo__* 工具集。
@@ -20,7 +22,7 @@ type todoService struct {
 	// logger 用于记录非致命日志。
 	logger *slog.Logger
 	// events 是可选的结构化运行事件槽。
-	events EventSink
+	events llmcontract.EventSink
 	// engine 用于把新 pending 待办记为 todo_in。
 	engine *Engine
 }
@@ -56,9 +58,9 @@ func (s *todoService) listPending(ctx context.Context) ([]TodoItem, error) {
 }
 
 // ListTools 返回内置待办工具集的有序说明，均设为仅允许前台执行。
-func (s *todoService) ListTools() []ToolSpec {
+func (s *todoService) ListTools() []llmcontract.ToolSpec {
 	fg := foregroundOnlyPolicy(s.fgTimeout)
-	return []ToolSpec{
+	return []llmcontract.ToolSpec{
 		{
 			Name:        ToolTodoCreate,
 			Description: "Create a pending item in the unified todo queue.",
@@ -99,7 +101,7 @@ func (s *todoService) ListTools() []ToolSpec {
 }
 
 // Call 执行内置待办工具调用；读取不会自动移出队列。
-func (s *todoService) Call(ctx context.Context, call ToolCall) (ToolResult, error) {
+func (s *todoService) Call(ctx context.Context, call llmcontract.ToolCall) (llmcontract.ToolResult, error) {
 	switch call.Name {
 	case ToolTodoCreate:
 		return s.callCreate(ctx, call), nil
@@ -119,7 +121,7 @@ func (s *todoService) Call(ctx context.Context, call ToolCall) (ToolResult, erro
 }
 
 // callCreate 处理 todo__create 调用。
-func (s *todoService) callCreate(ctx context.Context, call ToolCall) ToolResult {
+func (s *todoService) callCreate(ctx context.Context, call llmcontract.ToolCall) llmcontract.ToolResult {
 	var args TodoCreateInput
 	if err := json.Unmarshal(call.Arguments, &args); err != nil {
 		return toolErrResult(call, fmt.Sprintf("invalid arguments JSON: %v", err))
@@ -135,7 +137,7 @@ func (s *todoService) callCreate(ctx context.Context, call ToolCall) ToolResult 
 }
 
 // callUpdate 处理 todo__update 调用。
-func (s *todoService) callUpdate(ctx context.Context, call ToolCall) ToolResult {
+func (s *todoService) callUpdate(ctx context.Context, call llmcontract.ToolCall) llmcontract.ToolResult {
 	var args TodoUpdateInput
 	if err := json.Unmarshal(call.Arguments, &args); err != nil {
 		return toolErrResult(call, fmt.Sprintf("invalid arguments JSON: %v", err))
@@ -148,7 +150,7 @@ func (s *todoService) callUpdate(ctx context.Context, call ToolCall) ToolResult 
 }
 
 // callComplete 处理 todo__complete 调用。
-func (s *todoService) callComplete(ctx context.Context, call ToolCall) ToolResult {
+func (s *todoService) callComplete(ctx context.Context, call llmcontract.ToolCall) llmcontract.ToolResult {
 	var args struct {
 		ID    string `json:"id"`
 		Notes string `json:"notes"`
@@ -172,7 +174,7 @@ func (s *todoService) callComplete(ctx context.Context, call ToolCall) ToolResul
 }
 
 // callAbandon 处理 todo__abandon 调用。
-func (s *todoService) callAbandon(ctx context.Context, call ToolCall) ToolResult {
+func (s *todoService) callAbandon(ctx context.Context, call llmcontract.ToolCall) llmcontract.ToolResult {
 	var args struct {
 		ID     string `json:"id"`
 		Reason string `json:"reason"`
@@ -211,7 +213,7 @@ func (s *todoService) cancelLinkedCrons(ctx context.Context, todoID string) {
 // callDefer 处理 todo__defer 调用，先成功调度定时唤醒，再把待办标记为 deferred。
 //
 // 调度失败时直接返回工具错误，待办保持 [TodoPending]，确保不会丢失。
-func (s *todoService) callDefer(ctx context.Context, call ToolCall) ToolResult {
+func (s *todoService) callDefer(ctx context.Context, call llmcontract.ToolCall) llmcontract.ToolResult {
 	var args struct {
 		ID     string `json:"id"`
 		After  string `json:"after"`
@@ -268,7 +270,7 @@ func (s *todoService) callDefer(ctx context.Context, call ToolCall) ToolResult {
 }
 
 // callList 处理 todo__list 调用；传入 all 或空值按规则过滤。
-func (s *todoService) callList(ctx context.Context, call ToolCall) ToolResult {
+func (s *todoService) callList(ctx context.Context, call llmcontract.ToolCall) llmcontract.ToolResult {
 	var args struct {
 		Status string `json:"status"`
 	}
@@ -292,7 +294,7 @@ func (s *todoService) callList(ctx context.Context, call ToolCall) ToolResult {
 		return toolErrResult(call, err.Error())
 	}
 	if len(items) == 0 {
-		return ToolResult{ToolCallID: call.ID, Name: call.Name, Content: "[]"}
+		return llmcontract.ToolResult{ToolCallID: call.ID, Name: call.Name, Content: "[]"}
 	}
 	return toolJSONResult(call, items)
 }
@@ -312,15 +314,15 @@ func formatDeferResolution(reason, schedOut string) string {
 }
 
 // toolJSONResult 将返回值序列化为成功工具结果。
-func toolJSONResult(call ToolCall, v any) ToolResult {
+func toolJSONResult(call llmcontract.ToolCall, v any) llmcontract.ToolResult {
 	raw, err := json.Marshal(v)
 	if err != nil {
 		return toolErrResult(call, err.Error())
 	}
-	return ToolResult{ToolCallID: call.ID, Name: call.Name, Content: string(raw)}
+	return llmcontract.ToolResult{ToolCallID: call.ID, Name: call.Name, Content: string(raw)}
 }
 
 // toolErrResult 构造业务错误工具结果。
-func toolErrResult(call ToolCall, msg string) ToolResult {
-	return ToolResult{ToolCallID: call.ID, Name: call.Name, Content: msg, IsError: true}
+func toolErrResult(call llmcontract.ToolCall, msg string) llmcontract.ToolResult {
+	return llmcontract.ToolResult{ToolCallID: call.ID, Name: call.Name, Content: msg, IsError: true}
 }

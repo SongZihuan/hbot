@@ -8,11 +8,12 @@ import (
 	"fmt"
 	"time"
 
+	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
 	"github.com/SongZihuan/hbot/botcore/internal/engine"
 )
 
 // AppendTimeline 追加一条时间线记录并返回自增 ID。
-func (s *Store) AppendTimeline(ctx context.Context, msg engine.Message) (int64, error) {
+func (s *Store) AppendTimeline(ctx context.Context, msg llmcontract.Message) (int64, error) {
 	var tcJSON, trJSON []byte
 	var err error
 	if len(msg.ToolCalls) > 0 {
@@ -47,7 +48,7 @@ func (s *Store) AppendTimeline(ctx context.Context, msg engine.Message) (int64, 
 }
 
 // ListActiveTimeline 返回尚未压缩的时间线记录。
-func (s *Store) ListActiveTimeline(ctx context.Context, limit int) ([]engine.Message, error) {
+func (s *Store) ListActiveTimeline(ctx context.Context, limit int) ([]llmcontract.Message, error) {
 	var rows *sql.Rows
 	var err error
 	if limit > 0 {
@@ -69,21 +70,21 @@ func (s *Store) ListActiveTimeline(ctx context.Context, limit int) ([]engine.Mes
 	}
 	defer func() { _ = rows.Close() }()
 
-	var out []engine.Message
+	var out []llmcontract.Message
 	for rows.Next() {
 		var id int64
 		var role, content, tcJSON, trJSON, createdStr string
 		if err := rows.Scan(&id, &role, &content, &tcJSON, &trJSON, &createdStr); err != nil {
 			return nil, fmt.Errorf("store: scan timeline: %w", err)
 		}
-		m := engine.Message{ID: id, Role: engine.Role(role), Content: content}
+		m := llmcontract.Message{ID: id, Role: llmcontract.Role(role), Content: content}
 		if tcJSON != "" {
 			if err := json.Unmarshal([]byte(tcJSON), &m.ToolCalls); err != nil {
 				return nil, fmt.Errorf("store: unmarshal tool_calls: %w", err)
 			}
 		}
 		if trJSON != "" {
-			var tr engine.ToolResult
+			var tr llmcontract.ToolResult
 			if err := json.Unmarshal([]byte(trJSON), &tr); err != nil {
 				return nil, fmt.Errorf("store: unmarshal tool_result: %w", err)
 			}

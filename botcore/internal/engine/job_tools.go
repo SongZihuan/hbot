@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
 )
 
 // ListTools 返回内置 job__* 工具集说明，均设为仅允许前台执行。
-func (m *jobManager) ListTools() []ToolSpec {
+func (m *jobManager) ListTools() []llmcontract.ToolSpec {
 	fg := foregroundOnlyPolicy(m.fgTimeout)
-	return []ToolSpec{
+	return []llmcontract.ToolSpec{
 		{
 			Name:        ToolJobStatus,
 			Description: "Query a background job by job_id or list background jobs filtered by status.",
@@ -28,7 +30,7 @@ func (m *jobManager) ListTools() []ToolSpec {
 }
 
 // Call 执行内置 job__status 与 job__cancel 调用。
-func (m *jobManager) Call(ctx context.Context, call ToolCall) (ToolResult, error) {
+func (m *jobManager) Call(ctx context.Context, call llmcontract.ToolCall) (llmcontract.ToolResult, error) {
 	switch call.Name {
 	case ToolJobStatus:
 		return m.callStatus(ctx, call), nil
@@ -40,7 +42,7 @@ func (m *jobManager) Call(ctx context.Context, call ToolCall) (ToolResult, error
 }
 
 // callStatus 处理 job__status 调用。
-func (m *jobManager) callStatus(ctx context.Context, call ToolCall) ToolResult {
+func (m *jobManager) callStatus(ctx context.Context, call llmcontract.ToolCall) llmcontract.ToolResult {
 	var args struct {
 		JobID  string `json:"job_id"`
 		Status string `json:"status"`
@@ -67,13 +69,13 @@ func (m *jobManager) callStatus(ctx context.Context, call ToolCall) ToolResult {
 		return toolErrResult(call, err.Error())
 	}
 	if len(jobs) == 0 {
-		return ToolResult{ToolCallID: call.ID, Name: call.Name, Content: "[]"}
+		return llmcontract.ToolResult{ToolCallID: call.ID, Name: call.Name, Content: "[]"}
 	}
 	return toolJSONResult(call, jobs)
 }
 
 // callCancel 处理 job__cancel 调用，立即发送取消信号但不等待工作协程退出。
-func (m *jobManager) callCancel(ctx context.Context, call ToolCall) ToolResult {
+func (m *jobManager) callCancel(ctx context.Context, call llmcontract.ToolCall) llmcontract.ToolResult {
 	var args struct {
 		JobID string `json:"job_id"`
 	}
@@ -133,7 +135,7 @@ func (m *jobManager) callCancel(ctx context.Context, call ToolCall) ToolResult {
 }
 
 // normalizeToolResult 补齐 ToolCallID 与 Name，并将调用错误转成 IsError 工具结果。
-func normalizeToolResult(call ToolCall, res ToolResult, err error) ToolResult {
+func normalizeToolResult(call llmcontract.ToolCall, res llmcontract.ToolResult, err error) llmcontract.ToolResult {
 	if err != nil {
 		return toolErrResult(call, err.Error())
 	}
@@ -145,12 +147,12 @@ func normalizeToolResult(call ToolCall, res ToolResult, err error) ToolResult {
 }
 
 // runningReceipt 构造工具转入后台时立即返回给模型的回执。
-func runningReceipt(call ToolCall, job Job) ToolResult {
+func runningReceipt(call llmcontract.ToolCall, job Job) llmcontract.ToolResult {
 	return runningReceiptForReason(call, job, promoteTimeout)
 }
 
 // runningReceiptForReason 按转后台触发原因构造立即返回给模型的运行中回执。
-func runningReceiptForReason(call ToolCall, job Job, reason promoteReason) ToolResult {
+func runningReceiptForReason(call llmcontract.ToolCall, job Job, reason promoteReason) llmcontract.ToolResult {
 	msg := "任务已转入后台运行；完成后结果会作为新事件进入待办队列并唤醒主循环。可用 job__status 查询或 job__cancel 取消。"
 	if reason == promoteUrgent {
 		msg = "因收到新事件触发突发思考，任务已立即转入后台运行；完成后结果会作为新事件进入待办队列并唤醒主循环。可用 job__status 查询或 job__cancel 取消。"

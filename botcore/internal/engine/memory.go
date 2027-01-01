@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"strings"
 	"time"
+
+	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
 )
 
 const (
@@ -77,9 +79,9 @@ func findPinnedMemory(files []string) string {
 }
 
 // ListTools 返回内置记忆工具集的有序说明，均设为仅允许前台执行。
-func (s *memoryService) ListTools() []ToolSpec {
+func (s *memoryService) ListTools() []llmcontract.ToolSpec {
 	fg := foregroundOnlyPolicy(s.fgTimeout)
-	return []ToolSpec{
+	return []llmcontract.ToolSpec{
 		{
 			Name:        ToolMemoryRead,
 			Description: "Read the exact full content of one or more named Markdown memory files (e.g. AGENTS.md).",
@@ -126,7 +128,7 @@ func (s *memoryService) ListTools() []ToolSpec {
 }
 
 // Call 执行内置记忆工具调用。
-func (s *memoryService) Call(ctx context.Context, call ToolCall) (ToolResult, error) {
+func (s *memoryService) Call(ctx context.Context, call llmcontract.ToolCall) (llmcontract.ToolResult, error) {
 	switch call.Name {
 	case ToolMemoryRead:
 		return s.callRead(ctx, call), nil
@@ -148,7 +150,7 @@ func (s *memoryService) Call(ctx context.Context, call ToolCall) (ToolResult, er
 }
 
 // callRead 处理 memory__read 调用。
-func (s *memoryService) callRead(ctx context.Context, call ToolCall) ToolResult {
+func (s *memoryService) callRead(ctx context.Context, call llmcontract.ToolCall) llmcontract.ToolResult {
 	var args struct {
 		Name  string   `json:"name"`
 		Names []string `json:"names"`
@@ -160,11 +162,11 @@ func (s *memoryService) callRead(ctx context.Context, call ToolCall) ToolResult 
 	if err != nil {
 		return toolErrResult(call, err.Error())
 	}
-	return ToolResult{ToolCallID: call.ID, Name: call.Name, Content: text}
+	return llmcontract.ToolResult{ToolCallID: call.ID, Name: call.Name, Content: text}
 }
 
 // callWrite 处理 memory__write 调用。
-func (s *memoryService) callWrite(ctx context.Context, call ToolCall) ToolResult {
+func (s *memoryService) callWrite(ctx context.Context, call llmcontract.ToolCall) llmcontract.ToolResult {
 	var args struct {
 		Name    string `json:"name"`
 		Content string `json:"content"`
@@ -176,11 +178,11 @@ func (s *memoryService) callWrite(ctx context.Context, call ToolCall) ToolResult
 	if err != nil {
 		return toolErrResult(call, err.Error())
 	}
-	return ToolResult{ToolCallID: call.ID, Name: call.Name, Content: text}
+	return llmcontract.ToolResult{ToolCallID: call.ID, Name: call.Name, Content: text}
 }
 
 // callEdit 处理 memory__edit 调用。
-func (s *memoryService) callEdit(ctx context.Context, call ToolCall) ToolResult {
+func (s *memoryService) callEdit(ctx context.Context, call llmcontract.ToolCall) llmcontract.ToolResult {
 	var args MemoryEditInput
 	if err := json.Unmarshal(call.Arguments, &args); err != nil {
 		return toolErrResult(call, fmt.Sprintf("invalid arguments JSON: %v", err))
@@ -189,11 +191,11 @@ func (s *memoryService) callEdit(ctx context.Context, call ToolCall) ToolResult 
 	if err != nil {
 		return toolErrResult(call, err.Error())
 	}
-	return ToolResult{ToolCallID: call.ID, Name: call.Name, Content: text}
+	return llmcontract.ToolResult{ToolCallID: call.ID, Name: call.Name, Content: text}
 }
 
 // callAppend 处理 memory__append 调用。
-func (s *memoryService) callAppend(ctx context.Context, call ToolCall) ToolResult {
+func (s *memoryService) callAppend(ctx context.Context, call llmcontract.ToolCall) llmcontract.ToolResult {
 	var args struct {
 		Name    string `json:"name"`
 		Content string `json:"content"`
@@ -205,11 +207,11 @@ func (s *memoryService) callAppend(ctx context.Context, call ToolCall) ToolResul
 	if err != nil {
 		return toolErrResult(call, err.Error())
 	}
-	return ToolResult{ToolCallID: call.ID, Name: call.Name, Content: text}
+	return llmcontract.ToolResult{ToolCallID: call.ID, Name: call.Name, Content: text}
 }
 
 // callSearch 处理 memory__search 调用。
-func (s *memoryService) callSearch(ctx context.Context, call ToolCall) ToolResult {
+func (s *memoryService) callSearch(ctx context.Context, call llmcontract.ToolCall) llmcontract.ToolResult {
 	var args struct {
 		Query string `json:"query"`
 		Limit int    `json:"limit"`
@@ -225,11 +227,11 @@ func (s *memoryService) callSearch(ctx context.Context, call ToolCall) ToolResul
 		hits = []MemoryHit{}
 	}
 	raw, _ := json.Marshal(hits)
-	return ToolResult{ToolCallID: call.ID, Name: call.Name, Content: string(raw)}
+	return llmcontract.ToolResult{ToolCallID: call.ID, Name: call.Name, Content: string(raw)}
 }
 
 // callList 处理 memory__list 调用。
-func (s *memoryService) callList(ctx context.Context, call ToolCall) ToolResult {
+func (s *memoryService) callList(ctx context.Context, call llmcontract.ToolCall) llmcontract.ToolResult {
 	names, err := s.store.ListMemory(ctx)
 	if err != nil {
 		return toolErrResult(call, err.Error())
@@ -238,11 +240,11 @@ func (s *memoryService) callList(ctx context.Context, call ToolCall) ToolResult 
 		names = []string{}
 	}
 	raw, _ := json.Marshal(names)
-	return ToolResult{ToolCallID: call.ID, Name: call.Name, Content: string(raw)}
+	return llmcontract.ToolResult{ToolCallID: call.ID, Name: call.Name, Content: string(raw)}
 }
 
 // callDelete 处理 memory__delete 调用。
-func (s *memoryService) callDelete(ctx context.Context, call ToolCall) ToolResult {
+func (s *memoryService) callDelete(ctx context.Context, call llmcontract.ToolCall) llmcontract.ToolResult {
 	var args struct {
 		Name string `json:"name"`
 	}
@@ -253,5 +255,5 @@ func (s *memoryService) callDelete(ctx context.Context, call ToolCall) ToolResul
 	if err != nil {
 		return toolErrResult(call, err.Error())
 	}
-	return ToolResult{ToolCallID: call.ID, Name: call.Name, Content: text}
+	return llmcontract.ToolResult{ToolCallID: call.ID, Name: call.Name, Content: text}
 }
