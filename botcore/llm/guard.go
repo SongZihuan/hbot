@@ -5,25 +5,25 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/SongZihuan/hbot/botcore/internal/engine"
+	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
 )
 
 // GuardConfig 配置模型层的瞬时错误重试。
 //
-// 重试逻辑收敛在 [engine.Model] 装饰器内，避免侵入上层编排循环。
+// 重试逻辑收敛在 [llmcontract.Model] 装饰器内，避免侵入上层编排循环。
 type GuardConfig struct {
 	// MaxRetries 是调用失败后的额外重试次数；<=0 表示不重试。
 	MaxRetries int
 	// RetryDelay 是重试前的退避间隔；<=0 时默认 200ms。
 	RetryDelay time.Duration
 	// Events 可选；重试时写入 model_retry，为空时不记录。
-	Events engine.EventSink
+	Events llmcontract.EventSink
 }
 
-// guardedModel 是挂在 [engine.Model] 外层的瞬时错误重试装饰器。
+// guardedModel 是挂在 [llmcontract.Model] 外层的瞬时错误重试装饰器。
 type guardedModel struct {
 	// base 是被包装的底层模型适配器。
-	base engine.Model
+	base llmcontract.Model
 	// cfg 是已填充默认值的重试参数。
 	cfg GuardConfig
 }
@@ -33,8 +33,8 @@ type guardedModel struct {
 // 分支：
 //   - base 为 nil：直接返回 nil。
 //   - MaxRetries <=0：原样返回 base，不引入额外开销。
-//   - 其余情况：返回带退避重试的 [engine.Model] 包装器。
-func WithGuard(base engine.Model, cfg GuardConfig) engine.Model {
+//   - 其余情况：返回带退避重试的 [llmcontract.Model] 包装器。
+func WithGuard(base llmcontract.Model, cfg GuardConfig) llmcontract.Model {
 	if base == nil {
 		return nil
 	}
@@ -50,8 +50,8 @@ func WithGuard(base engine.Model, cfg GuardConfig) engine.Model {
 	}
 }
 
-// Generate 按重试策略调用底层 [engine.Model]；重试期间会响应 ctx 取消。
-func (g *guardedModel) Generate(ctx context.Context, req engine.ThinkRequest) (*engine.ThinkResponse, error) {
+// Generate 按重试策略调用底层 [llmcontract.Model]；重试期间会响应 ctx 取消。
+func (g *guardedModel) Generate(ctx context.Context, req llmcontract.ThinkRequest) (*llmcontract.ThinkResponse, error) {
 	attempts := g.cfg.MaxRetries + 1
 	var lastErr error
 	for i := 0; i < attempts; i++ {
@@ -83,7 +83,7 @@ func (g *guardedModel) emitRetry(ctx context.Context, attempt int, err error) {
 		slog.Int("attempt", attempt),
 		slog.String("error", err.Error()),
 	}
-	if roundID := engine.RoundIDFromContext(ctx); roundID != "" {
+	if roundID := llmcontract.RoundIDFromContext(ctx); roundID != "" {
 		attrs = append(attrs, slog.String("round_id", roundID))
 	}
 	g.cfg.Events.Emit("model_retry", attrs...)
@@ -104,20 +104,20 @@ func waitRetry(ctx context.Context, d time.Duration) error {
 // sanitizeMessages 修复消息序列中 assistant(tool_calls) 与 tool 的邻接关系。
 //
 // 该规则属于 LLM 线协议硬约束，下沉到本包执行：
-//   - 丢弃没有前置匹配 assistant(tool_calls) 的孤立 [engine.RoleTool] 消息。
-//   - 把每个 tool_call 对应的 [engine.RoleTool] 回复按序紧贴在 [engine.RoleAssistant] 之后，缺失时补中断占位。
-//   - 被打断或夹杂在其中的 [engine.RoleUser] 消息移到整组 tool 回复之后。
-func sanitizeMessages(msgs []engine.Message) []engine.Message {
+//   - 丢弃没有前置匹配 assistant(tool_calls) 的孤立 [llmcontract.RoleTool] 消息。
+//   - 把每个 tool_call 对应的 [llmcontract.RoleTool] 回复按序紧贴在 [llmcontract.RoleAssistant] 之后，缺失时补中断占位。
+//   - 被打断或夹杂在其中的 [llmcontract.RoleUser] 消息移到整组 tool 回复之后。
+func sanitizeMessages(msgs []llmcontract.Message) []llmcontract.Message {
 	if len(msgs) == 0 {
 		return nil
 	}
-	out := make([]engine.Message, 0, len(msgs))
+	out := make([]llmcontract.Message, 0, len(msgs))
 	for i := 0; i < len(msgs); i++ {
 		m := msgs[i]
-		if m.Role == engine.RoleTool {
+		if m.Role == llmcontract.RoleTool {
 			continue
 		}
-		if m.Role != engine.RoleAssistant || len(m.ToolCalls) == 0 {
+		if m.Role != llmcontract.RoleAssistant || len(m.ToolCalls) == 0 {
 			out = append(out, m)
 			continue
 		}
@@ -129,36 +129,36 @@ func sanitizeMessages(msgs []engine.Message) []engine.Message {
 }
 
 // repairAssistantToolBlock 修复单个助手工具块的回复邻接关系。
-func repairAssistantToolBlock(msgs []engine.Message, i int) ([]engine.Message, int) {
+func repairAssistantToolBlock(msgs []llmcontract.Message, i int) ([]llmcontract.Message, int) {
 	m := msgs[i]
 	expected := make(map[string]struct{}, len(m.ToolCalls))
 	for _, tc := range m.ToolCalls {
 		expected[tc.ID] = struct{}{}
 	}
-	matched := make(map[string]engine.Message, len(m.ToolCalls))
-	var interleaved []engine.Message
+	matched := make(map[string]llmcontract.Message, len(m.ToolCalls))
+	var interleaved []llmcontract.Message
 
 	j := i + 1
 	for ; j < len(msgs); j++ {
 		next := msgs[j]
-		if next.Role == engine.RoleAssistant {
+		if next.Role == llmcontract.RoleAssistant {
 			break
 		}
-		if next.Role == engine.RoleTool {
+		if next.Role == llmcontract.RoleTool {
 			collectMatchedTool(next, expected, matched)
 			continue
 		}
 		interleaved = append(interleaved, next)
 	}
 
-	out := []engine.Message{m}
+	out := []llmcontract.Message{m}
 	out = append(out, orderedToolReplies(m.ToolCalls, matched)...)
 	out = append(out, interleaved...)
 	return out, j - 1
 }
 
 // collectMatchedTool 收集与当前助手 tool_calls 匹配的 tool 回复。
-func collectMatchedTool(next engine.Message, expected map[string]struct{}, matched map[string]engine.Message) {
+func collectMatchedTool(next llmcontract.Message, expected map[string]struct{}, matched map[string]llmcontract.Message) {
 	if next.ToolResult == nil {
 		return
 	}
@@ -168,16 +168,16 @@ func collectMatchedTool(next engine.Message, expected map[string]struct{}, match
 }
 
 // orderedToolReplies 按 tool_calls 顺序重排回复，缺失时补中断占位。
-func orderedToolReplies(calls []engine.ToolCall, matched map[string]engine.Message) []engine.Message {
-	out := make([]engine.Message, 0, len(calls))
+func orderedToolReplies(calls []llmcontract.ToolCall, matched map[string]llmcontract.Message) []llmcontract.Message {
+	out := make([]llmcontract.Message, 0, len(calls))
 	for _, tc := range calls {
 		if tm, ok := matched[tc.ID]; ok {
 			out = append(out, tm)
 			continue
 		}
-		out = append(out, engine.Message{
-			Role: engine.RoleTool,
-			ToolResult: &engine.ToolResult{
+		out = append(out, llmcontract.Message{
+			Role: llmcontract.RoleTool,
+			ToolResult: &llmcontract.ToolResult{
 				ToolCallID: tc.ID,
 				Name:       tc.Name,
 				Content:    "[tool call interrupted before completion]",

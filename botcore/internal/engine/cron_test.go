@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
 )
 
 func TestCronToolsValidationAndLifecycle(t *testing.T) {
@@ -15,7 +17,7 @@ func TestCronToolsValidationAndLifecycle(t *testing.T) {
 	mgr := newCronManager(cronStore, time.Minute, 5*time.Millisecond, nil)
 
 	// cron__now 返回合法 RFC3339 与星期。
-	nowRes, err := mgr.Call(ctx, ToolCall{ID: "n1", Name: ToolCronNow})
+	nowRes, err := mgr.Call(ctx, llmcontract.ToolCall{ID: "n1", Name: ToolCronNow})
 	if err != nil || nowRes.IsError || !strings.Contains(nowRes.Content, "(") {
 		t.Fatalf("cron__now unexpected: %+v err=%v", nowRes, err)
 	}
@@ -28,28 +30,28 @@ func TestCronToolsValidationAndLifecycle(t *testing.T) {
 		`{"at":"not-a-time"}`,
 	}
 	for i, raw := range badArgs {
-		res, _ := mgr.Call(ctx, ToolCall{ID: "bad", Name: ToolCronSchedule, Arguments: json.RawMessage(raw)})
+		res, _ := mgr.Call(ctx, llmcontract.ToolCall{ID: "bad", Name: ToolCronSchedule, Arguments: json.RawMessage(raw)})
 		if !res.IsError {
 			t.Fatalf("case %d (%s): expected error, got %+v", i, raw, res)
 		}
 	}
 
 	// 正常调度、覆盖同 ID pending、列表查询与取消。
-	res, _ := mgr.Call(ctx, ToolCall{
+	res, _ := mgr.Call(ctx, llmcontract.ToolCall{
 		ID: "s1", Name: ToolCronSchedule,
 		Arguments: json.RawMessage(`{"id":"job-1","after":"1h","reason":"first"}`),
 	})
 	if res.IsError {
 		t.Fatalf("schedule s1: %+v", res)
 	}
-	res, _ = mgr.Call(ctx, ToolCall{
+	res, _ = mgr.Call(ctx, llmcontract.ToolCall{
 		ID: "s2", Name: ToolCronSchedule,
 		Arguments: json.RawMessage(`{"id":"job-1","after":"2h","reason":"updated","payload":"{\"k\":1}"}`),
 	})
 	if res.IsError || !strings.Contains(res.Content, "updated") {
 		t.Fatalf("schedule overwrite s2: %+v", res)
 	}
-	listRes, _ := mgr.Call(ctx, ToolCall{ID: "l1", Name: ToolCronList})
+	listRes, _ := mgr.Call(ctx, llmcontract.ToolCall{ID: "l1", Name: ToolCronList})
 	if listRes.IsError || !strings.Contains(listRes.Content, "job-1") || !strings.Contains(listRes.Content, "updated") {
 		t.Fatalf("cron__list: %+v", listRes)
 	}
@@ -59,11 +61,11 @@ func TestCronToolsValidationAndLifecycle(t *testing.T) {
 	}
 
 	// 取消后不再处于 pending，重复取消报错。
-	cancelRes, _ := mgr.Call(ctx, ToolCall{ID: "c1", Name: ToolCronCancel, Arguments: json.RawMessage(`{"id":"job-1"}`)})
+	cancelRes, _ := mgr.Call(ctx, llmcontract.ToolCall{ID: "c1", Name: ToolCronCancel, Arguments: json.RawMessage(`{"id":"job-1"}`)})
 	if cancelRes.IsError {
 		t.Fatalf("cron__cancel: %+v", cancelRes)
 	}
-	cancelAgain, _ := mgr.Call(ctx, ToolCall{ID: "c2", Name: ToolCronCancel, Arguments: json.RawMessage(`{"id":"job-1"}`)})
+	cancelAgain, _ := mgr.Call(ctx, llmcontract.ToolCall{ID: "c2", Name: ToolCronCancel, Arguments: json.RawMessage(`{"id":"job-1"}`)})
 	if !cancelAgain.IsError {
 		t.Fatalf("expected error cancelling non-pending cron, got %+v", cancelAgain)
 	}

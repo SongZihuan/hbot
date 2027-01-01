@@ -9,6 +9,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
 )
 
 const (
@@ -32,8 +34,8 @@ type Config struct {
 	ActionTimeout time.Duration
 	// MaxBackgroundJobs 是允许同时运行的后台任务上限；0 时默认 8，负数报 [ErrInvalidConfig]。
 	MaxBackgroundJobs int
-	// DefaultToolTimeout 可选；覆盖未声明 [ToolSpec.Timeout] 的外部/MCP 工具默认策略。
-	DefaultToolTimeout *ToolTimeoutPolicy
+	// DefaultToolTimeout 可选；覆盖未声明 [llmcontract.ToolSpec.Timeout] 的外部/MCP 工具默认策略。
+	DefaultToolTimeout *llmcontract.ToolTimeoutPolicy
 	// RetryBackoff 是思考或待办加载失败后的基础退避时长；<=0 时默认 1 秒。
 	RetryBackoff time.Duration
 	// TimelineLimit 是组装上下文时读取的活跃时间线条数；<=0 时默认 40。
@@ -61,13 +63,13 @@ type Deps struct {
 	// Sources 可选；按名称注册 0..N 个独立后台事件源。
 	Sources map[string]EventSource
 	// Model 必填；推理模型端口。
-	Model Model
+	Model llmcontract.Model
 	// Toolsets 可选；按名称注册 0..N 个外部工具集。
 	Toolsets map[string]Toolset
 	// Logger 可选；为空时使用 slog.Default。
 	Logger *slog.Logger
 	// Events 可选；结构化运行事件槽，为空时不记录事件。
-	Events EventSink
+	Events llmcontract.EventSink
 }
 
 // Engine 是同步常驻主循环实体，在 [New] 时完成静态装配，在 [Engine.Run] 期间驱动统一待办队列。
@@ -75,11 +77,11 @@ type Engine struct {
 	// cfg 是已填充默认值的基础运行参数。
 	cfg Config
 	// defaultToolPolicy 是未显式声明超时策略的外部/MCP 工具的默认策略。
-	defaultToolPolicy ToolTimeoutPolicy
+	defaultToolPolicy llmcontract.ToolTimeoutPolicy
 	// sources 是按名称注册的后台事件源集合。
 	sources map[string]EventSource
 	// model 是必填推理模型端口。
-	model Model
+	model llmcontract.Model
 	// toolsets 是按名称注册的全部工具集（含自动挂载的内置工具集）。
 	toolsets map[string]Toolset
 	// memory 是可选的内聚记忆服务，同时实现内置 memory__* 工具集。
@@ -95,7 +97,7 @@ type Engine struct {
 	// logger 是结构化日志器。
 	logger *slog.Logger
 	// events 是可选的结构化运行事件槽。
-	events EventSink
+	events llmcontract.EventSink
 	// roundSeq 是本进程内递增的轮次序号。
 	roundSeq uint64
 	// roundID 保存当前轮次编号，供同轮事件串联。
@@ -268,12 +270,12 @@ func (e *Engine) validateRegisteredTools() error {
 }
 
 // effectiveToolPolicy 返回工具生效的超时策略并做兜底校验。
-func (e *Engine) effectiveToolPolicy(spec ToolSpec) (ToolTimeoutPolicy, error) {
+func (e *Engine) effectiveToolPolicy(spec llmcontract.ToolSpec) (llmcontract.ToolTimeoutPolicy, error) {
 	if spec.Timeout == nil {
 		return e.defaultToolPolicy, nil
 	}
 	if err := ValidateToolTimeoutPolicy(*spec.Timeout); err != nil {
-		return ToolTimeoutPolicy{}, fmt.Errorf("tool %q timeout policy: %w", spec.Name, err)
+		return llmcontract.ToolTimeoutPolicy{}, fmt.Errorf("tool %q timeout policy: %w", spec.Name, err)
 	}
 	return *spec.Timeout, nil
 }
@@ -290,9 +292,9 @@ func (e *Engine) Run(ctx context.Context) error {
 }
 
 // listTools 聚合全部已注册 [Toolset] 的工具，按名称排序去重并注入超时覆盖参数说明。
-func (e *Engine) listTools() []ToolSpec {
+func (e *Engine) listTools() []llmcontract.ToolSpec {
 	seen := make(map[string]struct{})
-	var out []ToolSpec
+	var out []llmcontract.ToolSpec
 	for _, k := range e.sortedToolsetKeys() {
 		ts := e.toolsets[k]
 		if ts == nil {
@@ -315,7 +317,7 @@ func (e *Engine) listTools() []ToolSpec {
 }
 
 // resolveTool 按字典序定位声明了 toolName 的工具集及其定义。
-func (e *Engine) resolveTool(toolName string) (Toolset, ToolSpec, bool) {
+func (e *Engine) resolveTool(toolName string) (Toolset, llmcontract.ToolSpec, bool) {
 	for _, k := range e.sortedToolsetKeys() {
 		ts := e.toolsets[k]
 		if ts == nil {
@@ -327,7 +329,7 @@ func (e *Engine) resolveTool(toolName string) (Toolset, ToolSpec, bool) {
 			}
 		}
 	}
-	return nil, ToolSpec{}, false
+	return nil, llmcontract.ToolSpec{}, false
 }
 
 // sortedToolsetKeys 返回有序工具集名称，保证自动路由与工具列表顺序稳定。

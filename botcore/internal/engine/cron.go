@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"strings"
 	"time"
+
+	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
 )
 
 // cronManager 负责引擎内持久化定时调度的后台协程与内置 cron__* 工具集。
@@ -206,9 +208,9 @@ func (m *cronManager) cancelDeferredTodo(ctx context.Context, todoID string) boo
 }
 
 // ListTools 返回内置 cron__* 工具集说明，均设为仅允许前台执行。
-func (m *cronManager) ListTools() []ToolSpec {
+func (m *cronManager) ListTools() []llmcontract.ToolSpec {
 	fg := foregroundOnlyPolicy(m.fgTimeout)
-	return []ToolSpec{
+	return []llmcontract.ToolSpec{
 		{
 			Name:        ToolCronNow,
 			Description: "Return the current local timestamp and weekday.",
@@ -237,7 +239,7 @@ func (m *cronManager) ListTools() []ToolSpec {
 }
 
 // Call 执行内置 cron__* 工具调用。
-func (m *cronManager) Call(ctx context.Context, call ToolCall) (ToolResult, error) {
+func (m *cronManager) Call(ctx context.Context, call llmcontract.ToolCall) (llmcontract.ToolResult, error) {
 	switch call.Name {
 	case ToolCronNow:
 		return m.callNow(call), nil
@@ -253,9 +255,9 @@ func (m *cronManager) Call(ctx context.Context, call ToolCall) (ToolResult, erro
 }
 
 // callNow 处理 cron__now 调用。
-func (m *cronManager) callNow(call ToolCall) ToolResult {
+func (m *cronManager) callNow(call llmcontract.ToolCall) llmcontract.ToolResult {
 	now := time.Now()
-	return ToolResult{
+	return llmcontract.ToolResult{
 		ToolCallID: call.ID,
 		Name:       call.Name,
 		Content:    fmt.Sprintf("%s (%s)", now.Format(time.RFC3339), now.Weekday().String()),
@@ -263,7 +265,7 @@ func (m *cronManager) callNow(call ToolCall) ToolResult {
 }
 
 // callSchedule 处理 cron__schedule 调用。
-func (m *cronManager) callSchedule(ctx context.Context, call ToolCall) ToolResult {
+func (m *cronManager) callSchedule(ctx context.Context, call llmcontract.ToolCall) llmcontract.ToolResult {
 	var args struct {
 		ID      string `json:"id"`
 		After   string `json:"after"`
@@ -293,7 +295,7 @@ func (m *cronManager) callSchedule(ctx context.Context, call ToolCall) ToolResul
 }
 
 // callCancel 处理 cron__cancel 调用。
-func (m *cronManager) callCancel(ctx context.Context, call ToolCall) ToolResult {
+func (m *cronManager) callCancel(ctx context.Context, call llmcontract.ToolCall) llmcontract.ToolResult {
 	var args struct {
 		ID string `json:"id"`
 	}
@@ -315,7 +317,7 @@ func (m *cronManager) callCancel(ctx context.Context, call ToolCall) ToolResult 
 }
 
 // callList 处理 cron__list 调用；传入 all 或空值按规则过滤。
-func (m *cronManager) callList(ctx context.Context, call ToolCall) ToolResult {
+func (m *cronManager) callList(ctx context.Context, call llmcontract.ToolCall) llmcontract.ToolResult {
 	var args struct {
 		Status string `json:"status"`
 	}
@@ -339,7 +341,7 @@ func (m *cronManager) callList(ctx context.Context, call ToolCall) ToolResult {
 		return toolErrResult(call, err.Error())
 	}
 	if len(items) == 0 {
-		return ToolResult{ToolCallID: call.ID, Name: call.Name, Content: "[]"}
+		return llmcontract.ToolResult{ToolCallID: call.ID, Name: call.Name, Content: "[]"}
 	}
 	return toolJSONResult(call, items)
 }

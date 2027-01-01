@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
 	"github.com/SongZihuan/hbot/botcore/internal/engine"
 	"github.com/SongZihuan/hbot/contract"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -29,7 +30,7 @@ type ToolBinding struct {
 	// OriginalName 是端点原始工具名。
 	OriginalName string
 	// Spec 是对外暴露的工具说明。
-	Spec engine.ToolSpec
+	Spec llmcontract.ToolSpec
 }
 
 // EmbeddedServer 是可选进程内 MCP 端点的最小消费端接口。

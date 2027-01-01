@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 
+	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
 	"github.com/SongZihuan/hbot/botcore/internal/engine"
 	mcpclient "github.com/SongZihuan/hbot/botcore/mcp"
 )
@@ -39,10 +40,10 @@ const (
 )
 
 // ToolTimeoutPolicy 是工具前后台超时策略的公开类型别名。
-type ToolTimeoutPolicy = engine.ToolTimeoutPolicy
+type ToolTimeoutPolicy = llmcontract.ToolTimeoutPolicy
 
 // BackgroundTimeoutUnlimited 表示后台任务不设超时上限，直至完成或被模型取消。
-const BackgroundTimeoutUnlimited = engine.BackgroundTimeoutUnlimited
+const BackgroundTimeoutUnlimited = llmcontract.BackgroundTimeoutUnlimited
 
 // EmbeddedMCPServer 是可选进程内 MCP 端点的公开接口。
 type EmbeddedMCPServer interface {

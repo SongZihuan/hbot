@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"sync"
 	"time"
+
+	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
 )
 
 // JobStatus 标识后台任务的生命周期状态。
@@ -134,7 +136,7 @@ type execAttempt struct {
 	// phase 记录当前阶段。
 	phase execPhase
 	// result 保存前台完成时的最终工具结果。
-	result ToolResult
+	result llmcontract.ToolResult
 	// handle 保存转入后台后的活跃句柄。
 	handle *jobHandle
 	// doneCh 在前台完成时关闭以唤醒等待方。
@@ -170,11 +172,11 @@ const (
 // toolExecInput 汇总执行单个工具调用所需的上下文参数与突发思考信号通道。
 type toolExecInput struct {
 	// call 是待执行的工具调用。
-	call ToolCall
+	call llmcontract.ToolCall
 	// toolset 是解析后的目标工具集。
 	toolset Toolset
 	// policy 是该工具生效的前后台超时策略。
-	policy ToolTimeoutPolicy
+	policy llmcontract.ToolTimeoutPolicy
 	// urgentCh 为前台工具执行期间的突发思考广播通道；非前台批量执行或单测直调时可为 nil。
 	urgentCh <-chan struct{}
 }
@@ -182,7 +184,7 @@ type toolExecInput struct {
 // execOutcome 汇总单次工具执行的结果与突发打断标记。
 type execOutcome struct {
 	// result 是按 tool_call_id 配对的工具结果。
-	result ToolResult
+	result llmcontract.ToolResult
 	// urgent 为 true 表示本次执行期间已触发突发思考，同一步剩余未执行工具应跳过并写配对结果。
 	urgent bool
 }
@@ -190,7 +192,7 @@ type execOutcome struct {
 // jobStartInput 汇总创建并登记后台任务所需的参数。
 type jobStartInput struct {
 	// call 是已剥离超时控制参数的工具调用。
-	call ToolCall
+	call llmcontract.ToolCall
 	// fg 是生效的前台超时。
 	fg time.Duration
 	// bg 是生效的后台超时。

@@ -28,13 +28,14 @@ func TestStoreJobLifecycleAndInterruptIdempotency(t *testing.T) {
 	if err != nil || j1.ID != "J1" || j1.Status != engine.JobRunning {
 		t.Fatalf("CreateJob J1: %+v err=%v", j1, err)
 	}
+	const backgroundTimeoutUnlimited time.Duration = -1
 	j2, err := s.CreateJob(ctx, engine.JobCreateInput{
 		ToolCallID:        "c2",
 		ToolName:          "op__stuck",
 		ForegroundTimeout: 0,
-		BackgroundTimeout: engine.BackgroundTimeoutUnlimited,
+		BackgroundTimeout: backgroundTimeoutUnlimited,
 	})
-	if err != nil || j2.ID != "J2" || j2.BackgroundTimeout != engine.BackgroundTimeoutUnlimited {
+	if err != nil || j2.ID != "J2" || j2.BackgroundTimeout != backgroundTimeoutUnlimited {
 		t.Fatalf("CreateJob J2: %+v err=%v", j2, err)
 	}
 

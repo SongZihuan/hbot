@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/SongZihuan/hbot/botcore/internal/engine"
+	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
 	"github.com/openai/openai-go/v4"
 	"github.com/openai/openai-go/v4/option"
 	"github.com/openai/openai-go/v4/packages/param"
@@ -21,7 +21,7 @@ const (
 	WireModeResponses = "responses"
 )
 
-// OpenAIAdapter 把 github.com/openai/openai-go/v4 封装为 [engine.Model]。
+// OpenAIAdapter 把 github.com/openai/openai-go/v4 封装为 [llmcontract.Model]。
 //
 // 默认走兼容面最广的 Chat Completions，也可通过 [Config.WireMode] 使用 Responses API。
 type OpenAIAdapter struct {
@@ -36,14 +36,14 @@ type OpenAIAdapter struct {
 // Model 必填；WireMode 为空时默认 [WireModeChatCompletions]。
 func NewOpenAI(cfg Config) (*OpenAIAdapter, error) {
 	if strings.TrimSpace(cfg.Model) == "" {
-		return nil, fmt.Errorf("%w: openai model is required", engine.ErrInvalidConfig)
+		return nil, fmt.Errorf("%w: openai model is required", llmcontract.ErrInvalidConfig)
 	}
 	wireMode := strings.ToLower(strings.TrimSpace(cfg.WireMode))
 	if wireMode == "" {
 		wireMode = WireModeChatCompletions
 	}
 	if wireMode != WireModeChatCompletions && wireMode != WireModeResponses {
-		return nil, fmt.Errorf("%w: unsupported openai wire_mode %q", engine.ErrUnsupported, cfg.WireMode)
+		return nil, fmt.Errorf("%w: unsupported openai wire_mode %q", llmcontract.ErrUnsupported, cfg.WireMode)
 	}
 
 	hc := cloneHTTPClient(cfg.HTTPClient, cfg.AuthInjector)
@@ -67,7 +67,7 @@ func NewOpenAI(cfg Config) (*OpenAIAdapter, error) {
 }
 
 // Generate 按 [OpenAIAdapter] 的 WireMode 分发到 Chat Completions 或 Responses API。
-func (a *OpenAIAdapter) Generate(ctx context.Context, req engine.ThinkRequest) (*engine.ThinkResponse, error) {
+func (a *OpenAIAdapter) Generate(ctx context.Context, req llmcontract.ThinkRequest) (*llmcontract.ThinkResponse, error) {
 	if a.wireMode == WireModeResponses {
 		return a.generateResponses(ctx, req)
 	}
@@ -75,7 +75,7 @@ func (a *OpenAIAdapter) Generate(ctx context.Context, req engine.ThinkRequest) (
 }
 
 // generateChatCompletions 把请求转成 Chat Completions 调用并映射回统一响应。
-func (a *OpenAIAdapter) generateChatCompletions(ctx context.Context, req engine.ThinkRequest) (*engine.ThinkResponse, error) {
+func (a *OpenAIAdapter) generateChatCompletions(ctx context.Context, req llmcontract.ThinkRequest) (*llmcontract.ThinkResponse, error) {
 	clean := sanitizeMessages(req.Messages)
 	msgs := make([]openai.ChatCompletionMessageParamUnion, 0, len(clean)+1)
 	if strings.TrimSpace(req.System) != "" {
@@ -113,13 +113,13 @@ func (a *OpenAIAdapter) generateChatCompletions(ctx context.Context, req engine.
 	if err != nil {
 		return nil, formatOpenAIError("llm/openai chat completions", err)
 	}
-	out := &engine.ThinkResponse{
-		Usage: engine.Usage{
+	out := &llmcontract.ThinkResponse{
+		Usage: llmcontract.Usage{
 			InputTokens:  int(resp.Usage.PromptTokens),
 			OutputTokens: int(resp.Usage.CompletionTokens),
 			TotalTokens:  int(resp.Usage.TotalTokens),
 		},
-		StopReason: engine.StopReasonEndTurn,
+		StopReason: llmcontract.StopReasonEndTurn,
 	}
 	if len(resp.Choices) > 0 {
 		applyChatChoice(out, resp.Choices[0])
@@ -143,15 +143,15 @@ func chatReasoning(msg openai.ChatCompletionMessage) string {
 }
 
 // chatCompletionMessage 把一条对话消息转成 Chat Completions 消息。
-func chatCompletionMessage(m engine.Message) (openai.ChatCompletionMessageParamUnion, bool) {
+func chatCompletionMessage(m llmcontract.Message) (openai.ChatCompletionMessageParamUnion, bool) {
 	switch m.Role {
-	case engine.RoleSystem:
+	case llmcontract.RoleSystem:
 		return openai.SystemMessage(m.Content), true
-	case engine.RoleUser:
+	case llmcontract.RoleUser:
 		return openai.UserMessage(m.Content), true
-	case engine.RoleAssistant:
+	case llmcontract.RoleAssistant:
 		return chatAssistantMessage(m), true
-	case engine.RoleTool:
+	case llmcontract.RoleTool:
 		if m.ToolResult == nil {
 			return openai.ChatCompletionMessageParamUnion{}, false
 		}
@@ -162,7 +162,7 @@ func chatCompletionMessage(m engine.Message) (openai.ChatCompletionMessageParamU
 }
 
 // chatAssistantMessage 构造带或不带 tool_calls 的助手消息。
-func chatAssistantMessage(m engine.Message) openai.ChatCompletionMessageParamUnion {
+func chatAssistantMessage(m llmcontract.Message) openai.ChatCompletionMessageParamUnion {
 	if len(m.ToolCalls) == 0 {
 		return openai.AssistantMessage(m.Content)
 	}
@@ -185,12 +185,12 @@ func chatAssistantMessage(m engine.Message) openai.ChatCompletionMessageParamUni
 }
 
 // applyChatChoice 把 Chat Completions 的首个 choice 写回统一响应。
-func applyChatChoice(out *engine.ThinkResponse, ch openai.ChatCompletionChoice) {
+func applyChatChoice(out *llmcontract.ThinkResponse, ch openai.ChatCompletionChoice) {
 	out.Content = ch.Message.Content
 	out.Reasoning = chatReasoning(ch.Message)
 	for _, tc := range ch.Message.ToolCalls {
 		fn := tc.Function
-		out.ToolCalls = append(out.ToolCalls, engine.ToolCall{
+		out.ToolCalls = append(out.ToolCalls, llmcontract.ToolCall{
 			ID:        tc.ID,
 			Name:      fn.Name,
 			Arguments: normalizeJSONRaw(fn.Arguments),
@@ -198,14 +198,14 @@ func applyChatChoice(out *engine.ThinkResponse, ch openai.ChatCompletionChoice) 
 	}
 	switch ch.FinishReason {
 	case "tool_calls":
-		out.StopReason = engine.StopReasonToolUse
+		out.StopReason = llmcontract.StopReasonToolUse
 	case "length":
-		out.StopReason = engine.StopReasonMaxTokens
+		out.StopReason = llmcontract.StopReasonMaxTokens
 	}
 }
 
 // generateResponses 把请求转成 Responses API 调用并映射回统一响应。
-func (a *OpenAIAdapter) generateResponses(ctx context.Context, req engine.ThinkRequest) (*engine.ThinkResponse, error) {
+func (a *OpenAIAdapter) generateResponses(ctx context.Context, req llmcontract.ThinkRequest) (*llmcontract.ThinkResponse, error) {
 	clean := sanitizeMessages(req.Messages)
 	items := make(responses.ResponseInputParam, 0, len(clean))
 	for _, m := range clean {
@@ -239,19 +239,19 @@ func (a *OpenAIAdapter) generateResponses(ctx context.Context, req engine.ThinkR
 	if err != nil {
 		return nil, formatOpenAIError("llm/openai responses", err)
 	}
-	out := &engine.ThinkResponse{
+	out := &llmcontract.ThinkResponse{
 		Content: resp.OutputText(),
-		Usage: engine.Usage{
+		Usage: llmcontract.Usage{
 			InputTokens:  int(resp.Usage.InputTokens),
 			OutputTokens: int(resp.Usage.OutputTokens),
 			TotalTokens:  int(resp.Usage.TotalTokens),
 		},
-		StopReason: engine.StopReasonEndTurn,
+		StopReason: llmcontract.StopReasonEndTurn,
 	}
 	out.ToolCalls = responsesToolCalls(resp.Output)
 	out.Reasoning = responsesReasoning(resp.Output)
 	if len(out.ToolCalls) > 0 {
-		out.StopReason = engine.StopReasonToolUse
+		out.StopReason = llmcontract.StopReasonToolUse
 	}
 	return out, nil
 }
@@ -279,15 +279,15 @@ func responsesReasoning(output []responses.ResponseOutputItemUnion) string {
 }
 
 // responsesInputItems 把一条对话消息转成 Responses 输入项。
-func responsesInputItems(m engine.Message) []responses.ResponseInputItemUnionParam {
+func responsesInputItems(m llmcontract.Message) []responses.ResponseInputItemUnionParam {
 	switch m.Role {
-	case engine.RoleUser:
+	case llmcontract.RoleUser:
 		return []responses.ResponseInputItemUnionParam{
 			responses.ResponseInputItemParamOfMessage(m.Content, responses.EasyInputMessageRoleUser),
 		}
-	case engine.RoleAssistant:
+	case llmcontract.RoleAssistant:
 		return responsesAssistantItems(m)
-	case engine.RoleTool:
+	case llmcontract.RoleTool:
 		return responsesToolResultItems(m)
 	default:
 		return nil
@@ -295,7 +295,7 @@ func responsesInputItems(m engine.Message) []responses.ResponseInputItemUnionPar
 }
 
 // responsesAssistantItems 把助手文本与 tool_calls 展开为 Responses 输入项。
-func responsesAssistantItems(m engine.Message) []responses.ResponseInputItemUnionParam {
+func responsesAssistantItems(m llmcontract.Message) []responses.ResponseInputItemUnionParam {
 	var items []responses.ResponseInputItemUnionParam
 	if m.Content != "" {
 		items = append(items, responses.ResponseInputItemParamOfMessage(m.Content, responses.EasyInputMessageRoleAssistant))
@@ -307,7 +307,7 @@ func responsesAssistantItems(m engine.Message) []responses.ResponseInputItemUnio
 }
 
 // responsesToolResultItems 把工具结果转成 Responses function_call_output。
-func responsesToolResultItems(m engine.Message) []responses.ResponseInputItemUnionParam {
+func responsesToolResultItems(m llmcontract.Message) []responses.ResponseInputItemUnionParam {
 	if m.ToolResult == nil {
 		return nil
 	}
@@ -319,13 +319,13 @@ func responsesToolResultItems(m engine.Message) []responses.ResponseInputItemUni
 }
 
 // responsesToolCalls 从 Responses 输出中提取函数调用。
-func responsesToolCalls(output []responses.ResponseOutputItemUnion) []engine.ToolCall {
-	var calls []engine.ToolCall
+func responsesToolCalls(output []responses.ResponseOutputItemUnion) []llmcontract.ToolCall {
+	var calls []llmcontract.ToolCall
 	for _, item := range output {
 		if item.Type != "function_call" {
 			continue
 		}
-		calls = append(calls, engine.ToolCall{
+		calls = append(calls, llmcontract.ToolCall{
 			ID:        item.CallID,
 			Name:      item.Name,
 			Arguments: normalizeJSONRaw(responsesCallArgs(item)),

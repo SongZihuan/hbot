@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
 )
 
 func TestUrgentThinkPairsAllCallsAndSkipsRemainingInStep(t *testing.T) {
@@ -23,21 +25,21 @@ func TestUrgentThinkPairsAllCallsAndSkipsRemainingInStep(t *testing.T) {
 
 	fgOnly := foregroundOnlyPolicy(5 * time.Second)
 	ts := funcToolset{
-		specs: []ToolSpec{
+		specs: []llmcontract.ToolSpec{
 			{Name: "m__one", Timeout: fgOnly},
 			{Name: "m__two", Timeout: fgOnly},
 			{Name: "m__three", Timeout: fgOnly},
 		},
-		fn: func(callCtx context.Context, c ToolCall) (ToolResult, error) {
+		fn: func(callCtx context.Context, c llmcontract.ToolCall) (llmcontract.ToolResult, error) {
 			mu.Lock()
 			executedCalls = append(executedCalls, c.Name)
 			mu.Unlock()
 			if c.Name == "m__one" {
 				close(started)
 				<-callCtx.Done()
-				return ToolResult{}, callCtx.Err()
+				return llmcontract.ToolResult{}, callCtx.Err()
 			}
-			return ToolResult{ToolCallID: c.ID, Name: c.Name, Content: "unexpected"}, nil
+			return llmcontract.ToolResult{ToolCallID: c.ID, Name: c.Name, Content: "unexpected"}, nil
 		},
 	}
 
@@ -52,30 +54,30 @@ func TestUrgentThinkPairsAllCallsAndSkipsRemainingInStep(t *testing.T) {
 	})
 
 	var step atomic.Int32
-	model := funcModel{fn: func(_ context.Context, req ThinkRequest) (*ThinkResponse, error) {
+	model := funcModel{fn: func(_ context.Context, req llmcontract.ThinkRequest) (*llmcontract.ThinkResponse, error) {
 		n := step.Add(1)
 		if n == 1 {
-			return &ThinkResponse{ToolCalls: []ToolCall{
+			return &llmcontract.ThinkResponse{ToolCalls: []llmcontract.ToolCall{
 				{ID: "c1", Name: "m__one"},
 				{ID: "c2", Name: "m__two"},
 				{ID: "c3", Name: "m__three"},
 			}}, nil
 		}
 		for _, m := range req.Messages {
-			if m.Role == RoleUser && strings.Contains(m.Content, "urgent skip") {
+			if m.Role == llmcontract.RoleUser && strings.Contains(m.Content, "urgent skip") {
 				sawUrgent.Store(true)
 			}
 		}
 		pending, _ := st.ListTodos(context.Background(), TodoPending)
-		var tcs []ToolCall
+		var tcs []llmcontract.ToolCall
 		for i, item := range pending {
-			tcs = append(tcs, ToolCall{
+			tcs = append(tcs, llmcontract.ToolCall{
 				ID:        fmt.Sprintf("ack-%d-%d", n, i),
 				Name:      ToolTodoComplete,
 				Arguments: json.RawMessage(`{"id":"` + item.ID + `"}`),
 			})
 		}
-		return &ThinkResponse{ToolCalls: tcs}, nil
+		return &llmcontract.ThinkResponse{ToolCalls: tcs}, nil
 	}}
 
 	eng, err := New(Deps{
@@ -116,7 +118,7 @@ func TestUrgentThinkPairsAllCallsAndSkipsRemainingInStep(t *testing.T) {
 
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	results := make(map[string]ToolResult)
+	results := make(map[string]llmcontract.ToolResult)
 	for _, m := range st.msgs {
 		if m.ToolResult != nil {
 			results[m.ToolResult.ToolCallID] = *m.ToolResult
@@ -147,15 +149,15 @@ func TestPreExistingTodosAndDuplicatesDoNotInterruptForegroundTool(t *testing.T)
 
 	fgOnly := foregroundOnlyPolicy(2 * time.Second)
 	ts := funcToolset{
-		specs: []ToolSpec{{Name: "ok__slow", Timeout: fgOnly}},
-		fn: func(callCtx context.Context, c ToolCall) (ToolResult, error) {
+		specs: []llmcontract.ToolSpec{{Name: "ok__slow", Timeout: fgOnly}},
+		fn: func(callCtx context.Context, c llmcontract.ToolCall) (llmcontract.ToolResult, error) {
 			close(toolStarted)
 			select {
 			case <-time.After(120 * time.Millisecond):
 				toolDoneNormal.Store(true)
-				return ToolResult{ToolCallID: c.ID, Name: c.Name, Content: "normal-ok"}, nil
+				return llmcontract.ToolResult{ToolCallID: c.ID, Name: c.Name, Content: "normal-ok"}, nil
 			case <-callCtx.Done():
-				return ToolResult{}, callCtx.Err()
+				return llmcontract.ToolResult{}, callCtx.Err()
 			}
 		},
 	}
@@ -175,26 +177,26 @@ func TestPreExistingTodosAndDuplicatesDoNotInterruptForegroundTool(t *testing.T)
 	})
 
 	var step atomic.Int32
-	model := funcModel{fn: func(_ context.Context, req ThinkRequest) (*ThinkResponse, error) {
+	model := funcModel{fn: func(_ context.Context, req llmcontract.ThinkRequest) (*llmcontract.ThinkResponse, error) {
 		n := step.Add(1)
 		if n == 1 {
-			return &ThinkResponse{ToolCalls: []ToolCall{{ID: "norm-1", Name: "ok__slow"}}}, nil
+			return &llmcontract.ThinkResponse{ToolCalls: []llmcontract.ToolCall{{ID: "norm-1", Name: "ok__slow"}}}, nil
 		}
 		for _, m := range req.Messages {
-			if m.Role == RoleUser && strings.Contains(m.Content, "arrived while idle") {
+			if m.Role == llmcontract.RoleUser && strings.Contains(m.Content, "arrived while idle") {
 				idleEventDone.Store(true)
 			}
 		}
 		pending, _ := st.ListTodos(context.Background(), TodoPending)
-		var tcs []ToolCall
+		var tcs []llmcontract.ToolCall
 		for i, item := range pending {
-			tcs = append(tcs, ToolCall{
+			tcs = append(tcs, llmcontract.ToolCall{
 				ID:        fmt.Sprintf("ack-%d-%d", n, i),
 				Name:      ToolTodoComplete,
 				Arguments: json.RawMessage(`{"id":"` + item.ID + `"}`),
 			})
 		}
-		return &ThinkResponse{ToolCalls: tcs}, nil
+		return &llmcontract.ThinkResponse{ToolCalls: tcs}, nil
 	}}
 
 	eng, err := New(Deps{
@@ -238,7 +240,7 @@ func TestPreExistingTodosAndDuplicatesDoNotInterruptForegroundTool(t *testing.T)
 
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	var normRes ToolResult
+	var normRes llmcontract.ToolResult
 	for _, m := range st.msgs {
 		if m.ToolResult != nil && m.ToolResult.ToolCallID == "norm-1" {
 			normRes = *m.ToolResult

@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"sync"
 	"time"
+
+	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
 )
 
 const (
@@ -138,7 +140,7 @@ func (m *jobManager) shutdown() {
 }
 
 // execute 按有效超时策略执行单个工具调用并保证返回结果与 tool_call_id 配对。
-func (m *jobManager) execute(ctx context.Context, call ToolCall, ts Toolset, policy ToolTimeoutPolicy) ToolResult {
+func (m *jobManager) execute(ctx context.Context, call llmcontract.ToolCall, ts Toolset, policy llmcontract.ToolTimeoutPolicy) llmcontract.ToolResult {
 	return m.executeTool(ctx, toolExecInput{
 		call:    call,
 		toolset: ts,
@@ -165,7 +167,7 @@ func (m *jobManager) executeTool(ctx context.Context, in toolExecInput) execOutc
 }
 
 // startImmediateBackground 在 fg == 0 时立即占坑落盘并转入后台执行。
-func (m *jobManager) startImmediateBackground(ctx context.Context, resolved resolvedToolCall, ts Toolset) ToolResult {
+func (m *jobManager) startImmediateBackground(ctx context.Context, resolved resolvedToolCall, ts Toolset) llmcontract.ToolResult {
 	jobCtx, jobCancel := context.WithCancel(ctx)
 	handle, err := m.startBackground(ctx, jobStartInput{
 		call:   resolved.call,
@@ -256,7 +258,7 @@ func (m *jobManager) runForegroundThenBackground(ctx context.Context, resolved r
 }
 
 // promoteToBackground 在前台定时器或突发思考触发时与前台完成互斥竞争，决定返回前台结果或后台回执。
-func (m *jobManager) promoteToBackground(ctx context.Context, attempt *execAttempt, in jobStartInput) ToolResult {
+func (m *jobManager) promoteToBackground(ctx context.Context, attempt *execAttempt, in jobStartInput) llmcontract.ToolResult {
 	attempt.mu.Lock()
 	if attempt.phase == phaseCompletedForeground {
 		res := attempt.result
@@ -331,7 +333,7 @@ func (m *jobManager) startBackground(ctx context.Context, in jobStartInput) (*jo
 }
 
 // finalizeWorkerResult 将后台执行协程的结果提交为 completed 或 failed。
-func (m *jobManager) finalizeWorkerResult(handle *jobHandle, res ToolResult) {
+func (m *jobManager) finalizeWorkerResult(handle *jobHandle, res llmcontract.ToolResult) {
 	status := JobCompleted
 	if res.IsError {
 		status = JobFailed

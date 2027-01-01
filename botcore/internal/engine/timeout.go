@@ -7,12 +7,11 @@ import (
 	"math"
 	"strings"
 	"time"
+
+	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
 )
 
 const (
-	// BackgroundTimeoutUnlimited 表示后台任务不设超时上限，直至完成或被模型取消。
-	BackgroundTimeoutUnlimited time.Duration = -1
-
 	// defaultActionTimeout 是未配置 ActionTimeout 时的默认前台超时。
 	defaultActionTimeout = 2 * time.Minute
 	// defaultExternalBackgroundTimeout 是兼容外部/MCP 工具的默认后台超时。
@@ -26,33 +25,12 @@ const (
 	paramBackgroundTimeout = "background_timeout"
 )
 
-// ToolTimeoutPolicy 声明单个工具的前后台超时默认值与上限。
-//
-// 约束规则：
-//   - 前台超时（DefaultForeground / MaxForeground）必须 >= 0，禁止 -1 及其他负数；0 表示一开始就转后台。
-//   - 后台超时（DefaultBackground / MaxBackground）必须 >= 0 或等于 [BackgroundTimeoutUnlimited]（-1）；
-//     0 表示不允许转后台，-1 表示不限时直至完成或取消。
-//   - DefaultForeground 与 DefaultBackground 不能同时为 0。
-//   - 默认值不能超过对应上限；仅当 MaxBackground 为 -1 时，DefaultBackground 或模型覆盖值才允许为 -1。
-//   - 幂等约定：后台超时为 0（禁止转后台）且有副作用的工具必须自行保证幂等（例如使用去重 ID），
-//     因为前台超时或突发思考取消时引擎不等待协程退出，结果会标注「副作用不确定」。
-type ToolTimeoutPolicy struct {
-	// DefaultForeground 是未覆盖时的默认前台等待时长；0 表示立即转后台。
-	DefaultForeground time.Duration `json:"default_foreground"`
-	// MaxForeground 是允许模型覆盖的前台超时上限。
-	MaxForeground time.Duration `json:"max_foreground"`
-	// DefaultBackground 是未覆盖时的默认后台运行时长；0 表示禁止转后台，-1 表示不限时。
-	DefaultBackground time.Duration `json:"default_background"`
-	// MaxBackground 是允许模型覆盖的后台超时上限；0 表示禁止转后台，-1 表示不限时。
-	MaxBackground time.Duration `json:"max_background"`
-}
-
-// ValidateToolTimeoutPolicy 校验 [ToolTimeoutPolicy] 是否满足所有前后台超时约束。
-func ValidateToolTimeoutPolicy(p ToolTimeoutPolicy) error {
+// ValidateToolTimeoutPolicy 校验 [llmcontract.ToolTimeoutPolicy] 是否满足所有前后台超时约束。
+func ValidateToolTimeoutPolicy(p llmcontract.ToolTimeoutPolicy) error {
 	if p.DefaultForeground < 0 || p.MaxForeground < 0 {
 		return fmt.Errorf("%w: foreground timeout must be >= 0", ErrInvalidConfig)
 	}
-	if p.DefaultBackground < BackgroundTimeoutUnlimited || p.MaxBackground < BackgroundTimeoutUnlimited {
+	if p.DefaultBackground < llmcontract.BackgroundTimeoutUnlimited || p.MaxBackground < llmcontract.BackgroundTimeoutUnlimited {
 		return fmt.Errorf("%w: background timeout must be >= 0 or -1", ErrInvalidConfig)
 	}
 	if p.DefaultForeground == 0 && p.DefaultBackground == 0 {
@@ -68,8 +46,8 @@ func ValidateToolTimeoutPolicy(p ToolTimeoutPolicy) error {
 }
 
 // foregroundOnlyPolicy 构造仅允许前台执行的工具超时策略。
-func foregroundOnlyPolicy(fg time.Duration) *ToolTimeoutPolicy {
-	return &ToolTimeoutPolicy{
+func foregroundOnlyPolicy(fg time.Duration) *llmcontract.ToolTimeoutPolicy {
+	return &llmcontract.ToolTimeoutPolicy{
 		DefaultForeground: fg,
 		MaxForeground:     fg,
 		DefaultBackground: 0,
@@ -80,7 +58,7 @@ func foregroundOnlyPolicy(fg time.Duration) *ToolTimeoutPolicy {
 // defaultExternalToolPolicy 基于 ActionTimeout 生成未声明策略的外部/MCP 工具兼容默认值。
 //
 // ActionTimeout 继续作为前台默认与上限；后台默认 10 分钟、上限 30 分钟（不小于前台超时）。
-func defaultExternalToolPolicy(actionTimeout time.Duration) ToolTimeoutPolicy {
+func defaultExternalToolPolicy(actionTimeout time.Duration) llmcontract.ToolTimeoutPolicy {
 	bgDef := defaultExternalBackgroundTimeout
 	if actionTimeout > bgDef {
 		bgDef = actionTimeout
@@ -89,7 +67,7 @@ func defaultExternalToolPolicy(actionTimeout time.Duration) ToolTimeoutPolicy {
 	if bgDef > bgMax {
 		bgMax = bgDef
 	}
-	return ToolTimeoutPolicy{
+	return llmcontract.ToolTimeoutPolicy{
 		DefaultForeground: actionTimeout,
 		MaxForeground:     actionTimeout,
 		DefaultBackground: bgDef,
@@ -99,10 +77,10 @@ func defaultExternalToolPolicy(actionTimeout time.Duration) ToolTimeoutPolicy {
 
 // bgExceeds 判断后台超时 value 是否超过上限 max（-1 视为无穷大）。
 func bgExceeds(value, maxVal time.Duration) bool {
-	if maxVal == BackgroundTimeoutUnlimited {
+	if maxVal == llmcontract.BackgroundTimeoutUnlimited {
 		return false
 	}
-	if value == BackgroundTimeoutUnlimited {
+	if value == llmcontract.BackgroundTimeoutUnlimited {
 		return true
 	}
 	return value > maxVal
@@ -110,7 +88,7 @@ func bgExceeds(value, maxVal time.Duration) bool {
 
 // formatTimeoutValue 把后台超时时长格式化为可读文本。
 func formatTimeoutValue(d time.Duration) string {
-	if d == BackgroundTimeoutUnlimited {
+	if d == llmcontract.BackgroundTimeoutUnlimited {
 		return "unlimited(-1)"
 	}
 	return d.String()
@@ -118,7 +96,7 @@ func formatTimeoutValue(d time.Duration) string {
 
 // formatTimeoutLimit 把后台超时上限格式化为可读文本。
 func formatTimeoutLimit(d time.Duration) string {
-	if d == BackgroundTimeoutUnlimited {
+	if d == llmcontract.BackgroundTimeoutUnlimited {
 		return "unlimited(-1)"
 	}
 	if d == 0 {
@@ -130,7 +108,7 @@ func formatTimeoutLimit(d time.Duration) string {
 // resolvedToolCall 保存解析并剥离超时控制参数后的调用与有效超时。
 type resolvedToolCall struct {
 	// call 是已剥离 foreground_timeout / background_timeout 的干净工具调用。
-	call ToolCall
+	call llmcontract.ToolCall
 	// fg 是本次生效的前台超时时长（>=0）。
 	fg time.Duration
 	// bg 是本次生效的后台超时时长（>=0 或 -1）。
@@ -141,7 +119,7 @@ type resolvedToolCall struct {
 //
 // 若工具自身的 InputSchema 已定义 foreground_timeout 或 background_timeout，该字段视为工具自己的参数，
 // 不作为引擎控制字段解析或剥离。校验通过后，会将控制字段从传给底层工具的 JSON 参数中剥离。
-func resolveToolCall(call ToolCall, spec ToolSpec, policy ToolTimeoutPolicy) (resolvedToolCall, error) {
+func resolveToolCall(call llmcontract.ToolCall, spec llmcontract.ToolSpec, policy llmcontract.ToolTimeoutPolicy) (resolvedToolCall, error) {
 	out := resolvedToolCall{
 		call: call,
 		fg:   policy.DefaultForeground,
@@ -192,7 +170,7 @@ func resolveToolCall(call ToolCall, spec ToolSpec, policy ToolTimeoutPolicy) (re
 }
 
 // extractForegroundOverride 提取、剥离并校验可选的前台超时覆盖值。
-func extractForegroundOverride(obj map[string]json.RawMessage, policy ToolTimeoutPolicy) (fg time.Duration, changed bool, err error) {
+func extractForegroundOverride(obj map[string]json.RawMessage, policy llmcontract.ToolTimeoutPolicy) (fg time.Duration, changed bool, err error) {
 	raw, ok := obj[paramForegroundTimeout]
 	if !ok {
 		return policy.DefaultForeground, false, nil
@@ -215,7 +193,7 @@ func extractForegroundOverride(obj map[string]json.RawMessage, policy ToolTimeou
 }
 
 // extractBackgroundOverride 提取、剥离并校验可选的后台超时覆盖值。
-func extractBackgroundOverride(obj map[string]json.RawMessage, policy ToolTimeoutPolicy) (bg time.Duration, changed bool, err error) {
+func extractBackgroundOverride(obj map[string]json.RawMessage, policy llmcontract.ToolTimeoutPolicy) (bg time.Duration, changed bool, err error) {
 	raw, ok := obj[paramBackgroundTimeout]
 	if !ok {
 		return policy.DefaultBackground, false, nil
@@ -228,7 +206,7 @@ func extractBackgroundOverride(obj map[string]json.RawMessage, policy ToolTimeou
 	if err != nil {
 		return 0, true, fmt.Errorf("invalid %s: %w", paramBackgroundTimeout, err)
 	}
-	if d < BackgroundTimeoutUnlimited {
+	if d < llmcontract.BackgroundTimeoutUnlimited {
 		return 0, true, fmt.Errorf("%s must be >= 0 or -1 (got %s)", paramBackgroundTimeout, d)
 	}
 	if bgExceeds(d, policy.MaxBackground) {
@@ -253,7 +231,7 @@ func parseTimeoutValue(raw json.RawMessage) (time.Duration, error) {
 		case "0":
 			return 0, nil
 		case "-1":
-			return BackgroundTimeoutUnlimited, nil
+			return llmcontract.BackgroundTimeoutUnlimited, nil
 		}
 		d, err := time.ParseDuration(s)
 		if err != nil {
@@ -275,7 +253,7 @@ func parseTimeoutValue(raw json.RawMessage) (time.Duration, error) {
 		return 0, nil
 	}
 	if secs == -1 {
-		return BackgroundTimeoutUnlimited, nil
+		return llmcontract.BackgroundTimeoutUnlimited, nil
 	}
 	if secs < 0 {
 		return 0, fmt.Errorf("negative seconds %v not allowed (use -1 for unlimited background)", secs)
@@ -310,7 +288,7 @@ func isJSONNull(raw json.RawMessage) bool {
 // injectTimeoutSchema 在工具 InputSchema 中补充引擎支持的超时覆盖参数说明。
 //
 // 不修改原始 InputSchema 切片；仅在 MaxBackground != 0 时注入 background_timeout。
-func injectTimeoutSchema(spec ToolSpec, policy ToolTimeoutPolicy) ToolSpec {
+func injectTimeoutSchema(spec llmcontract.ToolSpec, policy llmcontract.ToolTimeoutPolicy) llmcontract.ToolSpec {
 	schema := map[string]any{"type": "object", "properties": map[string]any{}}
 	if len(spec.InputSchema) > 0 {
 		var parsed map[string]any
