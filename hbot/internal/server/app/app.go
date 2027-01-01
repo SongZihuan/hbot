@@ -2,8 +2,6 @@ package app
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -15,9 +13,7 @@ import (
 	"github.com/SongZihuan/hbot/botcore"
 	"github.com/SongZihuan/hbot/hbot/internal/server/bots"
 	"github.com/SongZihuan/hbot/hbot/internal/server/config"
-	"github.com/SongZihuan/hbot/irc"
 	"github.com/SongZihuan/hbot/secret"
-	"github.com/SongZihuan/hbot/telegram"
 )
 
 // Version is injected at build time or defaults to dev.
@@ -51,6 +47,7 @@ type App struct {
 	mu      sync.Mutex
 	runCtx  context.Context
 	botCfgs map[string]config.BotConfig
+	failed  map[string]string // 启动失败的 bot_id -> 原因；成功启动后删除
 	started bool
 	stopped bool
 }
@@ -143,6 +140,7 @@ func New(opts RunOptions) (*App, error) {
 		mgr:     bots.NewManager(),
 		logger:  logger,
 		botCfgs: botCfgs,
+		failed:  make(map[string]string),
 	}, nil
 }
 
@@ -151,154 +149,6 @@ func (a *App) Config() *config.Config { return a.cfg }
 
 // Secrets returns the opened encrypted SQLite secret store.
 func (a *App) Secrets() *secret.Service { return a.secrets }
-
-func (a *App) buildBotInstance(bc config.BotConfig) (*botcore.Instance, error) {
-	llmCfg, err := buildLLMConfig(a.secrets, bc.ID, bc.LLM)
-	if err != nil {
-		return nil, fmt.Errorf("app: bot %q llm credential (%s): %w", bc.ID, bc.LLM.SecretScope, err)
-	}
-	pollInterval := 2 * time.Second
-	if bc.PollInterval != "" {
-		if d, err := time.ParseDuration(bc.PollInterval); err == nil {
-			pollInterval = d
-		}
-	}
-
-	opts := []botcore.Option{
-		botcore.WithLogger(a.logger),
-	}
-	botDir := a.cfg.BotDir(bc.ID)
-
-	for _, ep := range bc.Endpoints {
-		epCfg := botcore.EndpointConfig{
-			ID:      ep.ID,
-			Kind:    botcore.EndpointKind(ep.Kind),
-			URL:     ep.URL,
-			Command: ep.Command,
-			Args:    ep.Args,
-		}
-		if ep.SecretScope != "" {
-			inj, err := a.secrets.HeaderInjector(bc.ID, ep.SecretScope, ep.AuthHeader)
-			if err != nil {
-				return nil, fmt.Errorf("app: bot %q endpoint %q credential (%s): %w", bc.ID, ep.ID, ep.SecretScope, err)
-			}
-			epCfg.AuthInjector = inj
-		}
-		opts = append(opts, botcore.WithEndpoint(epCfg))
-	}
-
-	if bc.Telegram.Enabled {
-		tgToken, err := a.secrets.Get(bc.ID, bc.Telegram.SecretScope)
-		if err != nil {
-			return nil, fmt.Errorf("app: bot %q telegram credential (%s): %w", bc.ID, bc.Telegram.SecretScope, err)
-		}
-		tgSvc, err := telegram.NewService(telegram.Config{
-			BotToken:       tgToken,
-			AllowedChatIDs: bc.Telegram.AllowedChatIDs,
-			APIBaseURL:     bc.Telegram.APIBaseURL,
-			Logger:         a.logger,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("app: bot %q init telegram: %w", bc.ID, err)
-		}
-		tgSrv, err := telegram.NewServer(tgSvc)
-		if err != nil {
-			return nil, fmt.Errorf("app: bot %q init telegram mcp: %w", bc.ID, err)
-		}
-		opts = append(opts, botcore.WithEmbeddedMCP("telegram", tgSrv))
-	}
-
-	if bc.IRC.Enabled {
-		ircOpt, err := a.ircOption(bc)
-		if err != nil {
-			return nil, err
-		}
-		opts = append(opts, ircOpt)
-	}
-
-	inst, err := botcore.New(botcore.Config{
-		BotID:              bc.ID,
-		DataDir:            botDir,
-		SystemPrompt:       bc.SystemPrompt,
-		MaxSteps:           bc.MaxSteps,
-		MaxTokens:          bc.MaxTokens,
-		TimelineLimit:      bc.TimelineLimit,
-		CompactThreshold:   bc.CompactThreshold,
-		PollInterval:       pollInterval,
-		LLM:                llmCfg,
-		EventLogDisabled:   bc.EventLogDisabled,
-		EventLogRetainDays: bc.EventLogRetainDays,
-		EventLogSecrets:    secretValues(a.secrets, bc.ID),
-	}, opts...)
-	if err != nil {
-		return nil, fmt.Errorf("app: create bot %q: %w", bc.ID, err)
-	}
-	a.logger.Info("app: bot configured",
-		"bot_id", bc.ID,
-		"provider", llmCfg.Provider,
-		"model", llmCfg.Model,
-		"telegram", bc.Telegram.Enabled,
-		"irc", bc.IRC.Enabled,
-		"endpoints", len(bc.Endpoints),
-	)
-	return inst, nil
-}
-
-// ircOption 按 bot 配置装配内嵌 IRC MCP。密码缺失时按无密码连接本机服务器。
-func (a *App) ircOption(bc config.BotConfig) (botcore.Option, error) {
-	password, err := a.secrets.Get(bc.ID, bc.IRC.SecretScope)
-	if err != nil && !errors.Is(err, secret.ErrNotFound) {
-		return nil, fmt.Errorf("app: bot %q irc credential (%s): %w", bc.ID, bc.IRC.SecretScope, err)
-	}
-	if errors.Is(err, secret.ErrNotFound) {
-		password = ""
-	}
-	svc, err := irc.NewService(irc.Config{
-		Addr:     bc.IRC.Addr,
-		Nick:     bc.IRC.Nick,
-		Password: password,
-		UseTLS:   bc.IRC.TLS,
-		Logger:   a.logger,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("app: bot %q init irc: %w", bc.ID, err)
-	}
-	srv, err := irc.NewServer(svc)
-	if err != nil {
-		return nil, fmt.Errorf("app: bot %q init irc mcp: %w", bc.ID, err)
-	}
-	return botcore.WithEmbeddedMCP("irc", srv), nil
-}
-
-// Start registers and starts all configured bots under ctx.
-func (a *App) Start(ctx context.Context) error {
-	a.mu.Lock()
-	if a.started || a.stopped {
-		a.mu.Unlock()
-		return fmt.Errorf("app: already started or stopped")
-	}
-	a.started = true
-	a.runCtx = ctx
-	a.mu.Unlock()
-
-	for _, bc := range a.cfg.Bots {
-		inst, err := a.buildBotInstance(bc)
-		if err != nil {
-			_ = a.mgr.StopAll()
-			return err
-		}
-		if err := a.mgr.Register(bc.ID, a.cfg.BotDir(bc.ID), inst); err != nil {
-			_ = inst.Close()
-			_ = a.mgr.StopAll()
-			return err
-		}
-	}
-	if err := a.mgr.StartAll(ctx); err != nil {
-		_ = a.mgr.StopAll()
-		return err
-	}
-	return nil
-}
 
 // Stop stops all running bots and closes the secret store.
 func (a *App) Stop() error {
@@ -321,7 +171,10 @@ func (a *App) Stop() error {
 // ListIDs returns sorted IDs of currently running/registered bots.
 func (a *App) ListIDs() []string { return a.mgr.ListIDs() }
 
-// ListBots returns configured bots merged with their live runtime status.
+// ListBots 返回配置中的 Bot，并合并运行状态或启动失败原因。
+//
+// 未注册且没有失败记录的 Bot 显示为 stopped。启动失败的 Bot 显示为 failed，
+// LastError 为记录的原因，可供 Ops /v1/ops/status 与 /v1/ops/bots 查询。
 func (a *App) ListBots() []BotInfo {
 	live := make(map[string]bots.BotStatus)
 	for _, st := range a.mgr.Statuses() {
@@ -339,76 +192,13 @@ func (a *App) ListBots() []BotInfo {
 			info.State = st.State
 			info.StartedAt = st.StartedAt
 			info.LastError = st.LastError
+		} else if reason, failed := a.botFailure(bc.ID); failed {
+			info.State = botStateFailed
+			info.LastError = reason
 		}
 		out = append(out, info)
 	}
 	return out
-}
-
-func (a *App) lookupBotConfig(id string) (config.BotConfig, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	bc, ok := a.botCfgs[id]
-	if !ok {
-		return config.BotConfig{}, fmt.Errorf("app: unknown bot %q", id)
-	}
-	return bc, nil
-}
-
-// StartBot builds (using latest secrets) and starts a single configured bot.
-func (a *App) StartBot(id string) error {
-	bc, err := a.lookupBotConfig(id)
-	if err != nil {
-		return err
-	}
-	if a.mgr.IsRunning(id) {
-		return nil
-	}
-	a.mu.Lock()
-	runCtx := a.runCtx
-	stopped := a.stopped
-	a.mu.Unlock()
-	if stopped {
-		return fmt.Errorf("app: server is stopping")
-	}
-	if runCtx == nil {
-		runCtx = context.Background()
-	}
-	// Clear any stale stopped/errored entry before re-registering.
-	_ = a.mgr.Stop(id)
-
-	inst, err := a.buildBotInstance(bc)
-	if err != nil {
-		return err
-	}
-	if err := a.mgr.Register(bc.ID, a.cfg.BotDir(bc.ID), inst); err != nil {
-		_ = inst.Close()
-		return err
-	}
-	if err := a.mgr.Start(runCtx, bc.ID); err != nil {
-		_ = a.mgr.Stop(bc.ID)
-		return err
-	}
-	return nil
-}
-
-// StopBot stops a single bot instance without affecting sibling bots.
-func (a *App) StopBot(id string) error {
-	if _, err := a.lookupBotConfig(id); err != nil {
-		return err
-	}
-	return a.mgr.Stop(id)
-}
-
-// RestartBot stops a single bot and starts a fresh instance with latest secrets.
-func (a *App) RestartBot(id string) error {
-	if _, err := a.lookupBotConfig(id); err != nil {
-		return err
-	}
-	if err := a.mgr.Stop(id); err != nil {
-		return err
-	}
-	return a.StartBot(id)
 }
 
 // ExportBotBundle streams a bot's light state bundle to w. If the bot is running,

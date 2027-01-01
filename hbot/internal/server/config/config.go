@@ -291,9 +291,7 @@ func (c *Config) Validate() error {
 	if strings.TrimSpace(c.HomeDir) == "" {
 		return errors.New("config: home_dir is required")
 	}
-	if len(c.Bots) == 0 {
-		return errors.New("config: at least one bot must be configured")
-	}
+	// 允许 bots 为空：Server 与 Ops 仍可独立启动，后续再注入单个 Bot。
 	c.Server.OpsAddr = strings.TrimSpace(c.Server.OpsAddr)
 	seen := make(map[string]struct{}, len(c.Bots))
 	for i := range c.Bots {
