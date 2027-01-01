@@ -27,6 +27,26 @@ func waitUntil(t *testing.T, timeout time.Duration, cond func() bool, msg string
 	t.Fatal(msg)
 }
 
+type stubTodoStore struct {
+	storecontract.TodoStore
+	mu   sync.Mutex
+	seen map[string]bool
+}
+
+func (s *stubTodoStore) EnqueueObservation(_ context.Context, obs storecontract.ObservationRecord) (storecontract.TodoItem, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.seen == nil {
+		s.seen = make(map[string]bool)
+	}
+	key := obs.EndpointID + "\x00" + obs.EventID
+	if s.seen[key] {
+		return storecontract.TodoItem{}, false, nil
+	}
+	s.seen[key] = true
+	return storecontract.TodoItem{ID: "T1", Source: obs.EndpointID, EventID: obs.EventID, Title: obs.Text}, true, nil
+}
+
 func TestForegroundCompletionAndTimeoutOverrides(t *testing.T) {
 	ctx := context.Background()
 	js := job.NewMemStore(nil)
@@ -163,8 +183,9 @@ func TestBackgroundTimeoutStartsFromHandoff(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			js := job.NewMemStore(nil)
-			jm := job.New(js, job.Options{MaxJobs: 4})
+			js := job.NewMemStore(&stubTodoStore{})
+			var wakes atomic.Int32
+			jm := job.New(js, job.Options{MaxJobs: 4, Wake: func() { wakes.Add(1) }})
 
 			var cancelled atomic.Bool
 			p := tc.policy
@@ -195,6 +216,9 @@ func TestBackgroundTimeoutStartsFromHandoff(t *testing.T) {
 					t.Fatalf("expected foreground timeout error with uncertain side effects, got %+v", res)
 				}
 				waitUntil(t, time.Second, cancelled.Load, "expected tool context cancelled on foreground timeout when bg=0")
+				if got := wakes.Load(); got != 0 {
+					t.Fatalf("expected no wake callback on foreground-only timeout, got %d", got)
+				}
 				return
 			}
 
@@ -203,8 +227,11 @@ func TestBackgroundTimeoutStartsFromHandoff(t *testing.T) {
 			}
 			waitUntil(t, 2*time.Second, func() bool {
 				j, _ := js.GetJob(ctx, "J1")
-				return j.Status != storecontract.JobRunning
-			}, "expected J1 finished")
+				return j.Status != storecontract.JobRunning && wakes.Load() > 0
+			}, "expected J1 finished and wake callback invoked")
+			if got := wakes.Load(); got != 1 {
+				t.Fatalf("expected wake callback called once, got %d", got)
+			}
 			j, _ := js.GetJob(ctx, "J1")
 			if j.Status != tc.expectJobStatus || !strings.Contains(j.Result, tc.expectResultText) {
 				t.Fatalf("unexpected job state: got %+v want status=%s result contains %q", j, tc.expectJobStatus, tc.expectResultText)
@@ -344,5 +371,31 @@ func TestBackgroundConcurrencyLimitAndRaceFreeSlotAccounting(t *testing.T) {
 	}).Result
 	if rAfter.IsError || !strings.Contains(rAfter.Content, `"status":"running"`) {
 		t.Fatalf("expected slot available after completion, got %+v", rAfter)
+	}
+}
+
+func TestRecoverInterruptedInvokesWakeCallbackOnce(t *testing.T) {
+	ctx := context.Background()
+	js := job.NewMemStore(&stubTodoStore{})
+	if _, err := js.CreateJob(ctx, storecontract.JobCreateInput{
+		ToolCallID: "rc1",
+		ToolName:   "slow__op",
+	}); err != nil {
+		t.Fatalf("create running job: %v", err)
+	}
+	var wakes atomic.Int32
+	jm := job.New(js, job.Options{MaxJobs: 2, Wake: func() { wakes.Add(1) }})
+
+	if _, err := jm.RecoverInterrupted(ctx); err != nil {
+		t.Fatalf("first recover: %v", err)
+	}
+	if got := wakes.Load(); got != 1 {
+		t.Fatalf("expected wake callback called once after first recover, got %d", got)
+	}
+	if _, err := jm.RecoverInterrupted(ctx); err != nil {
+		t.Fatalf("second recover: %v", err)
+	}
+	if got := wakes.Load(); got != 1 {
+		t.Fatalf("expected wake callback remain once after second recover, got %d", got)
 	}
 }

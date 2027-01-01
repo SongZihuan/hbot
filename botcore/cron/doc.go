@@ -1,7 +1,7 @@
 // Package cron 负责持久化定时唤醒的后台调度协程、内置 cron__* 工具集与内存回退存储。
 //
 // 本包仅依赖 common/llm、common/store 两个契约包与 Go 标准库，不依赖其他领域包或根包。
-// 定时协程只负责在到点时调用 [storecontract.CronStore.FireDueCrons]、记录触发事件并通过标准库通道通知上层唤醒，
+// 定时协程只负责在到点时调用 [storecontract.CronStore.FireDueCrons]、记录触发事件并通过 [Options.Wake] 回调同步通知上层唤醒，
 // 不回头读取 todo。
 //
 // 推荐阅读顺序：

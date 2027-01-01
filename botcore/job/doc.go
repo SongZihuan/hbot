@@ -2,7 +2,7 @@
 // 内置 job__* 工具集与内存回退存储。
 //
 // 本包仅依赖 common/llm、common/store 两个契约包与 Go 标准库，不依赖其他领域包或根包。
-// 任务状态变化经 [Options.Events] 写出，完成或中断事件写入待办后经 [Options.WakeCh] 唤醒上层主循环，
+// 任务状态变化经 [Options.Events] 写出，完成或中断事件写入待办后经 [Options.Wake] 回调同步唤醒上层主循环，
 // 不回头读取 todo。
 //
 // 推荐阅读顺序：
