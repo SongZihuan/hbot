@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"strings"
 
 	yamlv3 "gopkg.in/yaml.v3"
@@ -100,27 +101,35 @@ type EndpointConfig struct {
 	Env map[string]string `yaml:"env,omitempty"`
 }
 
-// ParseBotYAML 严格解析一份 Bot 定义 YAML 并校验基础字段与 `${secret.名称}` 位置。
+// ParseBotYAML 严格解析一份 Bot 定义 YAML 并校验基础字段、标量类型与 `${secret.名称}` 位置。
 //
 // 解析要求：
 //   - 使用 `yaml.v3` 严格模式（KnownFields）：未知字段及已删除的旧字段（如 `secret_scope`、`auth_header`）会被拒绝。
-//   - 数字字段必须是 YAML 数字类型，带引号的字符串数字会被拒绝。
+//   - 检查 YAML 节点 tag：整数字段拒绝小数或字符串，字符串字段（含 headers/env 值）拒绝数字、布尔等非字符串标量。
 //   - 只接受单个 YAML 文档。
 //   - expectID 非空时必须与定义中的 `id` 一致（定义省略 `id` 时回填 expectID）。
 func ParseBotYAML(raw []byte, expectID string) (BotConfig, error) {
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return BotConfig{}, errors.New("config: empty bot definition")
 	}
-	dec := yamlv3.NewDecoder(bytes.NewReader(raw))
-	dec.KnownFields(true)
-
-	var bc BotConfig
-	if err := dec.Decode(&bc); err != nil {
+	nodeDec := yamlv3.NewDecoder(bytes.NewReader(raw))
+	var doc yamlv3.Node
+	if err := nodeDec.Decode(&doc); err != nil {
 		return BotConfig{}, fmt.Errorf("config: parse bot definition: %w", err)
 	}
 	var extra any
-	if err := dec.Decode(&extra); err != io.EOF {
+	if err := nodeDec.Decode(&extra); err != io.EOF {
 		return BotConfig{}, errors.New("config: bot definition must contain a single YAML document")
+	}
+	if err := validateYAMLNode("bot", &doc, reflect.TypeOf(BotConfig{})); err != nil {
+		return BotConfig{}, fmt.Errorf("config: parse bot definition: %w", err)
+	}
+
+	dec := yamlv3.NewDecoder(bytes.NewReader(raw))
+	dec.KnownFields(true)
+	var bc BotConfig
+	if err := dec.Decode(&bc); err != nil {
+		return BotConfig{}, fmt.Errorf("config: parse bot definition: %w", err)
 	}
 	expectID = strings.TrimSpace(expectID)
 	if strings.TrimSpace(bc.ID) == "" && expectID != "" {
@@ -136,6 +145,118 @@ func ParseBotYAML(raw []byte, expectID string) (BotConfig, error) {
 		return BotConfig{}, err
 	}
 	return bc, nil
+}
+
+// validateYAMLNode 递归校验 YAML 节点 tag 是否与目标 Go 类型严格匹配。
+func validateYAMLNode(path string, node *yamlv3.Node, target reflect.Type) error {
+	if node == nil {
+		return nil
+	}
+	if node.Kind == yamlv3.DocumentNode {
+		if len(node.Content) == 0 {
+			return nil
+		}
+		return validateYAMLNode(path, node.Content[0], target)
+	}
+	if node.Kind == yamlv3.AliasNode {
+		return validateYAMLNode(path, node.Alias, target)
+	}
+	switch target.Kind() {
+	case reflect.String:
+		return expectScalarTag(path, node, "!!str")
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return expectScalarTag(path, node, "!!int")
+	case reflect.Bool:
+		return expectScalarTag(path, node, "!!bool")
+	case reflect.Slice:
+		return validateYAMLSeq(path, node, target.Elem())
+	case reflect.Map:
+		return validateYAMLMap(path, node, target)
+	case reflect.Struct:
+		return validateYAMLStruct(path, node, target)
+	default:
+		return nil
+	}
+}
+
+// expectScalarTag 要求 node 为标量节点且 ShortTag 精确等于 wantTag。
+func expectScalarTag(path string, node *yamlv3.Node, wantTag string) error {
+	if node.Kind != yamlv3.ScalarNode || node.ShortTag() != wantTag {
+		return fmt.Errorf("%s must be %s, got %s", path, wantTag, node.ShortTag())
+	}
+	return nil
+}
+
+// validateYAMLSeq 校验 YAML 序列元素类型；显式 `null` 视为空切片。
+func validateYAMLSeq(path string, node *yamlv3.Node, elemType reflect.Type) error {
+	if node.Kind == yamlv3.ScalarNode && node.ShortTag() == "!!null" {
+		return nil
+	}
+	if node.Kind != yamlv3.SequenceNode {
+		return fmt.Errorf("%s must be a sequence, got %s", path, node.ShortTag())
+	}
+	for i, item := range node.Content {
+		if err := validateYAMLNode(fmt.Sprintf("%s[%d]", path, i), item, elemType); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateYAMLMap 校验 YAML 映射键值类型；显式 `null` 视为空映射。
+func validateYAMLMap(path string, node *yamlv3.Node, target reflect.Type) error {
+	if node.Kind == yamlv3.ScalarNode && node.ShortTag() == "!!null" {
+		return nil
+	}
+	if node.Kind != yamlv3.MappingNode {
+		return fmt.Errorf("%s must be a mapping, got %s", path, node.ShortTag())
+	}
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		kNode, vNode := node.Content[i], node.Content[i+1]
+		if err := validateYAMLNode(path+" key", kNode, target.Key()); err != nil {
+			return err
+		}
+		if err := validateYAMLNode(fmt.Sprintf("%s[%s]", path, kNode.Value), vNode, target.Elem()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateYAMLStruct 校验 YAML 映射字段类型；未知字段留给 KnownFields 解码器统一报错。
+func validateYAMLStruct(path string, node *yamlv3.Node, target reflect.Type) error {
+	if node.Kind == yamlv3.ScalarNode && node.ShortTag() == "!!null" {
+		return nil
+	}
+	if node.Kind != yamlv3.MappingNode {
+		return fmt.Errorf("%s must be a mapping, got %s", path, node.ShortTag())
+	}
+	fields := yamlStructFields(target)
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		kNode, vNode := node.Content[i], node.Content[i+1]
+		ft, ok := fields[kNode.Value]
+		if !ok {
+			continue
+		}
+		if err := validateYAMLNode(path+"."+kNode.Value, vNode, ft); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// yamlStructFields 按 `yaml` 标签收集结构体导出字段名与类型映射。
+func yamlStructFields(target reflect.Type) map[string]reflect.Type {
+	out := make(map[string]reflect.Type, target.NumField())
+	for i := 0; i < target.NumField(); i++ {
+		f := target.Field(i)
+		tag := strings.Split(f.Tag.Get("yaml"), ",")[0]
+		if tag == "" || tag == "-" {
+			continue
+		}
+		out[tag] = f.Type
+	}
+	return out
 }
 
 // MarshalBotYAML 把 Bot 定义编码为 YAML，保留 `${secret.名称}` 引用原文。

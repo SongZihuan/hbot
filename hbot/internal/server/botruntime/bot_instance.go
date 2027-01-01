@@ -51,6 +51,19 @@ func buildLLMConfig(s *secret.Service, botID string, lc config.LLMConfig) (botco
 	} else if strings.TrimSpace(val) == "" {
 		return botcore.LLMConfig{}, fmt.Errorf("resolved llm.api_key is empty")
 	}
+	baseURL := strings.TrimSpace(lc.BaseURL)
+	if baseURL == "" {
+		switch provider {
+		case "openai":
+			baseURL = "https://api.openai.com"
+		case "anthropic":
+			baseURL = "https://api.anthropic.com"
+		}
+	}
+	origin, err := parseURLOrigin(baseURL)
+	if err != nil {
+		return botcore.LLMConfig{}, err
+	}
 	header, prefix := "Authorization", "Bearer "
 	if provider == "anthropic" {
 		header, prefix = "X-Api-Key", ""
@@ -62,6 +75,7 @@ func buildLLMConfig(s *secret.Service, botID string, lc config.LLMConfig) (botco
 		WireMode:  lc.WireMode,
 		MaxTokens: lc.MaxTokens,
 		AuthInjector: &llmAuthInjector{
+			origin:  origin,
 			header:  header,
 			prefix:  prefix,
 			tmpl:    lc.APIKey,
@@ -123,9 +137,9 @@ func (r *Runtime) buildBotInstance(bc config.BotConfig) (*botcore.Instance, erro
 		CompactThreshold:   bc.CompactThreshold,
 		PollInterval:       pollInterval,
 		LLM:                llmCfg,
-		EventLogDisabled:   bc.EventLogDisabled,
-		EventLogRetainDays: bc.EventLogRetainDays,
-		EventLogSecrets:    secretValues(r.secrets, bc.ID),
+		EventLogDisabled:    bc.EventLogDisabled,
+		EventLogRetainDays:  bc.EventLogRetainDays,
+		EventLogSecretsFunc: func() []string { return secretValues(r.secrets, bc.ID) },
 	}, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("botruntime: create bot %q: %w", bc.ID, err)

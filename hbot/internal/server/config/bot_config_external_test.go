@@ -8,15 +8,97 @@ import (
 	"github.com/SongZihuan/hbot/hbot/internal/server/config"
 )
 
-func TestParseBotYAMLRejectsQuotedNumber(t *testing.T) {
-	raw := `id: demo
-max_tokens: "4096"
-llm:
-  provider: openai
-  model: gpt-4o-mini
-`
-	if _, err := config.ParseBotYAML([]byte(raw), "demo"); err == nil {
-		t.Fatal("expected quoted number to be rejected")
+func TestParseBotYAMLRejectsInvalidScalarTypes(t *testing.T) {
+	cases := []struct {
+		name string
+		yaml string
+	}{
+		{
+			name: "quoted integer",
+			yaml: "id: demo\nmax_tokens: \"4096\"\nllm:\n  provider: openai\n  model: gpt-4o-mini\n",
+		},
+		{
+			name: "float integer with zero fraction",
+			yaml: "id: demo\nmax_tokens: 4096.0\nllm:\n  provider: openai\n  model: gpt-4o-mini\n",
+		},
+		{
+			name: "float integer with fraction",
+			yaml: "id: demo\nllm:\n  provider: openai\n  model: gpt-4o-mini\n  max_tokens: 100.5\n",
+		},
+		{
+			name: "int in header value",
+			yaml: "id: demo\nllm:\n  provider: openai\n  model: gpt-4o-mini\nendpoints:\n  - id: h\n    kind: http\n    url: http://127.0.0.1:9000\n    headers:\n      X-Num: 123\n",
+		},
+		{
+			name: "bool in env value",
+			yaml: "id: demo\nllm:\n  provider: openai\n  model: gpt-4o-mini\nendpoints:\n  - id: s\n    kind: stdio\n    command: echo\n    env:\n      DEBUG: true\n",
+		},
+		{
+			name: "null in env value",
+			yaml: "id: demo\nllm:\n  provider: openai\n  model: gpt-4o-mini\nendpoints:\n  - id: s\n    kind: stdio\n    command: echo\n    env:\n      EMPTY: null\n",
+		},
+		{
+			name: "int in args",
+			yaml: "id: demo\nllm:\n  provider: openai\n  model: gpt-4o-mini\nendpoints:\n  - id: s\n    kind: stdio\n    command: echo\n    args:\n      - 42\n",
+		},
+		{
+			name: "bool in system_prompt",
+			yaml: "id: demo\nsystem_prompt: true\nllm:\n  provider: openai\n  model: gpt-4o-mini\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := config.ParseBotYAML([]byte(tc.yaml), "demo"); err == nil {
+				t.Fatalf("expected %s to be rejected", tc.name)
+			}
+		})
+	}
+}
+
+func TestParseBotYAMLRejectsPlaintextCredentialsAndMismatchedEndpointFields(t *testing.T) {
+	cases := []struct {
+		name string
+		yaml string
+	}{
+		{
+			name: "plaintext llm.api_key",
+			yaml: "id: demo\nllm:\n  provider: openai\n  model: gpt-4o-mini\n  api_key: sk-plain\n",
+		},
+		{
+			name: "mixed llm.api_key",
+			yaml: "id: demo\nllm:\n  provider: openai\n  model: gpt-4o-mini\n  api_key: \"Bearer ${secret.openai_key}\"\n",
+		},
+		{
+			name: "plaintext telegram.token",
+			yaml: "id: demo\nllm:\n  provider: openai\n  model: gpt-4o-mini\ntelegram:\n  enabled: true\n  token: 123:plain\n",
+		},
+		{
+			name: "plaintext irc.token",
+			yaml: "id: demo\nllm:\n  provider: openai\n  model: gpt-4o-mini\nirc:\n  enabled: true\n  addr: 127.0.0.1:6667\n  nick: hbot\n  token: plain-pass\n",
+		},
+		{
+			name: "env on http endpoint",
+			yaml: "id: demo\nllm:\n  provider: openai\n  model: gpt-4o-mini\nendpoints:\n  - id: h\n    kind: http\n    url: http://127.0.0.1:9000\n    env:\n      FOO: bar\n",
+		},
+		{
+			name: "headers on stdio endpoint",
+			yaml: "id: demo\nllm:\n  provider: openai\n  model: gpt-4o-mini\nendpoints:\n  - id: s\n    kind: stdio\n    command: echo\n    headers:\n      X-A: b\n",
+		},
+		{
+			name: "empty env key",
+			yaml: "id: demo\nllm:\n  provider: openai\n  model: gpt-4o-mini\nendpoints:\n  - id: s\n    kind: stdio\n    command: echo\n    env:\n      \"\": val\n",
+		},
+		{
+			name: "env key contains equals",
+			yaml: "id: demo\nllm:\n  provider: openai\n  model: gpt-4o-mini\nendpoints:\n  - id: s\n    kind: stdio\n    command: echo\n    env:\n      \"A=B\": val\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := config.ParseBotYAML([]byte(tc.yaml), "demo"); err == nil {
+				t.Fatalf("expected %s to be rejected", tc.name)
+			}
+		})
 	}
 }
 

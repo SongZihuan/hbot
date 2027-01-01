@@ -29,7 +29,7 @@ func TestBundleExportImportRoundTrip(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(src, "memory", "notes.md"), []byte("# Notes\nhi"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// Sidecars and locks must NOT be exported.
+	// 附属 WAL 与锁文件不得进入导出的状态包。
 	if err := os.WriteFile(filepath.Join(src, ".lock"), []byte("locked"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +84,7 @@ func TestBundleExportImportCarriesBotDefinition(t *testing.T) {
 		t.Fatalf("ExportBotBundle: %v", err)
 	}
 
-	// Import into a brand-new server home that has never seen alpha.
+	// 导入到一个从未见过 alpha 的全新服务端宿主目录。
 	dstHome := t.TempDir()
 	dstCfg := filepath.Join(dstHome, "config.yaml")
 	writeTestConfig(t, dstCfg, dstHome)
@@ -110,5 +110,63 @@ func TestBundleExportImportCarriesBotDefinition(t *testing.T) {
 	}
 	if strings.Contains(string(yamlBytes), "sk-secret-bundle-value") {
 		t.Fatalf("imported definition leaked secret: %s", string(yamlBytes))
+	}
+}
+
+func TestImportBundleRejectsInvalidOrMissingDefinitionWithoutReplacingExisting(t *testing.T) {
+	home := t.TempDir()
+	cfgPath := filepath.Join(home, "config.yaml")
+	writeTestConfig(t, cfgPath, home)
+	setTestSecret(t, home, "alpha", "openai_key", "sk-keep-alpha")
+
+	rt, err := botruntime.New(botruntime.Options{HomeDir: home, ConfigPath: cfgPath, LogWriter: io.Discard})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+	if err := rt.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	raw := []byte("id: alpha\nsystem_prompt: original\nllm:\n  provider: openai\n  model: gpt-4o-mini\n  api_key: ${secret.openai_key}\n")
+	if err := rt.PushBot("alpha", raw); err != nil {
+		t.Fatalf("PushBot: %v", err)
+	}
+	if err := rt.StartBot("alpha"); err != nil {
+		t.Fatalf("StartBot: %v", err)
+	}
+
+	// 构造不含 state.db 定义的状态包。
+	noDefDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(noDefDir, "manifest.json"), []byte(`{"bot_id":"alpha"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var noDefBuf bytes.Buffer
+	if err := botruntime.ExportBundleToWriter(noDefDir, &noDefBuf); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.ImportBotBundle("alpha", &noDefBuf); err == nil {
+		t.Fatal("expected import without bot definition to fail")
+	}
+	if st := botsByID(rt.ListBots())["alpha"].State; st == "running" {
+		t.Fatalf("expected alpha not restarted with old definition after failed import, got %q", st)
+	}
+	got, err := rt.GetBot("alpha")
+	if err != nil || got.SystemPrompt != "original" {
+		t.Fatalf("expected original definition preserved on disk, got=%+v err=%v", got, err)
+	}
+
+	// 构造定义 YAML 损坏的状态包。
+	badDefDir := t.TempDir()
+	writeRawBotDefDB(t, badDefDir, "alpha", ":\nbad")
+	var badDefBuf bytes.Buffer
+	if err := botruntime.ExportBundleToWriter(filepath.Join(badDefDir, "bots", "alpha"), &badDefBuf); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.ImportBotBundle("alpha", &badDefBuf); err == nil {
+		t.Fatal("expected import with broken bot definition to fail")
+	}
+	got, err = rt.GetBot("alpha")
+	if err != nil || got.SystemPrompt != "original" {
+		t.Fatalf("expected original definition preserved after broken import, got=%+v err=%v", got, err)
 	}
 }

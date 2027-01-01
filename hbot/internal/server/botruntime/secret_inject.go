@@ -1,12 +1,9 @@
 package botruntime
 
 import (
-	"context"
 	"fmt"
-	"io"
 	"net/http"
-	"os"
-	"os/exec"
+	"net/url"
 	"sort"
 	"strings"
 
@@ -37,14 +34,74 @@ func missingSecrets(s *secret.Service, botID string, refs []string) []string {
 	return missing
 }
 
-// roundTripperFunc 把普通函数适配为 [http.RoundTripper]。
-type roundTripperFunc func(*http.Request) (*http.Response, error)
+// urlOrigin 表示用于同源校验的规范化 URL 源（scheme、host 与有效端口）。
+type urlOrigin struct {
+	// scheme 是小写协议名（如 http 或 https）。
+	scheme string
+	// host 是小写主机名（不含端口）。
+	host string
+	// port 是显式端口或协议默认端口（http 为 80，https 为 443）。
+	port string
+}
 
-// RoundTrip 调用 f 发送请求。
-func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+// parseURLOrigin 解析 rawURL 的协议、主机与有效端口；缺少协议或主机时返回错误。
+func parseURLOrigin(rawURL string) (urlOrigin, error) {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return urlOrigin{}, fmt.Errorf("botruntime: parse origin URL %q: %w", rawURL, err)
+	}
+	origin, ok := originFromURL(u)
+	if !ok {
+		return urlOrigin{}, fmt.Errorf("botruntime: origin URL %q missing scheme or host", rawURL)
+	}
+	return origin, nil
+}
 
-// llmAuthInjector 在 LLM HTTP 请求发出前解析 `api_key` 模板并注入鉴权头。
+// originFromURL 从已解析的 URL 提取规范化源；缺 scheme 或 host 时返回 false。
+func originFromURL(u *url.URL) (urlOrigin, bool) {
+	if u == nil {
+		return urlOrigin{}, false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.ToLower(u.Hostname())
+	if scheme == "" || host == "" {
+		return urlOrigin{}, false
+	}
+	port := u.Port()
+	if port == "" {
+		switch scheme {
+		case "http":
+			port = "80"
+		case "https":
+			port = "443"
+		}
+	}
+	return urlOrigin{scheme: scheme, host: host, port: port}, true
+}
+
+// allows 判断目标请求 URL 是否与绑定源同源（含拒绝 https 到 http 降级）。
+func (o urlOrigin) allows(target *url.URL) bool {
+	got, ok := originFromURL(target)
+	if !ok {
+		return false
+	}
+	if o.scheme == "https" && got.scheme != "https" {
+		return false
+	}
+	return o.scheme == got.scheme && o.host == got.host && o.port == got.port
+}
+
+// stripHeaders 删除请求中已存在的指定敏感请求头。
+func stripHeaders(h http.Header, names ...string) {
+	for _, name := range names {
+		h.Del(name)
+	}
+}
+
+// llmAuthInjector 在 LLM HTTP 请求发出前解析 `api_key` 模板并按同源约束注入鉴权头。
 type llmAuthInjector struct {
+	// origin 是绑定到 LLM endpoint 的允许源。
+	origin urlOrigin
 	// header 是目标鉴权请求头名（OpenAI 为 Authorization，Anthropic 为 X-Api-Key）。
 	header string
 	// prefix 是拼接在密钥值前的固定前缀（如 `Bearer `）。
@@ -55,148 +112,116 @@ type llmAuthInjector struct {
 	resolve secretResolver
 }
 
-// RoundTripper 包装 base，仅在请求发出瞬间替换 `api_key` 模板中的密钥引用。
+// RoundTripper 包装 base 并返回直接实现 [http.RoundTripper] 的同源鉴权注入器。
 func (i *llmAuthInjector) RoundTripper(base http.RoundTripper) http.RoundTripper {
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	return roundTripperFunc(func(req *http.Request) (*http.Response, error) {
-		val, err := i.resolve(i.tmpl)
-		if err != nil {
-			return nil, err
-		}
-		if strings.TrimSpace(val) == "" {
-			return nil, fmt.Errorf("botruntime: resolved llm api_key is empty")
-		}
-		cloned := req.Clone(req.Context())
-		cloned.Header.Set(i.header, i.prefix+val)
-		return base.RoundTrip(cloned)
-	})
+	return &llmAuthRoundTripper{
+		base:    base,
+		origin:  i.origin,
+		header:  i.header,
+		prefix:  i.prefix,
+		tmpl:    i.tmpl,
+		resolve: i.resolve,
+	}
 }
 
-// headerMapInjector 在 HTTP MCP 请求发出前逐项解析 headers 模板值并写入请求头。
+// llmAuthRoundTripper 在每次 LLM 请求发出时校验同源并注入鉴权头。
+type llmAuthRoundTripper struct {
+	base    http.RoundTripper
+	origin  urlOrigin
+	header  string
+	prefix  string
+	tmpl    string
+	resolve secretResolver
+}
+
+// RoundTrip 仅在目标 URL 与绑定源同源时注入最新鉴权头；跨源或降级请求会删除已有敏感头。
+func (rt *llmAuthRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	cloned := req.Clone(req.Context())
+	if !rt.origin.allows(req.URL) {
+		stripHeaders(cloned.Header, rt.header, "Authorization", "Proxy-Authorization", "X-Api-Key")
+		return rt.base.RoundTrip(cloned)
+	}
+	val, err := rt.resolve(rt.tmpl)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(val) == "" {
+		return nil, fmt.Errorf("botruntime: resolved llm api_key is empty")
+	}
+	cloned.Header.Set(rt.header, rt.prefix+val)
+	return rt.base.RoundTrip(cloned)
+}
+
+// headerMapInjector 在 HTTP MCP 请求发出前按同源约束解析并注入 headers。
 type headerMapInjector struct {
+	// origin 是绑定到 HTTP MCP endpoint URL 的允许源。
+	origin urlOrigin
 	// headers 保存原始请求头映射（值保留 `${secret.名称}` 原文）。
 	headers map[string]string
 	// resolve 在请求发出时读取最新密钥并完成单次替换。
 	resolve secretResolver
 }
 
-// RoundTripper 包装 base，仅在请求发出瞬间替换每个请求头值中的密钥引用。
+// RoundTripper 包装 base 并返回直接实现 [http.RoundTripper] 的同源请求头注入器。
 func (i *headerMapInjector) RoundTripper(base http.RoundTripper) http.RoundTripper {
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	return roundTripperFunc(func(req *http.Request) (*http.Response, error) {
-		cloned := req.Clone(req.Context())
-		for k, tmpl := range i.headers {
-			val, err := i.resolve(tmpl)
-			if err != nil {
-				return nil, fmt.Errorf("botruntime: header %q: %w", k, err)
-			}
-			cloned.Header.Set(k, val)
-		}
-		return base.RoundTrip(cloned)
-	})
+	return &headerMapRoundTripper{
+		base:    base,
+		origin:  i.origin,
+		headers: i.headers,
+		resolve: i.resolve,
+	}
 }
 
-// stdioEnvBridge 通过 [botcore.EmbeddedMCPServer] 字节流桥接带自定义 `env` 的 stdio MCP 子进程。
-//
-// 密钥仅在子进程启动时解析并注入 `cmd.Env`，不经过命令行参数、数据库或日志。
-type stdioEnvBridge struct {
-	// id 是端点在当前 Bot 内的标识。
-	id string
-	// command 是待启动的可执行命令。
-	command string
-	// args 是传递给子进程的命令行参数。
-	args []string
-	// env 是待注入子进程的环境变量模板映射（值保留 `${secret.名称}` 原文）。
-	env map[string]string
-	// resolve 在启动子进程时读取最新密钥并完成单次替换。
+// headerMapRoundTripper 在每次 HTTP MCP 请求发出时校验同源并写入解析后的请求头。
+type headerMapRoundTripper struct {
+	base    http.RoundTripper
+	origin  urlOrigin
+	headers map[string]string
 	resolve secretResolver
 }
 
-// Name 返回该 MCP 端点的标识名称。
-func (b *stdioEnvBridge) Name() string { return b.id }
-
-// ServeStream 启动 stdio 子进程并将 rw 与其标准输入输出双向桥接。
-func (b *stdioEnvBridge) ServeStream(ctx context.Context, rw io.ReadWriteCloser) error {
-	env, err := b.buildEnv()
-	if err != nil {
-		return err
+// RoundTrip 仅在目标 URL 与绑定源同源时注入配置的请求头；跨源或降级请求会删除这些头。
+func (rt *headerMapRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	cloned := req.Clone(req.Context())
+	if !rt.origin.allows(req.URL) {
+		for k := range rt.headers {
+			cloned.Header.Del(k)
+		}
+		stripHeaders(cloned.Header, "Authorization", "Proxy-Authorization", "X-Api-Key")
+		return rt.base.RoundTrip(cloned)
 	}
-	cmd := exec.CommandContext(ctx, b.command, b.args...)
-	cmd.Env = env
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return fmt.Errorf("botruntime: stdio endpoint %q stdin pipe: %w", b.id, err)
+	for k, tmpl := range rt.headers {
+		val, err := rt.resolve(tmpl)
+		if err != nil {
+			return nil, fmt.Errorf("botruntime: header %q: %w", k, err)
+		}
+		cloned.Header.Set(k, val)
 	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		_ = stdin.Close()
-		return fmt.Errorf("botruntime: stdio endpoint %q stdout pipe: %w", b.id, err)
-	}
-	if err := cmd.Start(); err != nil {
-		_ = stdin.Close()
-		_ = stdout.Close()
-		return fmt.Errorf("botruntime: stdio endpoint %q start: %w", b.id, err)
-	}
-	inDone := make(chan struct{})
-	go func() {
-		defer close(inDone)
-		_, _ = io.Copy(stdin, rw)
-		_ = stdin.Close()
-	}()
-	_, outErr := io.Copy(rw, stdout)
-	_ = rw.Close()
-	<-inDone
-	waitErr := cmd.Wait()
-	if outErr != nil {
-		return outErr
-	}
-	return waitErr
+	return rt.base.RoundTrip(cloned)
 }
 
-// buildEnv 基于当前进程环境变量叠加解析后的 `env` 项，同名键以端点配置为准。
-func (b *stdioEnvBridge) buildEnv() ([]string, error) {
-	keys := make([]string, 0, len(b.env))
-	for k := range b.env {
+// buildEnvFunc 构造在 stdio 子进程启动瞬间解析 `${secret.名称}` 并返回额外环境变量的回调。
+func buildEnvFunc(endpointID string, env map[string]string, resolve secretResolver) func() ([]string, error) {
+	keys := make([]string, 0, len(env))
+	for k := range env {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-
-	overrides := make(map[string]string, len(b.env))
-	for _, k := range keys {
-		val, err := b.resolve(b.env[k])
-		if err != nil {
-			return nil, fmt.Errorf("botruntime: stdio endpoint %q env %q: %w", b.id, k, err)
-		}
-		overrides[k] = val
-	}
-	base := os.Environ()
-	out := make([]string, 0, len(base)+len(overrides))
-	for _, entry := range base {
-		if k, _, ok := strings.Cut(entry, "="); ok {
-			if _, replaced := overrides[k]; replaced {
-				continue
+	return func() ([]string, error) {
+		out := make([]string, 0, len(keys))
+		for _, k := range keys {
+			val, err := resolve(env[k])
+			if err != nil {
+				return nil, fmt.Errorf("botruntime: stdio endpoint %q env %q: %w", endpointID, k, err)
 			}
+			out = append(out, k+"="+val)
 		}
-		out = append(out, entry)
+		return out, nil
 	}
-	for _, k := range keys {
-		out = append(out, k+"="+overrides[k])
-	}
-	return out, nil
-}
-
-// cloneStringMap 复制字符串映射，避免外部修改影响已挂载的注入器或桥接器。
-func cloneStringMap(src map[string]string) map[string]string {
-	if len(src) == 0 {
-		return nil
-	}
-	cp := make(map[string]string, len(src))
-	for k, v := range src {
-		cp[k] = v
-	}
-	return cp
 }

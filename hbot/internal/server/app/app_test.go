@@ -144,6 +144,9 @@ llm:
   provider: openai
   model: gpt-4o-mini
 `)
+	// 预先将两个 Bot 标为期望运行，以验证服务端重启时故障隔离不会影响健康 Bot 与 Ops。
+	startHostBotExpectResult(t, home, "healthy")
+	startHostBotExpectResult(t, home, "broken")
 
 	_, bots := runHostUntilReady(t, home, opsAddr)
 	byID := make(map[string]opsapi.BotInfo, len(bots))
@@ -164,30 +167,86 @@ func TestEndToEndPairSecretPushStartAndRestart(t *testing.T) {
 	opsAddr := freeTCPAddr(t)
 	writeHostConfig(t, home, opsAddr)
 
-	token, _ := runHostUntilReady(t, home, opsAddr)
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	done1 := make(chan error, 1)
+	go func() {
+		done1 <- app.Run(ctx1, home, filepath.Join(home, "config.yaml"), io.Discard)
+	}()
+	stopped1 := false
+	t.Cleanup(func() {
+		cancel1()
+		if stopped1 {
+			return
+		}
+		select {
+		case err := <-done1:
+			if err != nil {
+				t.Errorf("Run 1 cleanup error: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Errorf("timed out waiting for Run 1 to exit")
+		}
+	})
+	waitOpsReady(t, opsAddr)
+	token := pairAndRedeem(t, home, opsAddr)
 
-	// 1. Upload sealed secret for bot "demo".
+	// 1. 为 demo 与 idle 上传密文密钥。
 	pubKey := fetchSealPublicKey(t, opsAddr, token)
 	setSealedSecret(t, opsAddr, token, "demo", "openai_key", pubKey, "sk-e2e-secret-value")
+	setSealedSecret(t, opsAddr, token, "idle", "openai_key", pubKey, "sk-e2e-idle-value")
 
-	// 2. Push bot definition via Ops API -> saved in DB, stays stopped until start.
+	// 2. 通过 Ops API 推送 Bot 定义：存入数据库后默认保持 stopped。
 	def := "id: demo\nllm:\n  provider: openai\n  model: gpt-4o-mini\n  api_key: ${secret.openai_key}\n"
 	doAuthed(t, http.MethodPut, "http://"+opsAddr+"/v1/ops/bots/demo", token, "application/yaml", []byte(def), http.StatusOK)
+	idleDef := "id: idle\nllm:\n  provider: openai\n  model: gpt-4o-mini\n  api_key: ${secret.openai_key}\n"
+	doAuthed(t, http.MethodPut, "http://"+opsAddr+"/v1/ops/bots/idle", token, "application/yaml", []byte(idleDef), http.StatusOK)
 
 	if got := botByID(listOpsBots(t, opsAddr, token), "demo").State; got != "stopped" {
 		t.Fatalf("expected demo stopped after push, got %q", got)
 	}
 
-	// 3. Start bot via Ops API -> running.
+	// 3. 启动 demo，idle 保持未启动。
 	doAuthed(t, http.MethodPost, "http://"+opsAddr+"/v1/ops/bots/demo/start", token, "application/json", nil, http.StatusOK)
 	if got := botByID(listOpsBots(t, opsAddr, token), "demo").State; got != "running" {
 		t.Fatalf("expected demo running after start, got %q", got)
 	}
 
-	// 4. Get bot returns template ref, never real secret value.
+	// 4. 查询定义应返回模板引用，不得泄露真实密钥。
 	raw := doAuthed(t, http.MethodGet, "http://"+opsAddr+"/v1/ops/bots/demo", token, "", nil, http.StatusOK)
 	if strings.Contains(string(raw), "sk-e2e-secret-value") || !strings.Contains(string(raw), "${secret.openai_key}") {
 		t.Fatalf("unexpected bot get response: %s", string(raw))
+	}
+
+	// 5. 关闭并重启宿主服务，验证期望运行的 demo 恢复运行而未启动的 idle 保持停止。
+	cancel1()
+	stopped1 = true
+	select {
+	case err := <-done1:
+		if err != nil {
+			t.Fatalf("Run 1 exited with error: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for Run 1 to exit")
+	}
+
+	token2, _ := runHostUntilReady(t, home, opsAddr)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if botByID(listOpsBots(t, opsAddr, token2), "demo").State == "running" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	botsAfter := listOpsBots(t, opsAddr, token2)
+	if got := botByID(botsAfter, "demo").State; got != "running" {
+		t.Fatalf("expected demo recovered to running after restart, got %+v", botsAfter)
+	}
+	if got := botByID(botsAfter, "idle").State; got != "stopped" {
+		t.Fatalf("expected idle to remain stopped after restart, got %+v", botsAfter)
+	}
+	rawAfter := doAuthed(t, http.MethodGet, "http://"+opsAddr+"/v1/ops/bots/demo", token2, "", nil, http.StatusOK)
+	if strings.Contains(string(rawAfter), "sk-e2e-secret-value") || !strings.Contains(string(rawAfter), "${secret.openai_key}") {
+		t.Fatalf("unexpected bot get response after restart: %s", string(rawAfter))
 	}
 }
 
@@ -211,7 +270,12 @@ func runHostUntilReady(t *testing.T, home, opsAddr string) (string, []opsapi.Bot
 	})
 
 	waitOpsReady(t, opsAddr)
+	token := pairAndRedeem(t, home, opsAddr)
+	return token, waitBotsSettled(t, opsAddr, token)
+}
 
+func pairAndRedeem(t *testing.T, home, opsAddr string) string {
+	t.Helper()
 	var pairRes opsapi.PairIssueResponse
 	var err error
 	deadline := time.Now().Add(5 * time.Second)
@@ -225,9 +289,7 @@ func runHostUntilReady(t *testing.T, home, opsAddr string) (string, []opsapi.Bot
 	if err != nil || pairRes.Code == "" {
 		t.Fatalf("Pair: res=%+v err=%v", pairRes, err)
 	}
-
-	token := redeemPair(t, opsAddr, pairRes.Code)
-	return token, waitBotsSettled(t, opsAddr, token)
+	return redeemPair(t, opsAddr, pairRes.Code)
 }
 
 func waitOpsReady(t *testing.T, opsAddr string) {
@@ -293,6 +355,17 @@ func pushHostBot(t *testing.T, home, id, body string) {
 	if err := rt.PushBot(id, []byte(body)); err != nil {
 		t.Fatalf("PushBot %s: %v", id, err)
 	}
+}
+
+func startHostBotExpectResult(t *testing.T, home, id string) {
+	t.Helper()
+	rt, err := botruntime.New(botruntime.Options{HomeDir: home, ConfigPath: filepath.Join(home, "config.yaml"), LogWriter: io.Discard})
+	if err != nil {
+		t.Fatalf("botruntime.New: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+	// 启动失败也会持久化期望状态 running，供重启后验证故障隔离。
+	_ = rt.StartBot(id)
 }
 
 func fetchSealPublicKey(t *testing.T, opsAddr, token string) []byte {

@@ -38,7 +38,7 @@ func TestSaveDefaultAndLoad(t *testing.T) {
 		t.Fatal("expected error overwriting existing config without force")
 	}
 
-	// No bot.d directory should be created.
+	// 不应再创建 bot.d 目录。
 	if _, err := os.Stat(filepath.Join(home, "bot.d")); !os.IsNotExist(err) {
 		t.Fatalf("expected no bot.d directory, stat=%v", err)
 	}
@@ -62,15 +62,39 @@ func TestSaveDefaultAndLoad(t *testing.T) {
 	}
 }
 
-func TestLoadRejectsTopLevelBots(t *testing.T) {
-	home := t.TempDir()
-	cfgPath := filepath.Join(home, servercfg.DefaultConfigFileName)
-	raw := "home_dir: " + home + "\nbots:\n  - id: legacy\n"
-	if err := os.WriteFile(cfgPath, []byte(raw), 0o600); err != nil {
-		t.Fatal(err)
+func TestLoadRejectsUnknownFieldsAndMultiDoc(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+	}{
+		{
+			name: "top-level bots",
+			raw:  "home_dir: /tmp\nbots:\n  - id: legacy\n",
+		},
+		{
+			name: "unknown top-level field",
+			raw:  "home_dir: /tmp\nunknown_field: 1\n",
+		},
+		{
+			name: "unknown server field",
+			raw:  "home_dir: /tmp\nserver:\n  ops_addr: 127.0.0.1:8788\n  extra: true\n",
+		},
+		{
+			name: "multiple yaml documents",
+			raw:  "home_dir: /tmp\n---\nhome_dir: /tmp2\n",
+		},
 	}
-	if _, err := servercfg.Load(home, cfgPath); err == nil {
-		t.Fatal("expected top-level bots to be rejected")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			cfgPath := filepath.Join(home, servercfg.DefaultConfigFileName)
+			if err := os.WriteFile(cfgPath, []byte(tc.raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := servercfg.Load(home, cfgPath); err == nil {
+				t.Fatalf("expected %s to be rejected", tc.name)
+			}
+		})
 	}
 }
 

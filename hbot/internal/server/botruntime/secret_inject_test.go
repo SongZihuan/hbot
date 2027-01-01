@@ -1,6 +1,7 @@
 package botruntime_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -8,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -17,6 +17,104 @@ import (
 	"github.com/SongZihuan/hbot/hbot/internal/server/botruntime"
 	"github.com/SongZihuan/hbot/hbot/internal/server/config"
 )
+
+// envStdioMCPProbe 控制测试二进制以极简 stdio MCP 桩进程模式运行，避免测试中再编译独立程序。
+const envStdioMCPProbe = "HBOT_TEST_STDIO_MCP_PROBE"
+
+func TestMain(m *testing.M) {
+	if os.Getenv(envStdioMCPProbe) == "1" {
+		runStdioMCPProbe()
+		return
+	}
+	os.Exit(m.Run())
+}
+
+// runStdioMCPProbe 将环境变量 MCP_SECRET 写入参数指定文件，并响应 initialize 与 tools/list。
+func runStdioMCPProbe() {
+	if len(os.Args) > 1 {
+		_ = os.WriteFile(os.Args[1], []byte(os.Getenv("MCP_SECRET")), 0o600)
+	}
+	sc := bufio.NewScanner(os.Stdin)
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	enc := json.NewEncoder(os.Stdout)
+	for sc.Scan() {
+		var req struct {
+			ID     any    `json:"id"`
+			Method string `json:"method"`
+		}
+		if err := json.Unmarshal(sc.Bytes(), &req); err != nil || req.ID == nil {
+			continue
+		}
+		switch req.Method {
+		case "initialize":
+			_ = enc.Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result": map[string]any{
+					"protocolVersion": "2024-11-05",
+					"capabilities":    map[string]any{"tools": map[string]any{}},
+					"serverInfo":      map[string]any{"name": "probe", "version": "0.1.0"},
+				},
+			})
+		case "tools/list":
+			_ = enc.Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result":  map[string]any{"tools": []any{}},
+			})
+		default:
+			_ = enc.Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"error":   map[string]any{"code": -32601, "message": "not found"},
+			})
+		}
+	}
+}
+
+func handleMinimalMCP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		ID     any    `json:"id"`
+		Method string `json:"method"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	if req.ID == nil {
+		w.WriteHeader(http.StatusAccepted)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	switch req.Method {
+	case "initialize":
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      req.ID,
+			"result": map[string]any{
+				"protocolVersion": "2024-11-05",
+				"capabilities":    map[string]any{"tools": map[string]any{}},
+				"serverInfo":      map[string]any{"name": "http-probe", "version": "0.1.0"},
+			},
+		})
+	case "tools/list":
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      req.ID,
+			"result":  map[string]any{"tools": []any{}},
+		})
+	default:
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      req.ID,
+			"error":   map[string]any{"code": -32601, "message": "not found"},
+		})
+	}
+}
 
 func TestHTTPMCPHeadersAndStdioEnvInjectSecrets(t *testing.T) {
 	const (
@@ -39,52 +137,15 @@ func TestHTTPMCPHeadersAndStdioEnvInjectSecrets(t *testing.T) {
 			gotCustom = r.Header.Get("X-Custom")
 		}
 		mu.Unlock()
-		if r.Method != http.MethodPost {
-			w.WriteHeader(http.StatusMethodNotAllowed)
-			return
-		}
-		var req struct {
-			ID     any    `json:"id"`
-			Method string `json:"method"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		if req.ID == nil {
-			w.WriteHeader(http.StatusAccepted)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		switch req.Method {
-		case "initialize":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"jsonrpc": "2.0",
-				"id":      req.ID,
-				"result": map[string]any{
-					"protocolVersion": "2024-11-05",
-					"capabilities":    map[string]any{"tools": map[string]any{}},
-					"serverInfo":      map[string]any{"name": "http-probe", "version": "0.1.0"},
-				},
-			})
-		case "tools/list":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"jsonrpc": "2.0",
-				"id":      req.ID,
-				"result":  map[string]any{"tools": []any{}},
-			})
-		default:
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"jsonrpc": "2.0",
-				"id":      req.ID,
-				"error":   map[string]any{"code": -32601, "message": "not found"},
-			})
-		}
+		handleMinimalMCP(w, r)
 	}))
 	defer httpMCP.Close()
 
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
 	envOutPath := filepath.Join(t.TempDir(), "stdio-env.txt")
-	stdioBin := buildStdioMCPProbe(t)
 
 	home := t.TempDir()
 	cfgPath := filepath.Join(home, "config.yaml")
@@ -121,8 +182,9 @@ endpoints:
     args:
       - %s
     env:
+      %s: "1"
       MCP_SECRET: ${secret.stdio_tok}
-`, httpMCP.URL, stdioBin, envOutPath)
+`, httpMCP.URL, exe, envOutPath, envStdioMCPProbe)
 
 	if err := rt.PushBot("alpha", []byte(raw)); err != nil {
 		t.Fatalf("PushBot: %v", err)
@@ -149,7 +211,7 @@ endpoints:
 		t.Fatalf("expected stdio env %q, got %q", stdioSecret, string(gotStdioEnv))
 	}
 
-	// Verify none of the real secret values leak into DB, GetBot, or logs.
+	// 确认真实密钥不会泄露到 GetBot 返回值、state.db 或运行日志。
 	bc, err := rt.GetBot("alpha")
 	if err != nil {
 		t.Fatalf("GetBot: %v", err)
@@ -175,11 +237,106 @@ endpoints:
 	}
 }
 
+func TestHTTPMCPHeadersDoNotLeakAcrossOriginRedirect(t *testing.T) {
+	const httpSecret = "http-redirect-secret-xyz"
+
+	var (
+		mu              sync.Mutex
+		sameOriginAuth  string
+		sameOriginCust  string
+		crossOriginAuth string
+		crossOriginCust string
+		crossHit        bool
+	)
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		crossHit = true
+		crossOriginAuth = r.Header.Get("Authorization")
+		crossOriginCust = r.Header.Get("X-Custom")
+		mu.Unlock()
+		handleMinimalMCP(w, r)
+	}))
+	defer targetSrv.Close()
+
+	originSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/mcp":
+			// 同源重定向应保留密钥注入。
+			http.Redirect(w, r, "/mcp-v2", http.StatusTemporaryRedirect)
+		case "/mcp-v2":
+			mu.Lock()
+			if sameOriginAuth == "" {
+				sameOriginAuth = r.Header.Get("Authorization")
+			}
+			if sameOriginCust == "" {
+				sameOriginCust = r.Header.Get("X-Custom")
+			}
+			mu.Unlock()
+			// 跨源重定向到不同端口的目标主机，目标主机不得收到任何敏感头。
+			http.Redirect(w, r, targetSrv.URL+"/mcp", http.StatusTemporaryRedirect)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer originSrv.Close()
+
+	home := t.TempDir()
+	cfgPath := filepath.Join(home, "config.yaml")
+	writeTestConfig(t, cfgPath, home)
+	setTestSecret(t, home, "alpha", "openai_key", "sk-redirect-llm")
+	setTestSecret(t, home, "alpha", "http_tok", httpSecret)
+
+	rt, err := botruntime.New(botruntime.Options{HomeDir: home, ConfigPath: cfgPath, LogWriter: &bytes.Buffer{}})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+	if err := rt.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	raw := fmt.Sprintf(`id: alpha
+llm:
+  provider: openai
+  model: gpt-4o-mini
+  api_key: ${secret.openai_key}
+endpoints:
+  - id: redirect_probe
+    kind: http
+    url: %s/mcp
+    headers:
+      Authorization: "Bearer ${secret.http_tok}"
+      X-Custom: "tok=${secret.http_tok}"
+`, originSrv.URL)
+
+	if err := rt.PushBot("alpha", []byte(raw)); err != nil {
+		t.Fatalf("PushBot: %v", err)
+	}
+	if err := rt.StartBot("alpha"); err != nil {
+		t.Fatalf("StartBot: %v", err)
+	}
+
+	mu.Lock()
+	gotSameAuth, gotSameCust := sameOriginAuth, sameOriginCust
+	gotCrossHit, gotCrossAuth, gotCrossCust := crossHit, crossOriginAuth, crossOriginCust
+	mu.Unlock()
+
+	if gotSameAuth != "Bearer "+httpSecret || gotSameCust != "tok="+httpSecret {
+		t.Fatalf("expected same-origin redirect to receive headers, got auth=%q custom=%q", gotSameAuth, gotSameCust)
+	}
+	if !gotCrossHit {
+		t.Fatal("expected cross-origin redirect target to be reached")
+	}
+	if gotCrossAuth != "" || gotCrossCust != "" {
+		t.Fatalf("cross-origin redirect leaked headers: auth=%q custom=%q", gotCrossAuth, gotCrossCust)
+	}
+}
+
 func TestStartBotWithoutAPIKeyDoesNotFallbackToDefaultSecret(t *testing.T) {
 	home := t.TempDir()
 	cfgPath := filepath.Join(home, "config.yaml")
 	writeTestConfig(t, cfgPath, home)
-	// Store legacy default secret name "llm"; bot must NOT fall back to it.
+	// 预先写入旧版默认密钥名 "llm"，确认启动时不会隐式回退读取。
 	setTestSecret(t, home, "alpha", "llm", "sk-legacy-default")
 
 	rt, err := botruntime.New(botruntime.Options{HomeDir: home, ConfigPath: cfgPath, LogWriter: &bytes.Buffer{}})
@@ -197,73 +354,4 @@ func TestStartBotWithoutAPIKeyDoesNotFallbackToDefaultSecret(t *testing.T) {
 	if err := rt.StartBot("alpha"); err == nil {
 		t.Fatal("expected StartBot to fail when llm.api_key is omitted (no fallback to default secret)")
 	}
-}
-
-// buildStdioMCPProbe 编译一个极简标准输入输出 MCP 桩进程，将 MCP_SECRET 写入指定文件并响应 initialize / tools/list。
-func buildStdioMCPProbe(t *testing.T) string {
-	t.Helper()
-	dir := t.TempDir()
-	src := filepath.Join(dir, "main.go")
-	bin := filepath.Join(dir, "mcp-probe")
-	code := `package main
-
-import (
-	"bufio"
-	"encoding/json"
-	"os"
-)
-
-func main() {
-	if len(os.Args) > 1 {
-		_ = os.WriteFile(os.Args[1], []byte(os.Getenv("MCP_SECRET")), 0o600)
-	}
-	sc := bufio.NewScanner(os.Stdin)
-	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	enc := json.NewEncoder(os.Stdout)
-	for sc.Scan() {
-		var req struct {
-			ID     any    ` + "`json:\"id\"`" + `
-			Method string ` + "`json:\"method\"`" + `
-		}
-		if err := json.Unmarshal(sc.Bytes(), &req); err != nil {
-			continue
-		}
-		if req.ID == nil {
-			continue
-		}
-		switch req.Method {
-		case "initialize":
-			_ = enc.Encode(map[string]any{
-				"jsonrpc": "2.0",
-				"id":      req.ID,
-				"result": map[string]any{
-					"protocolVersion": "2024-11-05",
-					"capabilities":    map[string]any{"tools": map[string]any{}},
-					"serverInfo":      map[string]any{"name": "probe", "version": "0.1.0"},
-				},
-			})
-		case "tools/list":
-			_ = enc.Encode(map[string]any{
-				"jsonrpc": "2.0",
-				"id":      req.ID,
-				"result":  map[string]any{"tools": []any{}},
-			})
-		default:
-			_ = enc.Encode(map[string]any{
-				"jsonrpc": "2.0",
-				"id":      req.ID,
-				"error":   map[string]any{"code": -32601, "message": "not found"},
-			})
-		}
-	}
-}
-`
-	if err := os.WriteFile(src, []byte(code), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.Command("go", "build", "-o", bin, src)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build stdio mcp probe: %v\n%s", err, string(out))
-	}
-	return bin
 }
