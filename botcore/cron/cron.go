@@ -26,8 +26,8 @@ type Options struct {
 	RetryBackoff time.Duration
 	// Wake 可选；到点写入新待办后同步调用以唤醒上层主循环。
 	Wake func()
-	// Events 可选；记录后台到点触发的 cron_fire 事件。
-	Events llmcontract.EventSink
+	// RunLog 可选；记录后台到点触发的 cron_fire 运行日志。
+	RunLog llmcontract.RunLogSink
 	// Logger 是结构化日志器；为空时使用 slog.Default。
 	Logger *slog.Logger
 }
@@ -44,8 +44,8 @@ type Manager struct {
 	retryBackoff time.Duration
 	// wake 在到点写入新待办后同步唤醒上层主循环。
 	wake func()
-	// events 是可选的后台事件接收槽。
-	events llmcontract.EventSink
+	// runLog 是可选的后台运行日志。
+	runLog llmcontract.RunLogSink
 	// logger 是结构化日志器。
 	logger *slog.Logger
 	// notifyCh 是容量为 1 的调度变更通知通道，用于打断长睡眠并按最新 NextFireAt 重新等待。
@@ -68,7 +68,7 @@ func New(store storecontract.CronStore, opts Options) *Manager {
 		cancelTimeout: opts.CancelTimeout,
 		retryBackoff:  opts.RetryBackoff,
 		wake:          opts.Wake,
-		events:        opts.Events,
+		runLog:        opts.RunLog,
 		logger:        opts.Logger,
 		notifyCh:      make(chan struct{}, 1),
 	}
@@ -81,12 +81,12 @@ func (m *Manager) signalWake() {
 	}
 }
 
-// emitFired 通过事件槽记录一条已触发的定时条目。
+// emitFired 通过运行日志记录一条已触发的定时条目。
 func (m *Manager) emitFired(entry storecontract.CronEntry) {
-	if m.events == nil {
+	if m.runLog == nil {
 		return
 	}
-	m.events.Emit("cron_fire",
+	m.runLog.Emit("cron_fire",
 		slog.String("cron_id", entry.ID),
 		slog.String("todo_id", entry.TodoID),
 		slog.String("status", string(entry.Status)),

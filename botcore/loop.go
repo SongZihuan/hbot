@@ -49,8 +49,8 @@ type runner struct {
 	timeline *timeline.Manager
 	// logger 是结构化日志器。
 	logger *slog.Logger
-	// events 是可选的结构化运行事件槽。
-	events llmcontract.EventSink
+	// runLog 是可选的结构化运行日志。
+	runLog llmcontract.RunLogSink
 	// roundSeq 是本进程内递增的轮次序号。
 	roundSeq uint64
 	// roundID 保存当前轮次编号，供同轮事件串联。

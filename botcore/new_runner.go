@@ -74,8 +74,8 @@ type runnerDeps struct {
 	toolsets map[string]toolset
 	// logger 可选；为空时使用 slog.Default。
 	logger *slog.Logger
-	// events 可选；结构化运行事件槽，为空时不记录事件。
-	events llmcontract.EventSink
+	// runLog 可选；结构化运行日志，为空时不记录。
+	runLog llmcontract.RunLogSink
 }
 
 // builtinToolsets 汇总主循环自动挂载的内置工具集。
@@ -128,21 +128,21 @@ func newRunner(deps runnerDeps) (*runner, error) {
 		todo:              todoSvc,
 		timeline:          tlMgr,
 		logger:            logger,
-		events:            deps.events,
+		runLog:            deps.runLog,
 		wakeCh:            make(chan struct{}, 1),
 	}
-	sink := roundEventSink{r: r}
+	runLog := roundRunLogSink{r: r}
 	jobMgr := job.New(resolveJobStore(deps), job.Options{
 		MaxJobs: cfg.maxBackgroundJobs,
 		Wake:    r.signalWake,
-		Events:  sink,
+		RunLog:  runLog,
 		Logger:  logger,
 	})
 	cronMgr := cron.New(resolveCronStore(deps), cron.Options{
 		CancelTimeout: cfg.actionTimeout,
 		RetryBackoff:  cfg.retryBackoff,
 		Wake:          r.signalWake,
-		Events:        sink,
+		RunLog:        runLog,
 		Logger:        logger,
 	})
 	r.jobs = jobMgr
@@ -159,11 +159,11 @@ func newRunner(deps runnerDeps) (*runner, error) {
 			onTodoOut:       func(item storecontract.TodoItem) { r.emitTodo(runlog.EventTodoOut, item) },
 			onCronScheduled: func(entry storecontract.CronEntry) { r.emitCron(runlog.EventCronSchedule, entry) },
 		},
-		jobs: &jobEventToolset{
+		jobs: &jobRunLogToolset{
 			jobs:        jobMgr,
 			onJobStatus: r.emitJob,
 		},
-		cron: &cronEventToolset{
+		cron: &cronRunLogToolset{
 			cron:        cronMgr,
 			onScheduled: func(entry storecontract.CronEntry) { r.emitCron(runlog.EventCronSchedule, entry) },
 		},

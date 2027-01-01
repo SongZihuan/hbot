@@ -6,7 +6,7 @@
 //
 // 推荐阅读顺序：
 //   - doc.go：包职责、依赖边界与阅读顺序
-//   - llm.go：[Model]、[EventSink]、轮次上下文辅助与思考请求/响应类型
+//   - llm.go：[Model]、[RunLogSink]、轮次上下文辅助与思考请求/响应类型
 //   - message.go：[Role]、[Message]、[ToolSpec]、[ToolCall]、[ToolResult] 与 [ToolTimeoutPolicy]
 //   - errors.go：模型契约哨兵错误
 package llm

@@ -29,8 +29,8 @@ type Instance struct {
 	logger *slog.Logger
 	// store 是本实例持有的轻状态包持久化存储。
 	store *store.Store
-	// events 是结构化运行日志；关闭或打开失败时为 nil，不影响主流程。
-	events *runlog.Logger
+	// runLog 是结构化运行日志；关闭或打开失败时为 nil，不影响主流程。
+	runLog *runlog.Logger
 	// hub 管理全部外部及嵌入式 MCP 端点会话与事件采集。
 	hub *mcpclient.Hub
 	// eng 是负责同步常驻主循环与跨领域协调的内部运行时。
@@ -72,7 +72,7 @@ func New(cfg Config, opts ...Option) (*Instance, error) {
 	if err != nil {
 		return nil, wrapConfigError(err)
 	}
-	events := openRunLog(cfg, logger)
+	runLog := openRunLog(cfg, logger)
 	baseModel, err := llm.NewModel(llm.Config{
 		Provider: cfg.LLM.Provider, Model: cfg.LLM.Model, BaseURL: cfg.LLM.BaseURL,
 		WireMode: cfg.LLM.WireMode, MaxTokens: cfg.LLM.MaxTokens,
@@ -80,11 +80,11 @@ func New(cfg Config, opts ...Option) (*Instance, error) {
 	})
 	if err != nil {
 		_ = st.Close()
-		_ = closeRunLog(events)
+		_ = closeRunLog(runLog)
 		return nil, wrapConfigError(err)
 	}
-	sink := runLogSink{lg: events}
-	model := llm.WithGuard(baseModel, llm.GuardConfig{Events: sink})
+	sink := runLogSink{lg: runLog}
+	model := llm.WithGuard(baseModel, llm.GuardConfig{RunLog: sink})
 
 	hub := mcpclient.NewHub(toMCPEndpoints(o.endpoints), mcpclient.HubOptions{
 		Cursors: st, PollInterval: cfg.PollInterval, PollWaitSec: cfg.PollWaitSec, Logger: logger,
@@ -109,14 +109,14 @@ func New(cfg Config, opts ...Option) (*Instance, error) {
 		model:    model,
 		toolsets: map[string]toolset{"mcp": adaptMCPToolset(hub)},
 		logger:   logger,
-		events:   sink,
+		runLog:   sink,
 	})
 	if err != nil {
 		_ = st.Close()
-		_ = closeRunLog(events)
+		_ = closeRunLog(runLog)
 		return nil, wrapConfigError(err)
 	}
-	return &Instance{cfg: cfg, logger: logger, store: st, events: events, hub: hub, eng: eng}, nil
+	return &Instance{cfg: cfg, logger: logger, store: st, runLog: runLog, hub: hub, eng: eng}, nil
 }
 
 // Start 一次性完成全部启动工作（连接 MCP Hub、恢复中断后台任务、预加载待办、启动定时与事件源），
@@ -193,7 +193,7 @@ func (i *Instance) Close() error {
 			firstErr = fmt.Errorf("botcore: close store: %w", err)
 		}
 	}
-	if err := closeRunLog(i.events); err != nil && firstErr == nil {
+	if err := closeRunLog(i.runLog); err != nil && firstErr == nil {
 		firstErr = fmt.Errorf("botcore: close run log: %w", err)
 	}
 	return firstErr
