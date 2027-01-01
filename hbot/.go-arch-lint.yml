@@ -12,10 +12,10 @@ components:
     in: cmd/hbot
   server-host:
     in: internal/server/serverhost
-  server-middle:
-    in:
-      - internal/server/botruntime
-      - internal/server/opsapi
+  server-botruntime:
+    in: internal/server/botruntime
+  server-opsapi:
+    in: internal/server/opsapi
   server-config:
     in: internal/server/config
   client:
@@ -29,16 +29,22 @@ deps:
   cmd:
     mayDependOn:
       - server-host
-      - server-middle
+      - server-botruntime
+      - server-opsapi
       - server-config
       - client
       - common
   server-host:
     mayDependOn:
-      - server-middle
+      - server-botruntime
+      - server-opsapi
       - server-config
       - common
-  server-middle:
+  server-botruntime:
+    mayDependOn:
+      - server-config
+      - common
+  server-opsapi:
     mayDependOn:
       - server-config
       - common
