@@ -286,7 +286,7 @@ jobs:
           report="${RUNNER_TEMP}/stats-report.md"
           {
             printf '%s\n' "${COMMENT_MARKER}"
-            echo "# CI 统计报告"
+            echo "# CI 代码变更与覆盖率统计"
             echo ""
             printf '提交：%s\n' "\`${HEAD_SHA:0:7}\`"
             echo ""
