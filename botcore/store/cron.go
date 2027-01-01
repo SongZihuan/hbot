@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SongZihuan/hbot/botcore/internal/engine"
+	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
 )
 
 // cronTimeLayout 是固定宽度的 UTC 时间格式，保证 SQLite 中 fire_at 字符串比较与时间序严格一致。
@@ -60,9 +60,9 @@ type cronWritePayload struct {
 }
 
 // ScheduleCron 在事务内创建或更新同 ID 的 pending 定时条目。
-func (s *Store) ScheduleCron(ctx context.Context, in engine.CronScheduleInput) (engine.CronEntry, error) {
+func (s *Store) ScheduleCron(ctx context.Context, in storecontract.CronScheduleInput) (storecontract.CronEntry, error) {
 	if in.FireAt.IsZero() {
-		return engine.CronEntry{}, errors.New("fire_at is required")
+		return storecontract.CronEntry{}, errors.New("fire_at is required")
 	}
 	now := in.Now
 	if now.IsZero() {
@@ -84,33 +84,33 @@ func (s *Store) ScheduleCron(ctx context.Context, in engine.CronScheduleInput) (
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return engine.CronEntry{}, fmt.Errorf("store: begin schedule cron tx: %w", err)
+		return storecontract.CronEntry{}, fmt.Errorf("store: begin schedule cron tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
 	entry, err := upsertPendingCronTx(ctx, tx, w)
 	if err != nil {
-		return engine.CronEntry{}, err
+		return storecontract.CronEntry{}, err
 	}
 	if err := tx.Commit(); err != nil {
-		return engine.CronEntry{}, fmt.Errorf("store: commit schedule cron tx: %w", err)
+		return storecontract.CronEntry{}, fmt.Errorf("store: commit schedule cron tx: %w", err)
 	}
 	return entry, nil
 }
 
 // upsertPendingCronTx 在事务内更新既有同 ID 的 pending 定时，或插入新记录。
-func upsertPendingCronTx(ctx context.Context, tx *sql.Tx, w cronWritePayload) (engine.CronEntry, error) {
+func upsertPendingCronTx(ctx context.Context, tx *sql.Tx, w cronWritePayload) (storecontract.CronEntry, error) {
 	if w.id == "" {
 		id, err := nextCronIDTx(ctx, tx)
 		if err != nil {
-			return engine.CronEntry{}, err
+			return storecontract.CronEntry{}, err
 		}
 		w.id = id
 		return insertPendingCronTx(ctx, tx, w)
 	}
 	entry, updated, err := tryUpdatePendingCronTx(ctx, tx, w)
 	if err != nil {
-		return engine.CronEntry{}, err
+		return storecontract.CronEntry{}, err
 	}
 	if updated {
 		return entry, nil
@@ -119,47 +119,47 @@ func upsertPendingCronTx(ctx context.Context, tx *sql.Tx, w cronWritePayload) (e
 }
 
 // tryUpdatePendingCronTx 若存在同 ID 的 pending 记录则就地更新并返回 updated=true。
-func tryUpdatePendingCronTx(ctx context.Context, tx *sql.Tx, w cronWritePayload) (engine.CronEntry, bool, error) {
+func tryUpdatePendingCronTx(ctx context.Context, tx *sql.Tx, w cronWritePayload) (storecontract.CronEntry, bool, error) {
 	var seq int64
 	var createdStr string
 	err := tx.QueryRowContext(ctx,
-		`SELECT seq, created_at FROM cron_jobs WHERE id = ? AND status = ?`, w.id, string(engine.CronPending),
+		`SELECT seq, created_at FROM cron_jobs WHERE id = ? AND status = ?`, w.id, string(storecontract.CronPending),
 	).Scan(&seq, &createdStr)
 	if errors.Is(err, sql.ErrNoRows) {
-		return engine.CronEntry{}, false, nil
+		return storecontract.CronEntry{}, false, nil
 	}
 	if err != nil {
-		return engine.CronEntry{}, false, fmt.Errorf("store: query pending cron %q: %w", w.id, err)
+		return storecontract.CronEntry{}, false, fmt.Errorf("store: query pending cron %q: %w", w.id, err)
 	}
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE cron_jobs SET fire_at = ?, reason = ?, payload = ?, todo_id = ?, updated_at = ? WHERE seq = ?`,
 		w.fireStr, w.reason, w.payloadStr, w.todoID, w.nowStr, seq,
 	); err != nil {
-		return engine.CronEntry{}, false, fmt.Errorf("store: update cron %q: %w", w.id, err)
+		return storecontract.CronEntry{}, false, fmt.Errorf("store: update cron %q: %w", w.id, err)
 	}
-	return engine.CronEntry{
+	return storecontract.CronEntry{
 		Seq: seq, ID: w.id, FireAt: w.fireAt, Reason: w.reason, Payload: append([]byte(nil), w.payload...),
-		TodoID: w.todoID, Status: engine.CronPending, CreatedAt: parseCronTime(createdStr), UpdatedAt: w.now,
+		TodoID: w.todoID, Status: storecontract.CronPending, CreatedAt: parseCronTime(createdStr), UpdatedAt: w.now,
 	}, true, nil
 }
 
 // insertPendingCronTx 在事务内插入一条新的 pending 定时记录。
-func insertPendingCronTx(ctx context.Context, tx *sql.Tx, w cronWritePayload) (engine.CronEntry, error) {
+func insertPendingCronTx(ctx context.Context, tx *sql.Tx, w cronWritePayload) (storecontract.CronEntry, error) {
 	res, err := tx.ExecContext(ctx,
 		`INSERT INTO cron_jobs (id, fire_at, reason, payload, todo_id, status, fired_at, created_at, updated_at)
 		 VALUES (?, ?, ?, ?, ?, ?, '', ?, ?)`,
-		w.id, w.fireStr, w.reason, w.payloadStr, w.todoID, string(engine.CronPending), w.nowStr, w.nowStr,
+		w.id, w.fireStr, w.reason, w.payloadStr, w.todoID, string(storecontract.CronPending), w.nowStr, w.nowStr,
 	)
 	if err != nil {
-		return engine.CronEntry{}, fmt.Errorf("store: insert cron %q: %w", w.id, err)
+		return storecontract.CronEntry{}, fmt.Errorf("store: insert cron %q: %w", w.id, err)
 	}
 	seq, err := res.LastInsertId()
 	if err != nil {
-		return engine.CronEntry{}, fmt.Errorf("store: cron last insert id: %w", err)
+		return storecontract.CronEntry{}, fmt.Errorf("store: cron last insert id: %w", err)
 	}
-	return engine.CronEntry{
+	return storecontract.CronEntry{
 		Seq: seq, ID: w.id, FireAt: w.fireAt, Reason: w.reason, Payload: append([]byte(nil), w.payload...),
-		TodoID: w.todoID, Status: engine.CronPending, CreatedAt: w.now, UpdatedAt: w.now,
+		TodoID: w.todoID, Status: storecontract.CronPending, CreatedAt: w.now, UpdatedAt: w.now,
 	}, nil
 }
 
@@ -174,7 +174,7 @@ func nextCronIDTx(ctx context.Context, tx *sql.Tx) (string, error) {
 		var existing string
 		err := tx.QueryRowContext(ctx,
 			`SELECT id FROM cron_jobs WHERE id = ? AND status = ?`,
-			id, string(engine.CronPending),
+			id, string(storecontract.CronPending),
 		).Scan(&existing)
 		if errors.Is(err, sql.ErrNoRows) {
 			return id, nil
@@ -190,7 +190,7 @@ func (s *Store) CancelCron(ctx context.Context, id string) (bool, error) {
 	nowStr := formatCronTime(time.Now().UTC())
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE cron_jobs SET status = ?, updated_at = ? WHERE id = ? AND status = ?`,
-		string(engine.CronCancelled), nowStr, strings.TrimSpace(id), string(engine.CronPending),
+		string(storecontract.CronCancelled), nowStr, strings.TrimSpace(id), string(storecontract.CronPending),
 	)
 	if err != nil {
 		return false, fmt.Errorf("store: cancel cron %q: %w", id, err)
@@ -212,7 +212,7 @@ func (s *Store) CancelCronsByTodo(ctx context.Context, todoID string) (int, erro
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE cron_jobs SET status = ?, updated_at = ?
 		 WHERE status = ? AND (todo_id = ? OR id = ?)`,
-		string(engine.CronCancelled), nowStr, string(engine.CronPending), todoID, deferCronPrefix+todoID,
+		string(storecontract.CronCancelled), nowStr, string(storecontract.CronPending), todoID, deferCronPrefix+todoID,
 	)
 	if err != nil {
 		return 0, fmt.Errorf("store: cancel crons for todo %q: %w", todoID, err)
@@ -225,7 +225,7 @@ func (s *Store) CancelCronsByTodo(ctx context.Context, todoID string) (int, erro
 }
 
 // ListCrons 按触发时间升序、序号升序返回定时条目；status 为空时返回全部状态。
-func (s *Store) ListCrons(ctx context.Context, status engine.CronStatus) ([]engine.CronEntry, error) {
+func (s *Store) ListCrons(ctx context.Context, status storecontract.CronStatus) ([]storecontract.CronEntry, error) {
 	const cols = `SELECT seq, id, fire_at, reason, payload, todo_id, status, fired_at, created_at, updated_at
 		FROM cron_jobs`
 	var rows *sql.Rows
@@ -240,7 +240,7 @@ func (s *Store) ListCrons(ctx context.Context, status engine.CronStatus) ([]engi
 	}
 	defer func() { _ = rows.Close() }()
 
-	var out []engine.CronEntry
+	var out []storecontract.CronEntry
 	for rows.Next() {
 		entry, err := scanCronRow(rows)
 		if err != nil {
@@ -255,7 +255,7 @@ func (s *Store) ListCrons(ctx context.Context, status engine.CronStatus) ([]engi
 }
 
 // FireDueCrons 在单事务内把所有到点的 pending 定时标为 fired 并幂等写入统一 todos 表。
-func (s *Store) FireDueCrons(ctx context.Context, now time.Time) (engine.CronFireResult, error) {
+func (s *Store) FireDueCrons(ctx context.Context, now time.Time) (storecontract.CronFireResult, error) {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	} else {
@@ -265,35 +265,35 @@ func (s *Store) FireDueCrons(ctx context.Context, now time.Time) (engine.CronFir
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return engine.CronFireResult{}, fmt.Errorf("store: begin fire crons tx: %w", err)
+		return storecontract.CronFireResult{}, fmt.Errorf("store: begin fire crons tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
 	due, err := listDueCronsTx(ctx, tx, nowStr)
 	if err != nil {
-		return engine.CronFireResult{}, err
+		return storecontract.CronFireResult{}, err
 	}
 
-	var res engine.CronFireResult
+	var res storecontract.CronFireResult
 	for i := range due {
 		entry := &due[i]
 		upd, err := tx.ExecContext(ctx,
 			`UPDATE cron_jobs SET status = ?, fired_at = ?, updated_at = ?
 			 WHERE seq = ? AND status = ?`,
-			string(engine.CronFired), nowStr, nowStr, entry.Seq, string(engine.CronPending),
+			string(storecontract.CronFired), nowStr, nowStr, entry.Seq, string(storecontract.CronPending),
 		)
 		if err != nil {
-			return engine.CronFireResult{}, fmt.Errorf("store: fire cron %q: %w", entry.ID, err)
+			return storecontract.CronFireResult{}, fmt.Errorf("store: fire cron %q: %w", entry.ID, err)
 		}
 		if affected, _ := upd.RowsAffected(); affected == 0 {
 			continue
 		}
-		entry.Status = engine.CronFired
+		entry.Status = storecontract.CronFired
 		entry.FiredAt = now
 		entry.UpdatedAt = now
 		newly, err := insertCronTodoTx(ctx, tx, *entry)
 		if err != nil {
-			return engine.CronFireResult{}, err
+			return storecontract.CronFireResult{}, err
 		}
 		if newly {
 			res.NewlyNotified++
@@ -303,34 +303,34 @@ func (s *Store) FireDueCrons(ctx context.Context, now time.Time) (engine.CronFir
 
 	var nextRaw sql.NullString
 	if err := tx.QueryRowContext(ctx,
-		`SELECT MIN(fire_at) FROM cron_jobs WHERE status = ?`, string(engine.CronPending),
+		`SELECT MIN(fire_at) FROM cron_jobs WHERE status = ?`, string(storecontract.CronPending),
 	).Scan(&nextRaw); err != nil {
-		return engine.CronFireResult{}, fmt.Errorf("store: query next cron fire_at: %w", err)
+		return storecontract.CronFireResult{}, fmt.Errorf("store: query next cron fire_at: %w", err)
 	}
 	if nextRaw.Valid {
 		res.NextFireAt = parseCronTime(nextRaw.String)
 	}
 	if err := tx.Commit(); err != nil {
-		return engine.CronFireResult{}, fmt.Errorf("store: commit fire crons tx: %w", err)
+		return storecontract.CronFireResult{}, fmt.Errorf("store: commit fire crons tx: %w", err)
 	}
 	return res, nil
 }
 
 // listDueCronsTx 查询事务内所有已到点的 pending 条目并提前关闭 rows。
-func listDueCronsTx(ctx context.Context, tx *sql.Tx, nowStr string) ([]engine.CronEntry, error) {
+func listDueCronsTx(ctx context.Context, tx *sql.Tx, nowStr string) ([]storecontract.CronEntry, error) {
 	rows, err := tx.QueryContext(ctx,
 		`SELECT seq, id, fire_at, reason, payload, todo_id, status, fired_at, created_at, updated_at
 		 FROM cron_jobs
 		 WHERE status = ? AND fire_at <= ?
 		 ORDER BY fire_at ASC, seq ASC`,
-		string(engine.CronPending), nowStr,
+		string(storecontract.CronPending), nowStr,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("store: query due crons: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 
-	var due []engine.CronEntry
+	var due []storecontract.CronEntry
 	for rows.Next() {
 		entry, err := scanCronRow(rows)
 		if err != nil {
@@ -344,47 +344,21 @@ func listDueCronsTx(ctx context.Context, tx *sql.Tx, nowStr string) ([]engine.Cr
 	return due, nil
 }
 
-// insertCronTodoTx 在事务内以 (cron, CronEventID) 幂等键将到点定时写入统一 todos 表。
-func insertCronTodoTx(ctx context.Context, tx *sql.Tx, entry engine.CronEntry) (bool, error) {
-	obs := engine.CronTodoObservation(entry)
-	id, err := nextTodoIDTx(ctx, tx)
-	if err != nil {
-		return false, err
-	}
-	title, detail := observationTitleAndDetail(obs)
-	nowStr := obs.Timestamp.UTC().Format(time.RFC3339Nano)
-	res, err := tx.ExecContext(ctx,
-		`INSERT OR IGNORE INTO todos
-		 (id, title, detail, source, event_name, event_id, status, resolution, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?)`,
-		id, title, detail, obs.EndpointID, obs.EventName, obs.EventID,
-		string(engine.TodoPending), nowStr, nowStr,
-	)
-	if err != nil {
-		return false, fmt.Errorf("store: insert cron todo %q: %w", entry.ID, err)
-	}
-	affected, err := res.RowsAffected()
-	if err != nil {
-		return false, fmt.Errorf("store: cron todo rows affected: %w", err)
-	}
-	return affected > 0, nil
-}
-
-// scanCronRow 将查询行解码为 [engine.CronEntry]。
-func scanCronRow(sc todoScanner) (engine.CronEntry, error) {
-	var entry engine.CronEntry
+// scanCronRow 将查询行解码为 [storecontract.CronEntry]。
+func scanCronRow(sc todoScanner) (storecontract.CronEntry, error) {
+	var entry storecontract.CronEntry
 	var fireStr, payloadStr, statusStr, firedStr, createdStr, updatedStr string
 	if err := sc.Scan(
 		&entry.Seq, &entry.ID, &fireStr, &entry.Reason, &payloadStr,
 		&entry.TodoID, &statusStr, &firedStr, &createdStr, &updatedStr,
 	); err != nil {
-		return engine.CronEntry{}, fmt.Errorf("store: scan cron row: %w", err)
+		return storecontract.CronEntry{}, fmt.Errorf("store: scan cron row: %w", err)
 	}
 	entry.FireAt = parseCronTime(fireStr)
 	if payloadStr != "" {
 		entry.Payload = json.RawMessage(payloadStr)
 	}
-	entry.Status = engine.CronStatus(statusStr)
+	entry.Status = storecontract.CronStatus(statusStr)
 	entry.FiredAt = parseCronTime(firedStr)
 	entry.CreatedAt = parseCronTime(createdStr)
 	entry.UpdatedAt = parseCronTime(updatedStr)

@@ -9,13 +9,13 @@ import (
 	"time"
 
 	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
-	mcpcontract "github.com/SongZihuan/hbot/botcore/common/mcp"
+	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
 )
 
-// todoService 封装 [TodoStore]，管理外部事件入队、待办查询与内置 todo__* 工具集。
+// todoService 封装 [storecontract.TodoStore]，管理外部事件入队、待办查询与内置 todo__* 工具集。
 type todoService struct {
 	// store 是统一待办队列持久化端口。
-	store TodoStore
+	store storecontract.TodoStore
 	// fgTimeout 是内置待办工具的前台超时时长。
 	fgTimeout time.Duration
 	// cron 是引擎内置定时调度器，用于推迟待办与在办完/放弃时清理关联定时。
@@ -29,7 +29,7 @@ type todoService struct {
 }
 
 // newTodoService 构造 [todoService]。
-func newTodoService(store TodoStore, logger *slog.Logger) *todoService {
+func newTodoService(store storecontract.TodoStore, logger *slog.Logger) *todoService {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -42,20 +42,20 @@ func (s *todoService) setCron(c *cronManager) {
 }
 
 // enqueueObservation 将外部观察幂等写入统一待办队列。
-func (s *todoService) enqueueObservation(ctx context.Context, obs mcpcontract.Observation) (TodoItem, bool, error) {
+func (s *todoService) enqueueObservation(ctx context.Context, obs storecontract.ObservationRecord) (storecontract.TodoItem, bool, error) {
 	if obs.Timestamp.IsZero() {
 		obs.Timestamp = time.Now().UTC()
 	}
 	item, newly, err := s.store.EnqueueObservation(ctx, obs)
 	if err == nil && newly && s.engine != nil {
-		s.engine.notePendingTodos([]TodoItem{item})
+		s.engine.notePendingTodos([]storecontract.TodoItem{item})
 	}
 	return item, newly, err
 }
 
-// listPending 全量返回当前处于 [TodoPending] 状态的待办，不设条数上限。
-func (s *todoService) listPending(ctx context.Context) ([]TodoItem, error) {
-	return s.store.ListTodos(ctx, TodoPending)
+// listPending 全量返回当前处于 [storecontract.TodoPending] 状态的待办，不设条数上限。
+func (s *todoService) listPending(ctx context.Context) ([]storecontract.TodoItem, error) {
+	return s.store.ListTodos(ctx, storecontract.TodoPending)
 }
 
 // ListTools 返回内置待办工具集的有序说明，均设为仅允许前台执行。
@@ -123,7 +123,7 @@ func (s *todoService) Call(ctx context.Context, call llmcontract.ToolCall) (llmc
 
 // callCreate 处理 todo__create 调用。
 func (s *todoService) callCreate(ctx context.Context, call llmcontract.ToolCall) llmcontract.ToolResult {
-	var args TodoCreateInput
+	var args storecontract.TodoCreateInput
 	if err := json.Unmarshal(call.Arguments, &args); err != nil {
 		return toolErrResult(call, fmt.Sprintf("invalid arguments JSON: %v", err))
 	}
@@ -132,14 +132,14 @@ func (s *todoService) callCreate(ctx context.Context, call llmcontract.ToolCall)
 		return toolErrResult(call, err.Error())
 	}
 	if s.engine != nil {
-		s.engine.notePendingTodos([]TodoItem{item})
+		s.engine.notePendingTodos([]storecontract.TodoItem{item})
 	}
 	return toolJSONResult(call, item)
 }
 
 // callUpdate 处理 todo__update 调用。
 func (s *todoService) callUpdate(ctx context.Context, call llmcontract.ToolCall) llmcontract.ToolResult {
-	var args TodoUpdateInput
+	var args storecontract.TodoUpdateInput
 	if err := json.Unmarshal(call.Arguments, &args); err != nil {
 		return toolErrResult(call, fmt.Sprintf("invalid arguments JSON: %v", err))
 	}
@@ -159,9 +159,9 @@ func (s *todoService) callComplete(ctx context.Context, call llmcontract.ToolCal
 	if err := json.Unmarshal(call.Arguments, &args); err != nil {
 		return toolErrResult(call, fmt.Sprintf("invalid arguments JSON: %v", err))
 	}
-	item, err := s.store.ResolveTodo(ctx, TodoResolveInput{
+	item, err := s.store.ResolveTodo(ctx, storecontract.TodoResolveInput{
 		ID:         args.ID,
-		Status:     TodoDone,
+		Status:     storecontract.TodoDone,
 		Resolution: strings.TrimSpace(args.Notes),
 	})
 	if err != nil {
@@ -183,9 +183,9 @@ func (s *todoService) callAbandon(ctx context.Context, call llmcontract.ToolCall
 	if err := json.Unmarshal(call.Arguments, &args); err != nil {
 		return toolErrResult(call, fmt.Sprintf("invalid arguments JSON: %v", err))
 	}
-	item, err := s.store.ResolveTodo(ctx, TodoResolveInput{
+	item, err := s.store.ResolveTodo(ctx, storecontract.TodoResolveInput{
 		ID:         args.ID,
-		Status:     TodoAbandoned,
+		Status:     storecontract.TodoAbandoned,
 		Resolution: strings.TrimSpace(args.Reason),
 	})
 	if err != nil {
@@ -213,7 +213,7 @@ func (s *todoService) cancelLinkedCrons(ctx context.Context, todoID string) {
 
 // callDefer 处理 todo__defer 调用，先成功调度定时唤醒，再把待办标记为 deferred。
 //
-// 调度失败时直接返回工具错误，待办保持 [TodoPending]，确保不会丢失。
+// 调度失败时直接返回工具错误，待办保持 [storecontract.TodoPending]，确保不会丢失。
 func (s *todoService) callDefer(ctx context.Context, call llmcontract.ToolCall) llmcontract.ToolResult {
 	var args struct {
 		ID     string `json:"id"`
@@ -234,7 +234,7 @@ func (s *todoService) callDefer(ctx context.Context, call llmcontract.ToolCall) 
 	if err != nil {
 		return toolErrResult(call, err.Error())
 	}
-	if item.Status != TodoPending {
+	if item.Status != storecontract.TodoPending {
 		return toolErrResult(call, fmt.Sprintf("todo %q is not pending (status=%s)", item.ID, item.Status))
 	}
 	if s.cron == nil {
@@ -251,9 +251,9 @@ func (s *todoService) callDefer(ctx context.Context, call llmcontract.ToolCall) 
 	}
 	schedRaw, _ := json.Marshal(entry)
 	resolution := formatDeferResolution(args.Reason, string(schedRaw))
-	resolved, err := s.store.ResolveTodo(ctx, TodoResolveInput{
+	resolved, err := s.store.ResolveTodo(ctx, storecontract.TodoResolveInput{
 		ID:         item.ID,
-		Status:     TodoDeferred,
+		Status:     storecontract.TodoDeferred,
 		Resolution: resolution,
 	})
 	if err != nil {
@@ -281,14 +281,14 @@ func (s *todoService) callList(ctx context.Context, call llmcontract.ToolCall) l
 		}
 	}
 	filter := strings.ToLower(strings.TrimSpace(args.Status))
-	var status TodoStatus
+	var status storecontract.TodoStatus
 	switch filter {
-	case "", string(TodoPending):
-		status = TodoPending
+	case "", string(storecontract.TodoPending):
+		status = storecontract.TodoPending
 	case "all":
 		status = ""
 	default:
-		status = TodoStatus(filter)
+		status = storecontract.TodoStatus(filter)
 	}
 	items, err := s.store.ListTodos(ctx, status)
 	if err != nil {

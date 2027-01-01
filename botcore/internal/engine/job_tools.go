@@ -8,6 +8,7 @@ import (
 	"time"
 
 	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
+	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
 )
 
 // ListTools 返回内置 job__* 工具集说明，均设为仅允许前台执行。
@@ -60,9 +61,9 @@ func (m *jobManager) callStatus(ctx context.Context, call llmcontract.ToolCall) 
 		return toolJSONResult(call, job)
 	}
 	filter := strings.ToLower(strings.TrimSpace(args.Status))
-	var status JobStatus
+	var status storecontract.JobStatus
 	if filter != "" && filter != "all" {
-		status = JobStatus(filter)
+		status = storecontract.JobStatus(filter)
 	}
 	jobs, err := m.store.ListJobs(ctx, status)
 	if err != nil {
@@ -116,9 +117,9 @@ func (m *jobManager) callCancel(ctx context.Context, call llmcontract.ToolCall) 
 		cancel()
 	}
 	msg := fmt.Sprintf("后台任务 %s 已被取消，副作用不确定。", id)
-	job, _, err := m.store.CompleteJob(context.Background(), JobCompleteInput{
+	job, _, err := m.store.CompleteJob(context.Background(), storecontract.JobCompleteInput{
 		ID:         id,
-		Status:     JobCancelled,
+		Status:     storecontract.JobCancelled,
 		Result:     msg,
 		IsError:    true,
 		FinishedAt: time.Now().UTC(),
@@ -130,7 +131,7 @@ func (m *jobManager) callCancel(ctx context.Context, call llmcontract.ToolCall) 
 		m.mu.Unlock()
 		return toolErrResult(call, fmt.Sprintf("cancel job %s persist failed (signal sent, 副作用不确定): %v", id, err))
 	}
-	m.noteJobs([]Job{job})
+	m.noteJobs([]storecontract.Job{job})
 	return toolJSONResult(call, job)
 }
 
@@ -147,19 +148,19 @@ func normalizeToolResult(call llmcontract.ToolCall, res llmcontract.ToolResult, 
 }
 
 // runningReceipt 构造工具转入后台时立即返回给模型的回执。
-func runningReceipt(call llmcontract.ToolCall, job Job) llmcontract.ToolResult {
+func runningReceipt(call llmcontract.ToolCall, job storecontract.Job) llmcontract.ToolResult {
 	return runningReceiptForReason(call, job, promoteTimeout)
 }
 
 // runningReceiptForReason 按转后台触发原因构造立即返回给模型的运行中回执。
-func runningReceiptForReason(call llmcontract.ToolCall, job Job, reason promoteReason) llmcontract.ToolResult {
+func runningReceiptForReason(call llmcontract.ToolCall, job storecontract.Job, reason promoteReason) llmcontract.ToolResult {
 	msg := "任务已转入后台运行；完成后结果会作为新事件进入待办队列并唤醒主循环。可用 job__status 查询或 job__cancel 取消。"
 	if reason == promoteUrgent {
 		msg = "因收到新事件触发突发思考，任务已立即转入后台运行；完成后结果会作为新事件进入待办队列并唤醒主循环。可用 job__status 查询或 job__cancel 取消。"
 	}
 	return toolJSONResult(call, jobReceipt{
 		JobID:             job.ID,
-		Status:            JobRunning,
+		Status:            storecontract.JobRunning,
 		ToolName:          job.ToolName,
 		BackgroundTimeout: formatTimeoutValue(job.BackgroundTimeout),
 		Message:           msg,
@@ -167,7 +168,7 @@ func runningReceiptForReason(call llmcontract.ToolCall, job Job, reason promoteR
 }
 
 // jobTodoNotice 构造后台任务终态写入统一待办队列的通知载荷。
-func jobTodoNotice(job Job) JobTodoNotice {
+func jobTodoNotice(job storecontract.Job) storecontract.JobTodoNotice {
 	raw, _ := json.Marshal(map[string]any{
 		"job_id":    job.ID,
 		"tool_name": job.ToolName,
@@ -175,7 +176,7 @@ func jobTodoNotice(job Job) JobTodoNotice {
 		"is_error":  job.IsError,
 		"result":    job.Result,
 	})
-	return JobTodoNotice{
+	return storecontract.JobTodoNotice{
 		EventName: "job." + string(job.Status),
 		Title:     fmt.Sprintf("background job %s %s (%s)", job.ID, job.Status, job.ToolName),
 		Detail:    raw,
@@ -183,6 +184,6 @@ func jobTodoNotice(job Job) JobTodoNotice {
 }
 
 // formatInterruptedResult 生成重启中断任务的统一说明文本。
-func formatInterruptedResult(job Job) string {
+func formatInterruptedResult(job storecontract.Job) string {
 	return fmt.Sprintf("后台任务 %s（%s）因进程重启已中断，副作用不确定。", job.ID, job.ToolName)
 }

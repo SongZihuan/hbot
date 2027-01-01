@@ -9,6 +9,7 @@ import (
 	"time"
 
 	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
+	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
 )
 
 // cronManager 负责引擎内持久化定时调度的后台协程与内置 cron__* 工具集。
@@ -16,7 +17,7 @@ import (
 // 定时协程只负责在到点时把条目原子写入统一待办队列并通知唤醒通道，不替模型自动延后或退避。
 type cronManager struct {
 	// store 是定时唤醒持久化端口。
-	store CronStore
+	store storecontract.CronStore
 	// fgTimeout 是内置 cron__* 工具的前台超时时长。
 	fgTimeout time.Duration
 	// retryBackoff 是到点扫描失败后的重试等待时长。
@@ -32,7 +33,7 @@ type cronManager struct {
 }
 
 // newCronManager 构造 [cronManager]。
-func newCronManager(store CronStore, fgTimeout, retryBackoff time.Duration, logger *slog.Logger) *cronManager {
+func newCronManager(store storecontract.CronStore, fgTimeout, retryBackoff time.Duration, logger *slog.Logger) *cronManager {
 	if fgTimeout <= 0 {
 		fgTimeout = defaultActionTimeout
 	}
@@ -128,10 +129,10 @@ func (m *cronManager) waitNext(ctx context.Context, nextAt time.Time) {
 }
 
 // schedule 持久化一条定时唤醒并通知后台协程刷新等待定时器。
-func (m *cronManager) schedule(ctx context.Context, in CronScheduleInput) (CronEntry, error) {
+func (m *cronManager) schedule(ctx context.Context, in storecontract.CronScheduleInput) (storecontract.CronEntry, error) {
 	entry, err := m.store.ScheduleCron(ctx, in)
 	if err != nil {
-		return CronEntry{}, err
+		return storecontract.CronEntry{}, err
 	}
 	m.noteSchedule(entry)
 	m.signalSchedule()
@@ -163,10 +164,10 @@ func (m *cronManager) cancelByTodo(ctx context.Context, todoID string) (int, err
 }
 
 // deferTodo 为待办安排确定性 ID 的未来唤醒，并绑定 todoID 以便办完或放弃时自动清理。
-func (m *cronManager) deferTodo(ctx context.Context, in deferTodoInput) (CronEntry, error) {
+func (m *cronManager) deferTodo(ctx context.Context, in deferTodoInput) (storecontract.CronEntry, error) {
 	fireAt, err := parseCronFireAt(in.After, in.At, time.Now().UTC())
 	if err != nil {
-		return CronEntry{}, err
+		return storecontract.CronEntry{}, err
 	}
 	reason := strings.TrimSpace(in.Reason)
 	if reason == "" {
@@ -180,9 +181,9 @@ func (m *cronManager) deferTodo(ctx context.Context, in deferTodoInput) (CronEnt
 		"reason":           reason,
 	})
 	if err != nil {
-		return CronEntry{}, err
+		return storecontract.CronEntry{}, err
 	}
-	return m.schedule(ctx, CronScheduleInput{
+	return m.schedule(ctx, storecontract.CronScheduleInput{
 		ID:      deferCronID(in.Todo.ID),
 		FireAt:  fireAt,
 		Reason:  reason,
@@ -281,7 +282,7 @@ func (m *cronManager) callSchedule(ctx context.Context, call llmcontract.ToolCal
 	if err != nil {
 		return toolErrResult(call, err.Error())
 	}
-	entry, err := m.schedule(ctx, CronScheduleInput{
+	entry, err := m.schedule(ctx, storecontract.CronScheduleInput{
 		ID:      strings.TrimSpace(args.ID),
 		FireAt:  fireAt,
 		Reason:  strings.TrimSpace(args.Reason),
@@ -313,7 +314,7 @@ func (m *cronManager) callCancel(ctx context.Context, call llmcontract.ToolCall)
 	if !cancelled {
 		return toolErrResult(call, fmt.Sprintf("cron %q not found or not pending", id))
 	}
-	return toolJSONResult(call, map[string]any{"id": id, "status": CronCancelled})
+	return toolJSONResult(call, map[string]any{"id": id, "status": storecontract.CronCancelled})
 }
 
 // callList 处理 cron__list 调用；传入 all 或空值按规则过滤。
@@ -327,14 +328,14 @@ func (m *cronManager) callList(ctx context.Context, call llmcontract.ToolCall) l
 		}
 	}
 	filter := strings.ToLower(strings.TrimSpace(args.Status))
-	var status CronStatus
+	var status storecontract.CronStatus
 	switch filter {
-	case "", string(CronPending):
-		status = CronPending
+	case "", string(storecontract.CronPending):
+		status = storecontract.CronPending
 	case "all":
 		status = ""
 	default:
-		status = CronStatus(filter)
+		status = storecontract.CronStatus(filter)
 	}
 	items, err := m.store.ListCrons(ctx, status)
 	if err != nil {

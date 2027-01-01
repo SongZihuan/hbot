@@ -9,9 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
-	mcpcontract "github.com/SongZihuan/hbot/botcore/common/mcp"
-	"github.com/SongZihuan/hbot/botcore/internal/engine"
+	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
 )
 
 func TestStorePersistence(t *testing.T) {
@@ -30,18 +28,18 @@ func TestStorePersistence(t *testing.T) {
 	}
 
 	// 时间线追加与压缩。
-	id1, err := s.AppendTimeline(ctx, llmcontract.Message{Role: llmcontract.RoleUser, Content: "msg-1"})
+	id1, err := s.AppendTimeline(ctx, storecontract.TimelineMessage{Role: "user", Content: "msg-1"})
 	if err != nil {
 		t.Fatalf("AppendTimeline 1: %v", err)
 	}
-	id2, err := s.AppendTimeline(ctx, llmcontract.Message{Role: llmcontract.RoleAssistant, Content: "msg-2"})
+	id2, err := s.AppendTimeline(ctx, storecontract.TimelineMessage{Role: "assistant", Content: "msg-2"})
 	if err != nil {
 		t.Fatalf("AppendTimeline 2: %v", err)
 	}
 	if id2 <= id1 {
 		t.Fatalf("expected increasing timeline IDs, got %d then %d", id1, id2)
 	}
-	if err := s.CompactTimeline(ctx, id1, engine.TimelineSummary{
+	if err := s.CompactTimeline(ctx, id1, storecontract.TimelineSummary{
 		Summary:       "compacted msg-1",
 		CompactedUpTo: id1,
 		StepCount:     1,
@@ -50,7 +48,7 @@ func TestStorePersistence(t *testing.T) {
 	}
 
 	// 外部观察原子入队、去重并推进 cursor。
-	item1, newly, err := s.EnqueueObservation(ctx, mcpcontract.Observation{
+	item1, newly, err := s.EnqueueObservation(ctx, storecontract.ObservationRecord{
 		EndpointID: "tg",
 		EventID:    "evt-1",
 		EventName:  "telegram.message.received",
@@ -58,10 +56,10 @@ func TestStorePersistence(t *testing.T) {
 		Text:       "hello",
 		RawData:    json.RawMessage(`{"text":"hello"}`),
 	})
-	if err != nil || !newly || item1.ID == "" || item1.Status != engine.TodoPending {
+	if err != nil || !newly || item1.ID == "" || item1.Status != storecontract.TodoPending {
 		t.Fatalf("expected new todo item, got item=%+v newly=%v err=%v", item1, newly, err)
 	}
-	itemDup, newlyDup, err := s.EnqueueObservation(ctx, mcpcontract.Observation{
+	itemDup, newlyDup, err := s.EnqueueObservation(ctx, storecontract.ObservationRecord{
 		EndpointID: "tg",
 		EventID:    "evt-1",
 		EventName:  "telegram.message.received",
@@ -77,31 +75,31 @@ func TestStorePersistence(t *testing.T) {
 	}
 
 	// 三种结局：办完、放弃、推迟。
-	created, err := s.CreateTodo(ctx, engine.TodoCreateInput{Title: "Submit PR #8", Detail: "refactor"})
+	created, err := s.CreateTodo(ctx, storecontract.TodoCreateInput{Title: "Submit PR #8", Detail: "refactor"})
 	if err != nil {
 		t.Fatalf("CreateTodo: %v", err)
 	}
-	abandoned, err := s.CreateTodo(ctx, engine.TodoCreateInput{Title: "Drop me"})
+	abandoned, err := s.CreateTodo(ctx, storecontract.TodoCreateInput{Title: "Drop me"})
 	if err != nil {
 		t.Fatalf("CreateTodo 2: %v", err)
 	}
-	deferred, err := s.CreateTodo(ctx, engine.TodoCreateInput{Title: "Later"})
+	deferred, err := s.CreateTodo(ctx, storecontract.TodoCreateInput{Title: "Later"})
 	if err != nil {
 		t.Fatalf("CreateTodo 3: %v", err)
 	}
-	if _, err := s.ResolveTodo(ctx, engine.TodoResolveInput{ID: item1.ID, Status: engine.TodoDone, Resolution: "replied"}); err != nil {
+	if _, err := s.ResolveTodo(ctx, storecontract.TodoResolveInput{ID: item1.ID, Status: storecontract.TodoDone, Resolution: "replied"}); err != nil {
 		t.Fatalf("ResolveTodo done: %v", err)
 	}
-	if _, err := s.ResolveTodo(ctx, engine.TodoResolveInput{ID: abandoned.ID, Status: engine.TodoAbandoned, Resolution: "wontdo"}); err != nil {
+	if _, err := s.ResolveTodo(ctx, storecontract.TodoResolveInput{ID: abandoned.ID, Status: storecontract.TodoAbandoned, Resolution: "wontdo"}); err != nil {
 		t.Fatalf("ResolveTodo abandoned: %v", err)
 	}
-	if _, err := s.ResolveTodo(ctx, engine.TodoResolveInput{ID: deferred.ID, Status: engine.TodoDeferred, Resolution: "alarm-1"}); err != nil {
+	if _, err := s.ResolveTodo(ctx, storecontract.TodoResolveInput{ID: deferred.ID, Status: storecontract.TodoDeferred, Resolution: "alarm-1"}); err != nil {
 		t.Fatalf("ResolveTodo deferred: %v", err)
 	}
 
 	// 验证全量列出超过 50 条待办。
 	for i := 0; i < 55; i++ {
-		if _, err := s.CreateTodo(ctx, engine.TodoCreateInput{Title: fmt.Sprintf("bulk-%d", i)}); err != nil {
+		if _, err := s.CreateTodo(ctx, storecontract.TodoCreateInput{Title: fmt.Sprintf("bulk-%d", i)}); err != nil {
 			t.Fatalf("bulk CreateTodo %d: %v", i, err)
 		}
 	}
@@ -110,7 +108,7 @@ func TestStorePersistence(t *testing.T) {
 	if _, err := s.WriteMemory(ctx, "AGENTS.md", "# Rules\nAlways verify."); err != nil {
 		t.Fatalf("WriteMemory: %v", err)
 	}
-	if _, err := s.EditMemory(ctx, engine.MemoryEditInput{Name: "AGENTS.md", OldText: "Always verify.", NewText: "Always verify thoroughly."}); err != nil {
+	if _, err := s.EditMemory(ctx, storecontract.MemoryEditInput{Name: "AGENTS.md", OldText: "Always verify.", NewText: "Always verify thoroughly."}); err != nil {
 		t.Fatalf("EditMemory: %v", err)
 	}
 	if _, err := s.AppendMemory(ctx, "AGENTS.md", "Rule 2: concise."); err != nil {
@@ -138,20 +136,20 @@ func TestStorePersistence(t *testing.T) {
 	if err != nil || sum == nil || sum.Summary != "compacted msg-1" || sum.CompactedUpTo != id1 {
 		t.Fatalf("unexpected summary: %+v err=%v", sum, err)
 	}
-	pending, err := s2.ListTodos(ctx, engine.TodoPending)
+	pending, err := s2.ListTodos(ctx, storecontract.TodoPending)
 	if err != nil || len(pending) != 56 {
 		t.Fatalf("expected 56 pending todos restored without truncation, got %d err=%v", len(pending), err)
 	}
-	if _, err := s2.ResolveTodo(ctx, engine.TodoResolveInput{ID: created.ID, Status: engine.TodoDone, Resolution: "merged"}); err != nil {
+	if _, err := s2.ResolveTodo(ctx, storecontract.TodoResolveInput{ID: created.ID, Status: storecontract.TodoDone, Resolution: "merged"}); err != nil {
 		t.Fatalf("ResolveTodo created: %v", err)
 	}
-	if got, _ := s2.GetTodo(ctx, item1.ID); got.Status != engine.TodoDone {
+	if got, _ := s2.GetTodo(ctx, item1.ID); got.Status != storecontract.TodoDone {
 		t.Fatalf("expected done persisted, got %+v", got)
 	}
-	if got, _ := s2.GetTodo(ctx, abandoned.ID); got.Status != engine.TodoAbandoned {
+	if got, _ := s2.GetTodo(ctx, abandoned.ID); got.Status != storecontract.TodoAbandoned {
 		t.Fatalf("expected abandoned persisted, got %+v", got)
 	}
-	if got, _ := s2.GetTodo(ctx, deferred.ID); got.Status != engine.TodoDeferred {
+	if got, _ := s2.GetTodo(ctx, deferred.ID); got.Status != storecontract.TodoDeferred {
 		t.Fatalf("expected deferred persisted, got %+v", got)
 	}
 	txt, err := s2.ReadMemory(ctx, "", []string{"AGENTS.md"})

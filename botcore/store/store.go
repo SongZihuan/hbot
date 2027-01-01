@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/SongZihuan/hbot/botcore/internal/engine"
+	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
 	_ "modernc.org/sqlite"
 )
 
@@ -41,7 +41,7 @@ type Manifest struct {
 
 // Store 统一持久化单个 Bot 的轻状态包（SQLite WAL + memory/ Markdown）。
 //
-// 同时实现 [engine.Store]、[engine.TimelineStore]、[engine.TodoStore]、[engine.JobStore]、[engine.CronStore]、[engine.CursorReader] 与 [engine.MemoryStore]。
+// 同时实现 common/store 的 Store、TimelineStore、TodoStore、JobStore、CronStore、CursorReader 与 MemoryStore。
 type Store struct {
 	// botID 是当前 Bot 标识。
 	botID string
@@ -63,10 +63,10 @@ type Store struct {
 //   - dataDir：轻状态包目录；会创建 memory/、manifest.json 与 state.db。
 func Open(botID, dataDir string) (*Store, error) {
 	if strings.TrimSpace(botID) == "" {
-		return nil, fmt.Errorf("%w: store botID is required", engine.ErrInvalidConfig)
+		return nil, fmt.Errorf("%w: store botID is required", storecontract.ErrInvalidConfig)
 	}
 	if strings.TrimSpace(dataDir) == "" {
-		return nil, fmt.Errorf("%w: store dataDir is required", engine.ErrInvalidConfig)
+		return nil, fmt.Errorf("%w: store dataDir is required", storecontract.ErrInvalidConfig)
 	}
 	memDir := filepath.Join(dataDir, memoryDirName)
 	if err := os.MkdirAll(memDir, 0o700); err != nil {

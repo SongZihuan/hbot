@@ -4,10 +4,12 @@ import (
 	"context"
 	"log/slog"
 	"time"
+
+	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
 )
 
 // emitTodo 记录待办进入或离开队列。
-func (e *Engine) emitTodo(event string, item TodoItem) {
+func (e *Engine) emitTodo(event string, item storecontract.TodoItem) {
 	e.emit(event,
 		e.roundAttr(),
 		slog.String(fieldTodoID, item.ID),
@@ -17,7 +19,7 @@ func (e *Engine) emitTodo(event string, item TodoItem) {
 }
 
 // loadPending 读取当前 pending 待办，并把尚未记录过的条目写成 todo_in。
-func (e *Engine) loadPending(ctx context.Context) ([]TodoItem, error) {
+func (e *Engine) loadPending(ctx context.Context) ([]storecontract.TodoItem, error) {
 	pending, err := e.todo.listPending(ctx)
 	if err != nil {
 		return nil, err
@@ -27,7 +29,7 @@ func (e *Engine) loadPending(ctx context.Context) ([]TodoItem, error) {
 }
 
 // notePendingTodos 把尚未记录过的 pending 待办写成 todo_in。
-func (e *Engine) notePendingTodos(items []TodoItem) {
+func (e *Engine) notePendingTodos(items []storecontract.TodoItem) {
 	if e == nil {
 		return
 	}
@@ -49,7 +51,7 @@ func (e *Engine) notePendingTodos(items []TodoItem) {
 }
 
 // emitCron 记录 cron 安排或触发。
-func (e *Engine) emitCron(event string, entry CronEntry) {
+func (e *Engine) emitCron(event string, entry storecontract.CronEntry) {
 	e.emit(event,
 		e.roundAttr(),
 		slog.String(fieldCronID, entry.ID),
@@ -61,7 +63,7 @@ func (e *Engine) emitCron(event string, entry CronEntry) {
 }
 
 // noteSchedule 记录一次成功的 cron 安排。
-func (m *cronManager) noteSchedule(entry CronEntry) {
+func (m *cronManager) noteSchedule(entry storecontract.CronEntry) {
 	if m == nil || m.engine == nil {
 		return
 	}
@@ -69,7 +71,7 @@ func (m *cronManager) noteSchedule(entry CronEntry) {
 }
 
 // noteFired 记录到点触发，并把因此新入队的待办记为 todo_in。
-func (m *cronManager) noteFired(ctx context.Context, fired []CronEntry) {
+func (m *cronManager) noteFired(ctx context.Context, fired []storecontract.CronEntry) {
 	if m == nil || m.engine == nil {
 		return
 	}
@@ -95,7 +97,7 @@ func (e *Engine) emitUrgent(skipped []string) {
 }
 
 // emitJob 记录后台任务状态变化。
-func (e *Engine) emitJob(job Job) {
+func (e *Engine) emitJob(job storecontract.Job) {
 	e.emit(eventJobStatus,
 		e.roundAttr(),
 		slog.String(fieldJobID, job.ID),
@@ -106,7 +108,7 @@ func (e *Engine) emitJob(job Job) {
 }
 
 // noteJobs 把一组后台任务状态写入事件日志。
-func (m *jobManager) noteJobs(jobs []Job) {
+func (m *jobManager) noteJobs(jobs []storecontract.Job) {
 	if m == nil || m.engine == nil {
 		return
 	}
@@ -116,7 +118,7 @@ func (m *jobManager) noteJobs(jobs []Job) {
 }
 
 // noteJobFinished 记录后台任务终态，并把因此新入队的待办记为 todo_in。
-func (m *jobManager) noteJobFinished(job Job) {
+func (m *jobManager) noteJobFinished(job storecontract.Job) {
 	if m == nil || m.engine == nil {
 		return
 	}

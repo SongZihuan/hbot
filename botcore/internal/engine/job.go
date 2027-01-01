@@ -9,6 +9,7 @@ import (
 	"time"
 
 	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
+	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
 )
 
 const (
@@ -24,7 +25,7 @@ var errJobLimitExceeded = errors.New("background job concurrency limit exceeded"
 // jobManager 负责工具的前后台超时执行、并发上限控制、重启恢复及内置 job__* 工具集。
 type jobManager struct {
 	// store 是后台任务持久化端口。
-	store JobStore
+	store storecontract.JobStore
 	// maxJobs 是允许同时运行的后台任务上限。
 	maxJobs int
 	// fgTimeout 是内置 job__* 工具的前台超时。
@@ -53,7 +54,7 @@ type jobManager struct {
 }
 
 // newJobManager 构造 [jobManager]。
-func newJobManager(store JobStore, maxJobs int, fgTimeout time.Duration, logger *slog.Logger) *jobManager {
+func newJobManager(store storecontract.JobStore, maxJobs int, fgTimeout time.Duration, logger *slog.Logger) *jobManager {
 	if maxJobs <= 0 {
 		maxJobs = defaultMaxBackgroundJobs
 	}
@@ -295,7 +296,7 @@ func (m *jobManager) startBackground(ctx context.Context, in jobStartInput) (*jo
 	m.mu.Unlock()
 
 	now := time.Now().UTC()
-	job, err := m.store.CreateJob(ctx, JobCreateInput{
+	job, err := m.store.CreateJob(ctx, storecontract.JobCreateInput{
 		ToolCallID:        in.call.ID,
 		ToolName:          in.call.Name,
 		Arguments:         string(in.call.Arguments),
@@ -319,7 +320,7 @@ func (m *jobManager) startBackground(ctx context.Context, in jobStartInput) (*jo
 		handle.timer = time.AfterFunc(in.bg, func() {
 			m.finalizeBackground(jobFinishInput{
 				handle:  handle,
-				status:  JobTimedOut,
+				status:  storecontract.JobTimedOut,
 				content: fmt.Sprintf("后台任务 %s 超时（%s），已取消，副作用不确定。", handle.job.ID, in.bg),
 				isError: true,
 			})
@@ -328,15 +329,15 @@ func (m *jobManager) startBackground(ctx context.Context, in jobStartInput) (*jo
 	}
 	m.active[job.ID] = handle
 	m.mu.Unlock()
-	m.noteJobs([]Job{job})
+	m.noteJobs([]storecontract.Job{job})
 	return handle, nil
 }
 
 // finalizeWorkerResult 将后台执行协程的结果提交为 completed 或 failed。
 func (m *jobManager) finalizeWorkerResult(handle *jobHandle, res llmcontract.ToolResult) {
-	status := JobCompleted
+	status := storecontract.JobCompleted
 	if res.IsError {
-		status = JobFailed
+		status = storecontract.JobFailed
 	}
 	// 先记下协程结果：若后台超时已抢占终态但落盘失败，可用它补写真实结果。
 	m.mu.Lock()
@@ -374,7 +375,7 @@ func (m *jobManager) finalizeBackground(in jobFinishInput) {
 	finished.IsError = in.isError
 	finished.FinishedAt = time.Now().UTC()
 	notice := jobTodoNotice(finished)
-	_, newly, err := m.store.CompleteJob(context.Background(), JobCompleteInput{
+	_, newly, err := m.store.CompleteJob(context.Background(), storecontract.JobCompleteInput{
 		ID:         finished.ID,
 		Status:     in.status,
 		Result:     in.content,

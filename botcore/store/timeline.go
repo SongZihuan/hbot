@@ -8,12 +8,11 @@ import (
 	"fmt"
 	"time"
 
-	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
-	"github.com/SongZihuan/hbot/botcore/internal/engine"
+	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
 )
 
 // AppendTimeline 追加一条时间线记录并返回自增 ID。
-func (s *Store) AppendTimeline(ctx context.Context, msg llmcontract.Message) (int64, error) {
+func (s *Store) AppendTimeline(ctx context.Context, msg storecontract.TimelineMessage) (int64, error) {
 	var tcJSON, trJSON []byte
 	var err error
 	if len(msg.ToolCalls) > 0 {
@@ -48,7 +47,7 @@ func (s *Store) AppendTimeline(ctx context.Context, msg llmcontract.Message) (in
 }
 
 // ListActiveTimeline 返回尚未压缩的时间线记录。
-func (s *Store) ListActiveTimeline(ctx context.Context, limit int) ([]llmcontract.Message, error) {
+func (s *Store) ListActiveTimeline(ctx context.Context, limit int) ([]storecontract.TimelineMessage, error) {
 	var rows *sql.Rows
 	var err error
 	if limit > 0 {
@@ -70,21 +69,21 @@ func (s *Store) ListActiveTimeline(ctx context.Context, limit int) ([]llmcontrac
 	}
 	defer func() { _ = rows.Close() }()
 
-	var out []llmcontract.Message
+	var out []storecontract.TimelineMessage
 	for rows.Next() {
 		var id int64
 		var role, content, tcJSON, trJSON, createdStr string
 		if err := rows.Scan(&id, &role, &content, &tcJSON, &trJSON, &createdStr); err != nil {
 			return nil, fmt.Errorf("store: scan timeline: %w", err)
 		}
-		m := llmcontract.Message{ID: id, Role: llmcontract.Role(role), Content: content}
+		m := storecontract.TimelineMessage{ID: id, Role: role, Content: content}
 		if tcJSON != "" {
 			if err := json.Unmarshal([]byte(tcJSON), &m.ToolCalls); err != nil {
 				return nil, fmt.Errorf("store: unmarshal tool_calls: %w", err)
 			}
 		}
 		if trJSON != "" {
-			var tr llmcontract.ToolResult
+			var tr storecontract.TimelineToolResult
 			if err := json.Unmarshal([]byte(trJSON), &tr); err != nil {
 				return nil, fmt.Errorf("store: unmarshal tool_result: %w", err)
 			}
@@ -102,7 +101,7 @@ func (s *Store) ListActiveTimeline(ctx context.Context, limit int) ([]llmcontrac
 }
 
 // CompactTimeline 标记已压缩记录并写入滚动摘要。
-func (s *Store) CompactTimeline(ctx context.Context, upToID int64, summary engine.TimelineSummary) error {
+func (s *Store) CompactTimeline(ctx context.Context, upToID int64, summary storecontract.TimelineSummary) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("store: begin compact tx: %w", err)
@@ -143,8 +142,8 @@ func (s *Store) CompactTimeline(ctx context.Context, upToID int64, summary engin
 // 返回值：
 //   - 已有摘要：返回摘要对象。
 //   - 尚无摘要：返回 nil, nil。
-func (s *Store) LoadSummary(ctx context.Context) (*engine.TimelineSummary, error) {
-	var sum engine.TimelineSummary
+func (s *Store) LoadSummary(ctx context.Context) (*storecontract.TimelineSummary, error) {
+	var sum storecontract.TimelineSummary
 	var updatedStr string
 	err := s.db.QueryRowContext(ctx,
 		`SELECT summary, compacted_up_to, step_count, updated_at FROM timeline_summary WHERE id = 1`,

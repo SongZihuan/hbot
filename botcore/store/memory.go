@@ -9,7 +9,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/SongZihuan/hbot/botcore/internal/engine"
+	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
 )
 
 // ReadMemory 读取一篇或多篇记忆文档正文；缺失文件会被跳过。
@@ -62,7 +62,7 @@ func (s *Store) WriteMemory(_ context.Context, name, content string) (string, er
 }
 
 // EditMemory 精确替换指定记忆文档中的首处匹配文本。
-func (s *Store) EditMemory(_ context.Context, in engine.MemoryEditInput) (string, error) {
+func (s *Store) EditMemory(_ context.Context, in storecontract.MemoryEditInput) (string, error) {
 	s.memMu.Lock()
 	defer s.memMu.Unlock()
 
@@ -117,10 +117,10 @@ func (s *Store) AppendMemory(_ context.Context, name, content string) (string, e
 }
 
 // SearchMemory 按空格分词关键词检索记忆文档并按命中词数降序返回。
-func (s *Store) SearchMemory(_ context.Context, query string, limit int) ([]engine.MemoryHit, error) {
+func (s *Store) SearchMemory(_ context.Context, query string, limit int) ([]storecontract.MemoryHit, error) {
 	terms := strings.Fields(strings.ToLower(query))
 	if len(terms) == 0 {
-		return []engine.MemoryHit{}, nil
+		return []storecontract.MemoryHit{}, nil
 	}
 	if limit <= 0 {
 		limit = 5
@@ -129,7 +129,7 @@ func (s *Store) SearchMemory(_ context.Context, query string, limit int) ([]engi
 	if err != nil {
 		return nil, err
 	}
-	var hits []engine.MemoryHit
+	var hits []storecontract.MemoryHit
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".md") {
 			continue
@@ -152,10 +152,10 @@ func (s *Store) SearchMemory(_ context.Context, query string, limit int) ([]engi
 }
 
 // matchMemoryEntry 读取单个 Markdown 记忆文件并计算关键词命中得分。
-func matchMemoryEntry(dir, name string, terms []string) (engine.MemoryHit, bool) {
+func matchMemoryEntry(dir, name string, terms []string) (storecontract.MemoryHit, bool) {
 	data, err := os.ReadFile(filepath.Join(dir, name))
 	if err != nil {
-		return engine.MemoryHit{}, false
+		return storecontract.MemoryHit{}, false
 	}
 	content := string(data)
 	hay := strings.ToLower(name + "\n" + content)
@@ -166,9 +166,9 @@ func matchMemoryEntry(dir, name string, terms []string) (engine.MemoryHit, bool)
 		}
 	}
 	if score == 0 {
-		return engine.MemoryHit{}, false
+		return storecontract.MemoryHit{}, false
 	}
-	return engine.MemoryHit{Name: name, Score: score, Content: strings.TrimSpace(content)}, true
+	return storecontract.MemoryHit{Name: name, Score: score, Content: strings.TrimSpace(content)}, true
 }
 
 // ListMemory 按字典序返回记忆目录下全部 Markdown 文件名；无文件时返回 nil。

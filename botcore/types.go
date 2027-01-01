@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
+	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
 	"github.com/SongZihuan/hbot/botcore/internal/engine"
 	mcpclient "github.com/SongZihuan/hbot/botcore/mcp"
 )
@@ -26,17 +27,17 @@ var (
 )
 
 // TodoStatus 是待办条目生命周期状态的公开类型别名。
-type TodoStatus = engine.TodoStatus
+type TodoStatus = storecontract.TodoStatus
 
 const (
 	// TodoPending 表示当前仍待处理的条目。
-	TodoPending = engine.TodoPending
+	TodoPending = storecontract.TodoPending
 	// TodoDone 表示已办完的条目。
-	TodoDone = engine.TodoDone
+	TodoDone = storecontract.TodoDone
 	// TodoAbandoned 表示已放弃的条目。
-	TodoAbandoned = engine.TodoAbandoned
+	TodoAbandoned = storecontract.TodoAbandoned
 	// TodoDeferred 表示已推迟到未来唤醒的条目。
-	TodoDeferred = engine.TodoDeferred
+	TodoDeferred = storecontract.TodoDeferred
 )
 
 // ToolTimeoutPolicy 是工具前后台超时策略的公开类型别名。
