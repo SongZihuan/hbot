@@ -87,7 +87,6 @@ func DefaultConfig(homeDir string) Config {
 			{
 				ID:               "default",
 				SystemPrompt:     "You are a concise, reliable digital teammate. Keep long-term rules/knowledge updated via memory__*, schedule future work or follow-up reminders via cron__*, and resolve every pending todo via todo__complete, todo__abandon, or todo__defer.",
-				MaxSteps:         32,
 				TimelineLimit:    40,
 				CompactThreshold: 50,
 				PollInterval:     "2s",
