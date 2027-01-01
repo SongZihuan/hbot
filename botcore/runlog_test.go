@@ -22,7 +22,7 @@ func TestNewSkipsRunLogWhenDisabled(t *testing.T) {
 	t.Cleanup(func() { _ = inst.Close() })
 
 	if _, err := os.Stat(filepath.Join(dir, "runlog")); !os.IsNotExist(err) {
-		t.Fatalf("disabled run log should not create events dir, err=%v", err)
+		t.Fatalf("disabled run log should not create runlog dir, err=%v", err)
 	}
 }
 

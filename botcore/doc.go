@@ -26,8 +26,8 @@
 //   - tool_exec.go：仅前台策略包装、工具执行入口与结果构造
 //   - mcp_tools.go：MCP 工具集到内部 [toolset] 的适配器
 //   - todo_defer.go：todo__defer 跨领域延后与关闭清理关联定时
-//   - cron_tool_events.go：cron__schedule 成功后发出运行事件
-//   - job_tool_events.go：job__cancel 成功后发出运行事件
+//   - cron_tool_runlog.go：cron__schedule 成功后发出运行事件
+//   - job_tool_runlog.go：job__cancel 成功后发出运行事件
 //   - observation.go：MCP 观察记录转换与入队唤醒回调
 //   - timeline_convert.go：common/llm 与 common/store 时间线消息纯字段转换
 //   - round_messages.go：系统提示词与本轮上下文增量游标追踪
