@@ -250,6 +250,121 @@ bots:
 	}
 }
 
+func TestRestartBotLeavesSiblingRunning(t *testing.T) {
+	a := startTwoHealthyBots(t)
+	defer func() { _ = a.Stop() }()
+
+	before := botsByID(a.ListBots())
+	if before["alpha"].State != "running" || before["beta"].State != "running" {
+		t.Fatalf("expected both bots running, got %+v", a.ListBots())
+	}
+	startedBeta := before["beta"].StartedAt
+
+	if err := a.RestartBot("alpha"); err != nil {
+		t.Fatalf("RestartBot alpha: %v", err)
+	}
+	after := botsByID(a.ListBots())
+	if after["alpha"].State != "running" {
+		t.Fatalf("expected alpha running after restart, got %+v", after["alpha"])
+	}
+	if after["beta"].State != "running" {
+		t.Fatalf("expected beta still running, got %+v", after["beta"])
+	}
+	if !after["beta"].StartedAt.Equal(startedBeta) {
+		t.Fatalf("beta StartedAt changed across alpha restart: before=%s after=%s", startedBeta, after["beta"].StartedAt)
+	}
+}
+
+func TestRestartBotFailureMarksFailed(t *testing.T) {
+	a := startTwoHealthyBots(t)
+	defer func() { _ = a.Stop() }()
+
+	if err := a.Secrets().Delete("alpha", "llm"); err != nil {
+		t.Fatalf("delete alpha secret: %v", err)
+	}
+	if err := a.RestartBot("alpha"); err == nil {
+		t.Fatal("expected restart to fail after deleting llm secret")
+	}
+	after := botsByID(a.ListBots())
+	if after["alpha"].State != "failed" || strings.TrimSpace(after["alpha"].LastError) == "" {
+		t.Fatalf("expected alpha failed with reason, got %+v", after["alpha"])
+	}
+	if after["beta"].State != "running" {
+		t.Fatalf("expected beta still running, got %+v", after["beta"])
+	}
+}
+
+func TestConcurrentStartStopRestart(t *testing.T) {
+	a := startTwoHealthyBots(t)
+	defer func() { _ = a.Stop() }()
+
+	done := make(chan struct{})
+	for i := 0; i < 8; i++ {
+		go func(n int) {
+			defer func() { done <- struct{}{} }()
+			id := "alpha"
+			if n%2 == 1 {
+				id = "beta"
+			}
+			for j := 0; j < 6; j++ {
+				switch (n + j) % 3 {
+				case 0:
+					_ = a.StartBot(id)
+				case 1:
+					_ = a.StopBot(id)
+				default:
+					_ = a.RestartBot(id)
+				}
+			}
+		}(i)
+	}
+	for i := 0; i < 8; i++ {
+		<-done
+	}
+	if err := a.RestartBot("alpha"); err != nil {
+		t.Fatalf("final RestartBot alpha: %v", err)
+	}
+	if err := a.RestartBot("beta"); err != nil {
+		t.Fatalf("final RestartBot beta: %v", err)
+	}
+	after := botsByID(a.ListBots())
+	if after["alpha"].State != "running" || after["beta"].State != "running" {
+		t.Fatalf("expected both bots running after concurrent ops, got %+v", a.ListBots())
+	}
+}
+
+func startTwoHealthyBots(t *testing.T) *App {
+	t.Helper()
+	home := t.TempDir()
+	cfgPath := filepath.Join(home, "config.yaml")
+	writeTestConfig(t, cfgPath, home, `
+bots:
+  - id: alpha
+    llm:
+      provider: openai
+      model: gpt-4o-mini
+  - id: beta
+    llm:
+      provider: openai
+      model: gpt-4o-mini
+`)
+	if err := SecretSet(home, cfgPath, "alpha", "llm", "sk-test-alpha"); err != nil {
+		t.Fatalf("SecretSet alpha: %v", err)
+	}
+	if err := SecretSet(home, cfgPath, "beta", "llm", "sk-test-beta"); err != nil {
+		t.Fatalf("SecretSet beta: %v", err)
+	}
+	a, err := New(RunOptions{HomeDir: home, ConfigPath: cfgPath, LogWriter: io.Discard})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := a.Start(context.Background()); err != nil {
+		_ = a.Stop()
+		t.Fatalf("Start: %v", err)
+	}
+	return a
+}
+
 func writeTestConfig(t *testing.T, cfgPath, home, body string) {
 	t.Helper()
 	raw := "home_dir: " + home + "\n" + body
