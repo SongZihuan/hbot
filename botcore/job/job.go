@@ -22,12 +22,12 @@ const (
 // errJobLimitExceeded 表示并发后台任务已达上限。
 var errJobLimitExceeded = errors.New("background job concurrency limit exceeded")
 
-// Options 配置 [Manager] 的并发上限与外部通知通道。
+// Options 配置 [Manager] 的并发上限与外部唤醒回调。
 type Options struct {
 	// MaxJobs 是允许同时运行的后台任务上限；<=0 时默认 8。
 	MaxJobs int
-	// WakeCh 可选；后台任务完成或中断事件入队后非阻塞投递唤醒信号。
-	WakeCh chan<- struct{}
+	// Wake 可选；后台任务完成或中断事件入队后同步调用以唤醒上层主循环。
+	Wake func()
 	// Events 可选；记录后台任务状态变化事件。
 	Events llmcontract.EventSink
 	// Logger 是结构化日志器；为空时使用 slog.Default。
@@ -62,8 +62,8 @@ type Manager struct {
 	store storecontract.JobStore
 	// maxJobs 是允许同时运行的后台任务上限。
 	maxJobs int
-	// wakeCh 在后台任务结果或中断事件成功入队后非阻塞通知上层主循环。
-	wakeCh chan<- struct{}
+	// wake 在后台任务结果或中断事件成功入队后同步唤醒上层主循环。
+	wake func()
 	// events 是可选的后台事件接收槽。
 	events llmcontract.EventSink
 	// logger 是结构化日志器。
@@ -96,21 +96,17 @@ func New(store storecontract.JobStore, opts Options) *Manager {
 	return &Manager{
 		store:   store,
 		maxJobs: opts.MaxJobs,
-		wakeCh:  opts.WakeCh,
+		wake:    opts.Wake,
 		events:  opts.Events,
 		logger:  opts.Logger,
 		active:  make(map[string]*jobHandle),
 	}
 }
 
-// signalWake 非阻塞向外部唤醒通道发送信号。
+// signalWake 在配置了唤醒回调时同步通知上层主循环。
 func (m *Manager) signalWake() {
-	if m.wakeCh == nil {
-		return
-	}
-	select {
-	case m.wakeCh <- struct{}{}:
-	default:
+	if m.wake != nil {
+		m.wake()
 	}
 }
 

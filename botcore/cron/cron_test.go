@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -73,5 +75,70 @@ func TestCronToolsValidationAndLifecycle(t *testing.T) {
 	fireRes, err := cronStore.FireDueCrons(ctx, time.Now().UTC().Add(3*time.Hour))
 	if err != nil || len(fireRes.Fired) != 0 || fireRes.NewlyNotified != 0 {
 		t.Fatalf("cancelled cron must not fire: %+v err=%v", fireRes, err)
+	}
+}
+
+type stubTodoStore struct {
+	storecontract.TodoStore
+	mu   sync.Mutex
+	seen map[string]bool
+}
+
+func (s *stubTodoStore) EnqueueObservation(_ context.Context, obs storecontract.ObservationRecord) (storecontract.TodoItem, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.seen == nil {
+		s.seen = make(map[string]bool)
+	}
+	key := obs.EndpointID + "\x00" + obs.EventID
+	if s.seen[key] {
+		return storecontract.TodoItem{}, false, nil
+	}
+	s.seen[key] = true
+	return storecontract.TodoItem{ID: "T1", Source: obs.EndpointID, EventID: obs.EventID, Title: obs.Text}, true, nil
+}
+
+func TestCronRunInvokesWakeCallbackOnFire(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var wakes atomic.Int32
+	cronStore := cron.NewMemStore(&stubTodoStore{})
+	mgr := cron.New(cronStore, cron.Options{
+		CancelTimeout: time.Minute,
+		RetryBackoff:  5 * time.Millisecond,
+		Wake:          func() { wakes.Add(1) },
+	})
+	if _, err := mgr.Schedule(ctx, storecontract.CronScheduleInput{
+		ID:     "due-1",
+		FireAt: time.Now().UTC().Add(-time.Second),
+		Reason: "fire now",
+	}); err != nil {
+		t.Fatalf("schedule due cron: %v", err)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		mgr.Run(ctx)
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && wakes.Load() < 1 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if wakes.Load() != 1 {
+		cancel()
+		<-done
+		t.Fatalf("expected wake callback called once, got %d", wakes.Load())
+	}
+	cancel()
+	<-done
+
+	if wakes.Load() != 1 {
+		t.Fatalf("expected wake callback called once after exit, got %d", wakes.Load())
+	}
+	fired, err := cronStore.ListCrons(context.Background(), storecontract.CronFired)
+	if err != nil || len(fired) != 1 || fired[0].ID != "due-1" {
+		t.Fatalf("expected due-1 fired, got %+v err=%v", fired, err)
 	}
 }

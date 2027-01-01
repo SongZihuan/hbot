@@ -18,14 +18,14 @@ const (
 	defaultRetryBackoff = time.Second
 )
 
-// Options 配置 [Manager] 的超时、退避与外部通知通道。
+// Options 配置 [Manager] 的超时、退避与外部唤醒回调。
 type Options struct {
 	// CancelTimeout 是撤回推迟定时时的兜底超时时长；<=0 时默认 2 分钟。
 	CancelTimeout time.Duration
 	// RetryBackoff 是到点扫描失败后的重试等待时长；<=0 时默认 1 秒。
 	RetryBackoff time.Duration
-	// WakeCh 可选；到点写入新待办后非阻塞投递唤醒信号。
-	WakeCh chan<- struct{}
+	// Wake 可选；到点写入新待办后同步调用以唤醒上层主循环。
+	Wake func()
 	// Events 可选；记录后台到点触发的 cron_fire 事件。
 	Events llmcontract.EventSink
 	// Logger 是结构化日志器；为空时使用 slog.Default。
@@ -34,7 +34,7 @@ type Options struct {
 
 // Manager 负责持久化定时调度的后台协程与内置 cron__* 工具集。
 //
-// 定时协程只负责在到点时把条目原子写入统一待办队列并通知唤醒通道，不替模型自动延后或退避。
+// 定时协程只负责在到点时把条目原子写入统一待办队列并触发唤醒回调，不替模型自动延后或退避。
 type Manager struct {
 	// store 是定时唤醒持久化端口。
 	store storecontract.CronStore
@@ -42,8 +42,8 @@ type Manager struct {
 	cancelTimeout time.Duration
 	// retryBackoff 是到点扫描失败后的重试等待时长。
 	retryBackoff time.Duration
-	// wakeCh 在到点写入新待办后非阻塞通知上层主循环。
-	wakeCh chan<- struct{}
+	// wake 在到点写入新待办后同步唤醒上层主循环。
+	wake func()
 	// events 是可选的后台事件接收槽。
 	events llmcontract.EventSink
 	// logger 是结构化日志器。
@@ -67,21 +67,17 @@ func New(store storecontract.CronStore, opts Options) *Manager {
 		store:         store,
 		cancelTimeout: opts.CancelTimeout,
 		retryBackoff:  opts.RetryBackoff,
-		wakeCh:        opts.WakeCh,
+		wake:          opts.Wake,
 		events:        opts.Events,
 		logger:        opts.Logger,
 		notifyCh:      make(chan struct{}, 1),
 	}
 }
 
-// signalWake 非阻塞向外部唤醒通道发送信号。
+// signalWake 在配置了唤醒回调时同步通知上层主循环。
 func (m *Manager) signalWake() {
-	if m.wakeCh == nil {
-		return
-	}
-	select {
-	case m.wakeCh <- struct{}{}:
-	default:
+	if m.wake != nil {
+		m.wake()
 	}
 }
 

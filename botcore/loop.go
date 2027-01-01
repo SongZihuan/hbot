@@ -71,8 +71,6 @@ type runner struct {
 	todoSeenMu sync.Mutex
 	// todoSeen 记录已经写过 todo_in 的待办 ID，避免重复入队事件。
 	todoSeen map[string]struct{}
-	// domainWakeCh 是容量为 1 的领域通知通道，供 cron 与 job 后台协程唤醒主循环。
-	domainWakeCh chan struct{}
 	// wakeCh 是容量为 1 的唤醒通道，由后台事件源与领域后台协程在持久化入队后非阻塞发信号。
 	wakeCh chan struct{}
 	// urgentMu 保护前台工具执行期间的突发思考通知通道 urgentCh；持锁期间不得调用外部回调或获取其他锁。
@@ -171,22 +169,11 @@ func (r *runner) startupRecover(ctx context.Context) error {
 	return nil
 }
 
-// startSources 启动全部已注册后台事件源、领域唤醒转发协程及定时调度协程，并返回取消并等待其退出的收尾函数。
+// startSources 启动全部已注册后台事件源及定时调度协程，并返回取消并等待其退出的收尾函数。
 func (r *runner) startSources(ctx context.Context) func() {
 	srcCtx, cancelSources := context.WithCancel(ctx)
 	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		for {
-			select {
-			case <-srcCtx.Done():
-				return
-			case <-r.domainWakeCh:
-				r.signalWake()
-			}
-		}
-	}()
+	wg.Add(1)
 	go func() {
 		defer wg.Done()
 		r.cron.Run(srcCtx)

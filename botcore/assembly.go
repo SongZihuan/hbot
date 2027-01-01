@@ -160,7 +160,6 @@ func newRunner(deps runnerDeps) (*runner, error) {
 	if len(deps.sources) > 0 {
 		sources = maps.Clone(deps.sources)
 	}
-	domainWakeCh := make(chan struct{}, 1)
 	r := &runner{
 		cfg:               cfg,
 		defaultToolPolicy: defaultPolicy,
@@ -171,20 +170,19 @@ func newRunner(deps runnerDeps) (*runner, error) {
 		timeline:          tlMgr,
 		logger:            logger,
 		events:            deps.events,
-		domainWakeCh:      domainWakeCh,
 		wakeCh:            make(chan struct{}, 1),
 	}
 	sink := roundEventSink{r: r}
 	jobMgr := job.New(resolveJobStore(deps), job.Options{
 		MaxJobs: cfg.maxBackgroundJobs,
-		WakeCh:  domainWakeCh,
+		Wake:    r.signalWake,
 		Events:  sink,
 		Logger:  logger,
 	})
 	cronMgr := cron.New(resolveCronStore(deps), cron.Options{
 		CancelTimeout: cfg.actionTimeout,
 		RetryBackoff:  cfg.retryBackoff,
-		WakeCh:        domainWakeCh,
+		Wake:          r.signalWake,
 		Events:        sink,
 		Logger:        logger,
 	})
