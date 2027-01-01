@@ -4,7 +4,7 @@
 
 ## 单独部署 Ergo
 
-使用 [Ergo](https://github.com/ergochat/ergo)。建议只监听本机，并用 SQLite 保存账号库与持久历史。`hbot chat send` 和 `tail --follow` 只使用标准 IRC。读取历史需要服务器支持 IRCv3 `chathistory`，例如 Ergo，并打开历史和持久化。
+使用 [Ergo](https://github.com/ergochat/ergo)。建议只监听本机，并用 SQLite 保存账号库与持久历史。读取历史需要服务器支持 IRCv3 `chathistory`，例如 Ergo，并打开历史和持久化。
 
 Ergo 默认只把已登录客户端的私聊写入持久库。若希望重启后仍能拉到开发私聊，请启用账号并让客户端 SASL 登录。
 
@@ -66,23 +66,6 @@ printf '%s' 'your-password' | hbot ops secret set default irc
 
 未写入密钥时，hbot 按无密码连接。
 
-## 用命令行测试
+## 连接开发频道
 
-`hbot chat` 是独立的薄 IRC 客户端：用 `--user` 作为昵称连接，向 bot 发私聊。发送、`--wait` 和 `tail --follow` 只依赖标准 IRC。若服务器确认 `draft/chathistory`，`tail` 会读取历史；否则在 stderr 提示无法读历史，普通 `tail` 以 0 退出，`--follow` 只输出之后的实时消息。服务器地址和密码从客户端配置或参数读取，命令不会打印密码。
-
-```bash
-hbot chat send --user alice --to hbot --wait 30s "你好"
-hbot chat tail --user alice --follow
-hbot chat send --user alice --json "再问一句"
-```
-
-客户端配置可写在 `~/.hbot/client.yaml`：
-
-```yaml
-irc:
-  addr: 127.0.0.1:6667
-  nick: hbot
-  tls: false
-```
-
-也可用 `--addr`、`--password`、`--tls` 覆盖。
+`hbot` 不再内置聊天命令行客户端。请用任意标准 IRC 客户端连接 Ergo 开发频道，直接向目标 bot 的昵称（例如上文配置的 `hbot`）发送私聊消息。若需要读取持久历史，请使用支持 IRCv3 `chathistory` 的客户端并启用 SASL 登录。

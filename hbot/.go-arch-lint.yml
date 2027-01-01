@@ -10,14 +10,12 @@ excludeFiles:
 components:
   cmd:
     in: cmd/hbot
-  client-chat:
-    in: internal/client/chat
   client-config:
     in: internal/client/config
   client-ops:
     in: internal/client/ops
   localipc:
-    in: internal/localipc
+    in: internal/common/localipc
   server-app:
     in: internal/server/app
   server-bots:
@@ -32,7 +30,6 @@ components:
 deps:
   cmd:
     mayDependOn:
-      - client-chat
       - client-config
       - client-ops
       - server-app

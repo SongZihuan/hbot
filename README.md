@@ -52,7 +52,7 @@ flowchart TB
 - **引擎内定时唤醒（`cron`）**：取代独立 `clock` 模块，内置 `cron__schedule` / `cron__cancel` / `cron__list` / `cron__now` 并驱动 `todo__defer`；所有条目持久化在 schema v6 的 `cron_jobs` 表，后台协程零忙轮询，到点原子写入 `todos` 并唤醒主循环（前台工具执行期间触发突发思考）。旧版 `clock.json` 在首次升级时自动迁移并保留备份。
 - **纯双管标准 MCP 与起步套件**：默认内嵌 `telegram`（收发消息），随时可关闭并替换为外部 MCP。开发调试可另开 `irc` 通道，连接单独部署的 Ergo，详见 [docs/irc-dev-channel.md](./docs/irc-dev-channel.md)。
 - **凭据物理隔离**：顶层 `secret/` 按 `(bot_id, scope)` 在 SQLite WAL 中逐条 AES-256-GCM 加密保管密钥（AAD 绑定身份，支持 X25519 信封写入与外置主密钥），仅在 HTTP `RoundTripper` 边界注入，推理上下文永不可见。
-- **本机与远程双模式运维**：`hbot/internal/server/opsapi` 提供默认关闭的 `/v1/ops/*` 远程控制面（`server.ops_addr`）、一次性内存配对码（`hbot server pair` → `hbot ops pair`）与 Admin Token 鉴权；支持单 Bot 启停/重启、定义 push/get/delete、X25519 密文写密钥、Hook 接管、日志查看与轻状态包流式迁移。
+- **远程运维控制面**：`hbot/internal/server/opsapi` 提供默认关闭的 `/v1/ops/*` 远程控制面（`server.ops_addr`）、一次性内存配对码（`hbot server pair` → `hbot ops pair`）与 Admin Token 鉴权；支持单 Bot 启停/重启、定义 push/get/delete、X25519 密文写密钥、Hook 接管、日志查看与轻状态包流式迁移。
 
 ## 仓库结构（扁平 `go.work` 六模块）
 
@@ -63,7 +63,7 @@ hbot/ (go.work)
 ├── secret/       # 顶层独立加密凭据模块（零仓库内依赖，SQLite WAL 逐条 AAD + X25519 信封 + AuthInjector）
 ├── telegram/     # 顶层平级官方起步模块（标准 MCP + Events，游标用真实 update.ID）
 ├── irc/          # 顶层平级 IRC 开发通道（标准 MCP + Events，只作为客户端连接外部服务器）
-└── hbot/         # 唯一宿主二进制（cmd/hbot + internal/{localipc, server/*, client/*}）
+└── hbot/         # 唯一宿主二进制（cmd/hbot + internal/{common/localipc, server/*, client/*}）
 ```
 
 ## 文档导航
@@ -74,32 +74,43 @@ hbot/ (go.work)
 | 了解六模块拓扑、4 个对称微内核包、纯 Go 主循环与依赖边界 | [ARCHITECTURE.md](./ARCHITECTURE.md) |
 | 查阅项目统一核心术语与分层命名 | [GLOSSARY.md](./GLOSSARY.md) |
 | 查看结构化运行事件日志的位置、字段与 jq / DuckDB 查询 | [docs/event-log.md](./docs/event-log.md) |
-| 配置 IRC 开发通道并用命令行与 bot 对话 | [docs/irc-dev-channel.md](./docs/irc-dev-channel.md) |
+| 配置 IRC 开发通道并用 IRC 客户端与 bot 对话 | [docs/irc-dev-channel.md](./docs/irc-dev-channel.md) |
 
 ## 常驻运行（macOS Mac mini / Linux）
 
-`hbot server` 对标 `hbots server`，提供 Unix 控制 Socket（`~/.hbot/control.sock`）、后台守护与用户级系统服务托管（macOS `launchd` / Linux `systemd`）：
+`hbot server` 提供初始化、前台运行、本机配对（`~/.hbot/control.sock`）与用户级系统服务托管（macOS `launchd` / Linux `systemd`）：
 
 ```bash
 # 编译并安装到 ~/.local/bin/hbot（支持 INSTALL_DIR=... 覆盖）
-# 建议先安装再执行 service install，让 launchd 指向稳定路径而非仓库 .bin/hbot
+# 建议先安装再执行 service install，让 launchd/systemd 指向稳定路径而非仓库 .bin/hbot
 make install
 
-# 后台守护方式
-hbot server start          # 后台启动并等待就绪（日志写入 ~/.hbot/server.log）
-hbot server status         # 通过 control.sock 查询运行状态
-hbot server logs -n 50 -f  # 查看 / 实时跟踪日志
-hbot server restart        # 平滑重启
-hbot server stop           # 优雅停止
+# 初始化与前台启动（调试用）
+hbot server init           # 初始化 ~/.hbot/config.yaml 与 bot.d/default.yaml
+hbot server start          # 直接在前台运行
+
+# 后台常驻运行（仅通过用户级系统服务托管）
+hbot server service install
+hbot server service start
+hbot server service status
+hbot server service restart
+hbot server service stop
+hbot server service uninstall
+
+# 生成一次性内存配对码（供远程客户端 `hbot ops pair` 兑换 Admin Token）
+hbot server pair
 ```
 
 配置布局：`~/.hbot/config.yaml` 只保留底座项（`home_dir`、`server.ops_addr`）。每个 Bot 的定义放在 `~/.hbot/bot.d/<bot_id>.yaml`。运行时状态仍在 `~/.hbot/bots/<bot_id>/`。
 
 某个 `bot.d` 文件损坏时，只把该 Bot 标为 failed，Server 与其他 Bot 继续运行。
 
-远程管理（需已配对的 Ops Token，走现有 `/v1/ops/*` 鉴权）：
+远程管理（需已配对的 Ops Token，走 `/v1/ops/*` 鉴权；客户端配置 `~/.hbot/client.yaml` 仅保存 `ops_url` 与 `ops_token`）：
 
 ```bash
+hbot ops pair --url http://<host>:<port> --code <code>
+hbot ops status
+hbot ops logs -n 50
 hbot ops bot list
 hbot ops bot get <bot_id>                 # 打印当前定义，不含密钥值
 hbot ops bot push <bot_id> bot.yaml       # 校验后原子写入 bot.d，只热重启该 Bot
@@ -108,13 +119,6 @@ hbot ops bot start|stop|restart <bot_id>
 ```
 
 `push` 校验失败不会落盘。`delete` 只删 `bot.d/<bot_id>.yaml`。运行时状态目录默认保留，确认不再需要时可手动删除 `~/.hbot/bots/<bot_id>/`。
-
-```bash
-# 系统开机自启 / 崩溃自动拉起（User LaunchAgent）
-hbot server service install
-hbot server service start
-hbot server service status
-```
 
 ## 关联项目
 

@@ -20,17 +20,8 @@ const (
 
 // Config holds remote Ops connection settings for the local CLI.
 type Config struct {
-	OpsURL   string    `yaml:"ops_url,omitempty"`
-	OpsToken string    `yaml:"ops_token,omitempty"`
-	IRC      IRCConfig `yaml:"irc,omitempty"`
-}
-
-// IRCConfig 保存开发对话通道的 IRC 客户端设置。密码只给本机 CLI 使用，日志不得打印。
-type IRCConfig struct {
-	Addr     string `yaml:"addr,omitempty"`
-	Nick     string `yaml:"nick,omitempty"`
-	Password string `yaml:"password,omitempty"`
-	TLS      bool   `yaml:"tls,omitempty"`
+	OpsURL   string `yaml:"ops_url,omitempty"`
+	OpsToken string `yaml:"ops_token,omitempty"`
 }
 
 // ResolvePath returns explicit when set, otherwise ~/.hbot/client.yaml.

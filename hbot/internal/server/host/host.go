@@ -1,6 +1,5 @@
 // Package host manages the hbot server home directory, Unix control socket,
-// detached background daemon lifecycle, optional Ops HTTP server, log tailing,
-// and user-level OS service management.
+// optional Ops HTTP server, log tailing, and user-level OS service management.
 package host
 
 import (
@@ -11,31 +10,17 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/SongZihuan/hbot/hbot/internal/localipc"
+	"github.com/SongZihuan/hbot/hbot/internal/common/localipc"
 	"github.com/SongZihuan/hbot/hbot/internal/server/app"
 	"github.com/SongZihuan/hbot/hbot/internal/server/config"
 	"github.com/SongZihuan/hbot/hbot/internal/server/opsapi"
 	"github.com/kardianos/service"
 )
-
-// Status is the control socket GET /status payload.
-type Status struct {
-	OK        bool      `json:"ok"`
-	State     string    `json:"state"`
-	PID       int       `json:"pid,omitempty"`
-	StartedAt time.Time `json:"started_at,omitzero"`
-	Home      string    `json:"home"`
-	OpsAddr   string    `json:"ops_addr,omitempty"`
-	Bots      []string  `json:"bots,omitempty"`
-	LogPath   string    `json:"log_path,omitempty"`
-	Version   string    `json:"version,omitempty"`
-}
 
 // PairRequest aliases opsapi.PairIssueRequest so cmd/ only imports server/host.
 type PairRequest = opsapi.PairIssueRequest
@@ -43,12 +28,9 @@ type PairRequest = opsapi.PairIssueRequest
 // PairResult aliases opsapi.PairIssueResponse so cmd/ only imports server/host.
 type PairResult = opsapi.PairIssueResponse
 
-var (
-	executablePath = os.Executable
-	runApp         = runDefaultApp
-)
+var executablePath = os.Executable
 
-func runDefaultApp(ctx context.Context, home, configPath string, logWriter io.Writer, onReady func(botIDs []string, opsAddr string)) error {
+func runDefaultApp(ctx context.Context, home, configPath string, logWriter io.Writer) error {
 	a, err := app.New(app.RunOptions{
 		HomeDir:    home,
 		ConfigPath: configPath,
@@ -78,8 +60,8 @@ func runDefaultApp(ctx context.Context, home, configPath string, logWriter io.Wr
 				Version:    app.Version,
 				OpsAddr:    opsAddr,
 				StartedAt:  time.Now().UTC(),
-				ReadLogs: func(lCtx context.Context, lines int, w io.Writer) error {
-					return TailLogs(lCtx, home, lines, false, w)
+				ReadLogs: func(_ context.Context, lines int, w io.Writer) error {
+					return readLogTail(home, lines, w)
 				},
 			}),
 			ReadHeaderTimeout: 5 * time.Second,
@@ -98,9 +80,6 @@ func runDefaultApp(ctx context.Context, home, configPath string, logWriter io.Wr
 			sCancel()
 		}
 		return err
-	}
-	if onReady != nil {
-		onReady(a.ListIDs(), opsAddr)
 	}
 	<-ctx.Done()
 	if opsSrv != nil {
@@ -151,45 +130,6 @@ func ipcClient(home string) *localipc.Client {
 	return localipc.NewClient(SocketPath(home), 0)
 }
 
-// Probe queries the running server over control.sock.
-func Probe(ctx context.Context, home string) (Status, error) {
-	var st Status
-	err := ipcClient(home).DoJSON(ctx, http.MethodGet, "/status", nil, &st)
-	if errors.Is(err, localipc.ErrNotRunning) {
-		return Status{State: "stopped", Home: home, LogPath: LogPath(home)}, nil
-	}
-	if st.Home == "" {
-		st.Home = home
-	}
-	if st.LogPath == "" {
-		st.LogPath = LogPath(home)
-	}
-	return st, err
-}
-
-// Halt requests graceful shutdown via control.sock and waits until stopped.
-func Halt(ctx context.Context, home string) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if err := ipcClient(home).Stop(ctx); err != nil {
-		return err
-	}
-	deadline := time.Now().Add(30 * time.Second)
-	for time.Now().Before(deadline) {
-		st, err := Probe(ctx, home)
-		if err == nil && st.State == "stopped" {
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(30 * time.Millisecond):
-		}
-	}
-	return fmt.Errorf("host: server did not stop within timeout")
-}
-
 // Pair requests a one-time in-memory pairing code from the running server via control.sock.
 func Pair(ctx context.Context, home string, req PairRequest) (PairResult, error) {
 	var res PairResult
@@ -208,13 +148,6 @@ func Run(ctx context.Context, home, configPath string, logWriter io.Writer) erro
 	if logWriter == nil {
 		logWriter = os.Stderr
 	}
-	startedAt := time.Now().UTC()
-	var (
-		mu      sync.Mutex
-		state   = "starting"
-		opsAddr string
-		bots    []string
-	)
 
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -238,21 +171,6 @@ func Run(ctx context.Context, home, configPath string, logWriter io.Writer) erro
 	ipc, err := localipc.Listen(localipc.Options{
 		SocketPath: SocketPath(home),
 		Handler:    controlMux,
-		StatusFunc: func() any {
-			mu.Lock()
-			defer mu.Unlock()
-			return Status{
-				OK:        state == "running",
-				State:     state,
-				PID:       os.Getpid(),
-				StartedAt: startedAt,
-				Home:      home,
-				OpsAddr:   opsAddr,
-				Bots:      append([]string(nil), bots...),
-				LogPath:   LogPath(home),
-				Version:   app.Version,
-			}
-		},
 		OnShutdown: func(context.Context) error {
 			cancel()
 			<-appDone
@@ -267,13 +185,7 @@ func Run(ctx context.Context, home, configPath string, logWriter io.Writer) erro
 	go func() { ipcErr <- ipc.Serve(ctx) }()
 
 	go func() {
-		appErr = runApp(runCtx, home, configPath, logWriter, func(botIDs []string, addr string) {
-			mu.Lock()
-			state = "running"
-			opsAddr = addr
-			bots = append([]string(nil), botIDs...)
-			mu.Unlock()
-		})
+		appErr = runDefaultApp(runCtx, home, configPath, logWriter)
 		close(appDone)
 	}()
 
@@ -286,83 +198,6 @@ func Run(ctx context.Context, home, configPath string, logWriter io.Writer) erro
 		_ = ipc.Close()
 		return errors.Join(appErr, <-ipcErr)
 	}
-}
-
-// Spawn launches `hbot server start --foreground` as a detached background process
-// writing logs to <home>/server.log, and waits until it reports state == "running".
-func Spawn(ctx context.Context, home, configPath string) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if err := os.MkdirAll(home, 0o700); err != nil {
-		return err
-	}
-	if st, err := Probe(ctx, home); err == nil && (st.State == "running" || st.State == "starting") {
-		return fmt.Errorf("%w: %s", localipc.ErrAlreadyRunning, SocketPath(home))
-	}
-	exe, err := executablePath()
-	if err != nil {
-		return err
-	}
-	args := []string{"server", "start", "--foreground", "--home", home}
-	if path := strings.TrimSpace(configPath); path != "" {
-		abs, absErr := filepath.Abs(path)
-		if absErr != nil {
-			return absErr
-		}
-		args = append(args, "--config", abs)
-	}
-	logFile, err := os.OpenFile(LogPath(home), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = logFile.Close() }()
-
-	cmd := exec.Command(exe, args...)
-	cmd.Stdout = logFile
-	cmd.Stderr = logFile
-	cmd.SysProcAttr = detachSysProcAttr()
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-
-	waitErr := make(chan error, 1)
-	go func() { waitErr <- cmd.Wait() }()
-
-	deadline := time.Now().Add(30 * time.Second)
-	for time.Now().Before(deadline) {
-		if st, err := Probe(ctx, home); err == nil && st.State == "running" && st.PID == cmd.Process.Pid {
-			return nil
-		}
-		select {
-		case err := <-waitErr:
-			if err == nil {
-				return fmt.Errorf("server exited during startup (check %s)", LogPath(home))
-			}
-			return fmt.Errorf("server exited during startup (check %s): %w", LogPath(home), err)
-		case <-ctx.Done():
-			_ = stopChild(home, cmd, waitErr)
-			return ctx.Err()
-		case <-time.After(50 * time.Millisecond):
-		}
-	}
-	_ = stopChild(home, cmd, waitErr)
-	return fmt.Errorf("server did not become ready within 30s (check %s)", LogPath(home))
-}
-
-func stopChild(home string, cmd *exec.Cmd, waitErr <-chan error) error {
-	if st, err := Probe(context.Background(), home); err == nil && cmd.Process != nil && st.PID == cmd.Process.Pid {
-		_ = Halt(context.Background(), home)
-	}
-	if cmd.Process != nil {
-		_ = cmd.Process.Kill()
-	}
-	select {
-	case err := <-waitErr:
-		_ = err
-	case <-time.After(5 * time.Second):
-	}
-	return nil
 }
 
 type svcProgram struct {
@@ -473,7 +308,7 @@ func newService(home, configPath string, parent context.Context) (service.Servic
 	if err != nil {
 		return nil, err
 	}
-	args := []string{"server", "start", "--foreground", "--home", home}
+	args := []string{"server", "start", "--home", home}
 	if path := strings.TrimSpace(configPath); path != "" {
 		abs, absErr := filepath.Abs(path)
 		if absErr != nil {
@@ -548,11 +383,8 @@ func ControlService(home, configPath, action string) (string, error) {
 	return "stopped", nil
 }
 
-// TailLogs prints the last lines of <home>/server.log and optionally follows appended output.
-func TailLogs(ctx context.Context, home string, lines int, follow bool, out io.Writer) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
+// readLogTail prints the last lines of <home>/server.log.
+func readLogTail(home string, lines int, out io.Writer) error {
 	if lines <= 0 {
 		lines = 50
 	}
@@ -562,52 +394,16 @@ func TailLogs(ctx context.Context, home string, lines int, follow bool, out io.W
 	path := LogPath(home)
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		if !follow {
-			return fmt.Errorf("host: log file not found: %s", path)
-		}
-		data = nil
-	} else if err != nil {
+		return fmt.Errorf("host: log file not found: %s", path)
+	}
+	if err != nil {
 		return err
 	}
-
-	var offset int64
-	if len(data) > 0 {
-		offset = int64(len(data))
-		tail := lastNLines(data, lines)
-		if _, err := out.Write(tail); err != nil {
-			return err
-		}
-	}
-	if !follow {
+	if len(data) == 0 {
 		return nil
 	}
-
-	ticker := time.NewTicker(200 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-ticker.C:
-			f, err := os.Open(path)
-			if err != nil {
-				continue
-			}
-			info, err := f.Stat()
-			if err == nil {
-				if info.Size() < offset {
-					offset = 0 // log truncated or rotated
-				}
-				if info.Size() > offset {
-					if _, serr := f.Seek(offset, io.SeekStart); serr == nil {
-						n, _ := io.Copy(out, f)
-						offset += n
-					}
-				}
-			}
-			_ = f.Close()
-		}
-	}
+	_, err = out.Write(lastNLines(data, lines))
+	return err
 }
 
 func lastNLines(data []byte, n int) []byte {

@@ -1,89 +1,80 @@
-package host
+package host_test
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/SongZihuan/hbot/hbot/internal/common/localipc"
 	"github.com/SongZihuan/hbot/hbot/internal/server/app"
+	"github.com/SongZihuan/hbot/hbot/internal/server/host"
 	"github.com/SongZihuan/hbot/hbot/internal/server/opsapi"
 )
 
-func TestRunProbeAndHalt(t *testing.T) {
+func TestRunPairAndSingleInstanceLock(t *testing.T) {
 	home := t.TempDir()
+	opsAddr := freeTCPAddr(t)
+	writeHostConfig(t, home, opsAddr)
 
-	// Probe on stopped home returns stopped without error.
-	st, err := Probe(context.Background(), home)
-	if err != nil || st.State != "stopped" {
-		t.Fatalf("expected stopped status, got %+v err=%v", st, err)
-	}
-
-	orig := runApp
-	runApp = func(ctx context.Context, h, _ string, _ io.Writer, onReady func(botIDs []string, opsAddr string)) error {
-		toks, err := opsapi.OpenTokenStore(filepath.Join(h, "data", "ops_tokens.json"))
-		if err != nil {
-			return err
-		}
-		bindControlPair(h, opsapi.NewPairManager(toks))
-		if onReady != nil {
-			onReady([]string{"default"}, "127.0.0.1:9090")
-		}
-		<-ctx.Done()
-		return nil
+	if _, err := host.Pair(context.Background(), home, host.PairRequest{Label: "before-start"}); !errors.Is(err, localipc.ErrNotRunning) {
+		t.Fatalf("expected ErrNotRunning before start, got %v", err)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- Run(ctx, home, "", &bytes.Buffer{})
+		done <- host.Run(ctx, home, filepath.Join(home, "config.yaml"), io.Discard)
 	}()
-	waited := false
-	defer func() {
+	stopped := false
+	t.Cleanup(func() {
 		cancel()
-		if !waited {
-			if err := <-done; err != nil {
+		if stopped {
+			return
+		}
+		select {
+		case err := <-done:
+			if err != nil {
 				t.Errorf("Run cleanup error: %v", err)
 			}
+		case <-time.After(5 * time.Second):
+			t.Errorf("timed out waiting for Run to exit")
 		}
-		runApp = orig
-	}()
+	})
 
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		st, err = Probe(context.Background(), home)
-		if err == nil && st.State == "running" {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	if st.State != "running" || len(st.Bots) != 1 || st.Bots[0] != "default" || st.OpsAddr != "127.0.0.1:9090" {
-		t.Fatalf("expected running status with bot 'default', got %+v err=%v", st, err)
-	}
+	waitOpsReady(t, opsAddr)
 
-	pairRes, err := Pair(context.Background(), home, PairRequest{Label: "laptop"})
+	pairRes, err := host.Pair(context.Background(), home, host.PairRequest{Label: "laptop"})
 	if err != nil || pairRes.Code == "" {
 		t.Fatalf("Pair: res=%+v err=%v", pairRes, err)
 	}
 
-	if err := Halt(context.Background(), home); err != nil {
-		t.Fatalf("Halt: %v", err)
+	if err := host.Run(context.Background(), home, filepath.Join(home, "config.yaml"), io.Discard); !errors.Is(err, localipc.ErrAlreadyRunning) {
+		t.Fatalf("expected ErrAlreadyRunning for second instance, got %v", err)
 	}
+
+	cancel()
+	stopped = true
 	select {
 	case err := <-done:
-		waited = true
 		if err != nil {
 			t.Fatalf("Run exited with error: %v", err)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for Run to exit")
+	}
+
+	if _, err := host.Pair(context.Background(), home, host.PairRequest{Label: "after-stop"}); !errors.Is(err, localipc.ErrNotRunning) {
+		t.Fatalf("expected ErrNotRunning after stop, got %v", err)
 	}
 }
 
@@ -91,19 +82,18 @@ func TestRunEmptyBotsKeepsOpsUp(t *testing.T) {
 	home := t.TempDir()
 	opsAddr := freeTCPAddr(t)
 	writeHostConfig(t, home, opsAddr)
+	if err := os.WriteFile(host.LogPath(home), []byte("line-1\nline-2\nline-3\n"), 0o600); err != nil {
+		t.Fatalf("write log: %v", err)
+	}
 
-	st, bots := runHostUntilReady(t, home)
-	if st.State != "running" {
-		t.Fatalf("expected running, got %+v", st)
-	}
-	if len(st.Bots) != 0 {
-		t.Fatalf("expected no running bots, got %+v", st)
-	}
-	if err := pingHealthz(opsAddr); err != nil {
-		t.Fatalf("ops healthz: %v", err)
-	}
+	token, bots := runHostUntilReady(t, home, opsAddr)
 	if len(bots) != 0 {
 		t.Fatalf("expected empty ops bot list, got %+v", bots)
+	}
+
+	logs := fetchOpsLogs(t, opsAddr, token, 2)
+	if logs != "line-2\nline-3\n" {
+		t.Fatalf("expected last 2 log lines, got %q", logs)
 	}
 }
 
@@ -121,21 +111,9 @@ llm:
   provider: openai
   model: gpt-4o-mini
 `)
-	if err := app.SecretSet(home, filepath.Join(home, "config.yaml"), "healthy", "llm", "sk-test-healthy"); err != nil {
-		t.Fatalf("SecretSet: %v", err)
-	}
+	setTestSecret(t, home, "healthy", "llm", "sk-test-healthy")
 
-	st, bots := runHostUntilReady(t, home)
-	if st.State != "running" {
-		t.Fatalf("expected running, got %+v", st)
-	}
-	if len(st.Bots) != 1 || st.Bots[0] != "healthy" {
-		t.Fatalf("expected only healthy bot in host status, got %+v", st)
-	}
-	if err := pingHealthz(opsAddr); err != nil {
-		t.Fatalf("ops healthz: %v", err)
-	}
-
+	_, bots := runHostUntilReady(t, home, opsAddr)
 	byID := make(map[string]app.BotInfo, len(bots))
 	for _, b := range bots {
 		byID[b.ID] = b
@@ -149,12 +127,12 @@ llm:
 	}
 }
 
-func runHostUntilReady(t *testing.T, home string) (Status, []app.BotInfo) {
+func runHostUntilReady(t *testing.T, home, opsAddr string) (string, []app.BotInfo) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- Run(ctx, home, filepath.Join(home, "config.yaml"), io.Discard)
+		done <- host.Run(ctx, home, filepath.Join(home, "config.yaml"), io.Discard)
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -168,26 +146,69 @@ func runHostUntilReady(t *testing.T, home string) (Status, []app.BotInfo) {
 		}
 	})
 
-	deadline := time.Now().Add(5 * time.Second)
-	var st Status
+	waitOpsReady(t, opsAddr)
+
+	var pairRes host.PairResult
 	var err error
+	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		st, err = Probe(context.Background(), home)
-		if err == nil && st.State == "running" {
+		pairRes, err = host.Pair(context.Background(), home, host.PairRequest{Label: "test"})
+		if err == nil && pairRes.Code != "" {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if st.State != "running" {
-		t.Fatalf("server did not become running: %+v err=%v", st, err)
-	}
-
-	pairRes, err := Pair(context.Background(), home, PairRequest{Label: "test"})
 	if err != nil || pairRes.Code == "" {
 		t.Fatalf("Pair: res=%+v err=%v", pairRes, err)
 	}
-	token := redeemPair(t, st.OpsAddr, pairRes.Code)
-	return st, listOpsBots(t, st.OpsAddr, token)
+
+	token := redeemPair(t, opsAddr, pairRes.Code)
+	return token, waitBotsSettled(t, opsAddr, token)
+}
+
+func waitOpsReady(t *testing.T, opsAddr string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if err := pingHealthz(opsAddr); err == nil {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("ops healthz at %s did not become ready", opsAddr)
+}
+
+func waitBotsSettled(t *testing.T, opsAddr, token string) []app.BotInfo {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	var bots []app.BotInfo
+	for time.Now().Before(deadline) {
+		bots = listOpsBots(t, opsAddr, token)
+		settled := true
+		for _, b := range bots {
+			if b.State != "running" && b.State != "failed" {
+				settled = false
+				break
+			}
+		}
+		if settled {
+			return bots
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return bots
+}
+
+func setTestSecret(t *testing.T, home, botID, scope, value string) {
+	t.Helper()
+	store, err := app.OpenSecretStore(home)
+	if err != nil {
+		t.Fatalf("OpenSecretStore: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+	if err := store.Set(botID, scope, value); err != nil {
+		t.Fatalf("store.Set(%s, %s): %v", botID, scope, err)
+	}
 }
 
 func writeHostConfig(t *testing.T, home, opsAddr string) {
@@ -274,6 +295,28 @@ func listOpsBots(t *testing.T, opsAddr, token string) []app.BotInfo {
 		t.Fatalf("list bots status=%d", resp.StatusCode)
 	}
 	return payload.Bots
+}
+
+func fetchOpsLogs(t *testing.T, opsAddr, token string, lines int) string {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, "http://"+opsAddr+"/v1/ops/logs?lines="+strconv.Itoa(lines), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("get logs: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read logs: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("get logs status=%d body=%q", resp.StatusCode, string(raw))
+	}
+	return string(raw)
 }
 
 type statusError int

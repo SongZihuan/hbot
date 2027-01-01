@@ -1,4 +1,4 @@
-package app
+package app_test
 
 import (
 	"context"
@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/SongZihuan/hbot/hbot/internal/server/app"
 )
 
 func TestRestartBotLeavesSiblingRunning(t *testing.T) {
@@ -36,7 +38,7 @@ func TestRestartBotLeavesSiblingRunning(t *testing.T) {
 	}
 }
 
-func startTwoHealthyBots(t *testing.T) *App {
+func startTwoHealthyBots(t *testing.T) *app.App {
 	t.Helper()
 	home := t.TempDir()
 	cfgPath := filepath.Join(home, "config.yaml")
@@ -51,13 +53,9 @@ llm:
   provider: openai
   model: gpt-4o-mini
 `)
-	if err := SecretSet(home, cfgPath, "alpha", "llm", "sk-test-alpha"); err != nil {
-		t.Fatalf("SecretSet alpha: %v", err)
-	}
-	if err := SecretSet(home, cfgPath, "beta", "llm", "sk-test-beta"); err != nil {
-		t.Fatalf("SecretSet beta: %v", err)
-	}
-	a, err := New(RunOptions{HomeDir: home, ConfigPath: cfgPath, LogWriter: io.Discard})
+	setTestSecret(t, home, "alpha", "llm", "sk-test-alpha")
+	setTestSecret(t, home, "beta", "llm", "sk-test-beta")
+	a, err := app.New(app.RunOptions{HomeDir: home, ConfigPath: cfgPath, LogWriter: io.Discard})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -72,12 +70,12 @@ func TestStartIsolatesBrokenBotConfigFile(t *testing.T) {
 	cases := []struct {
 		name  string
 		badID string
-		setup func(t *testing.T, home, cfgPath string)
+		setup func(t *testing.T, home string)
 	}{
 		{
 			name:  "broken yaml config",
 			badID: "broken",
-			setup: func(t *testing.T, home, _ string) {
+			setup: func(t *testing.T, home string) {
 				t.Helper()
 				writeTestBot(t, home, "broken", ":\nbad")
 			},
@@ -85,7 +83,7 @@ func TestStartIsolatesBrokenBotConfigFile(t *testing.T) {
 		{
 			name:  "telegram auth failure",
 			badID: "telegram-bad",
-			setup: func(t *testing.T, home, cfgPath string) {
+			setup: func(t *testing.T, home string) {
 				t.Helper()
 				tg := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if strings.HasSuffix(r.URL.Path, "/getMe") {
@@ -106,12 +104,8 @@ telegram:
   enabled: true
   api_base_url: `+tg.URL+`
 `)
-				if err := SecretSet(home, cfgPath, "telegram-bad", "llm", "sk-test-tg"); err != nil {
-					t.Fatalf("SecretSet telegram-bad llm: %v", err)
-				}
-				if err := SecretSet(home, cfgPath, "telegram-bad", "telegram", "000000:invalid-token"); err != nil {
-					t.Fatalf("SecretSet telegram token: %v", err)
-				}
+				setTestSecret(t, home, "telegram-bad", "llm", "sk-test-tg")
+				setTestSecret(t, home, "telegram-bad", "telegram", "000000:invalid-token")
 			},
 		},
 	}
@@ -125,12 +119,10 @@ llm:
   provider: openai
   model: gpt-4o-mini
 `)
-			if err := SecretSet(home, cfgPath, "healthy", "llm", "sk-test-healthy"); err != nil {
-				t.Fatalf("SecretSet healthy: %v", err)
-			}
-			tc.setup(t, home, cfgPath)
+			setTestSecret(t, home, "healthy", "llm", "sk-test-healthy")
+			tc.setup(t, home)
 
-			a, err := New(RunOptions{HomeDir: home, ConfigPath: cfgPath, LogWriter: io.Discard})
+			a, err := app.New(app.RunOptions{HomeDir: home, ConfigPath: cfgPath, LogWriter: io.Discard})
 			if err != nil {
 				t.Fatalf("New should succeed despite isolated bot failure: %v", err)
 			}
@@ -147,6 +139,18 @@ llm:
 				t.Fatalf("expected %s failed with reason, got %+v", tc.badID, bad)
 			}
 		})
+	}
+}
+
+func setTestSecret(t *testing.T, home, botID, scope, value string) {
+	t.Helper()
+	store, err := app.OpenSecretStore(home)
+	if err != nil {
+		t.Fatalf("OpenSecretStore: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+	if err := store.Set(botID, scope, value); err != nil {
+		t.Fatalf("store.Set(%s, %s): %v", botID, scope, err)
 	}
 }
 
@@ -169,8 +173,8 @@ func writeTestBot(t *testing.T, home, id, body string) {
 	}
 }
 
-func botsByID(list []BotInfo) map[string]BotInfo {
-	out := make(map[string]BotInfo, len(list))
+func botsByID(list []app.BotInfo) map[string]app.BotInfo {
+	out := make(map[string]app.BotInfo, len(list))
 	for _, b := range list {
 		out[b.ID] = b
 	}

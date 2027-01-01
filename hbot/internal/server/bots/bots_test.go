@@ -1,16 +1,17 @@
-package bots
+package bots_test
 
 import (
 	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/SongZihuan/hbot/hbot/internal/server/bots"
 )
 
 func TestBundleExportImportRoundTrip(t *testing.T) {
 	src := t.TempDir()
 	dst := t.TempDir()
-	archive := filepath.Join(t.TempDir(), "bot.tar.gz")
 
 	if err := os.MkdirAll(filepath.Join(src, "memory"), 0o700); err != nil {
 		t.Fatal(err)
@@ -32,11 +33,12 @@ func TestBundleExportImportRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := ExportBundle(src, archive); err != nil {
-		t.Fatalf("ExportBundle: %v", err)
+	var buf bytes.Buffer
+	if err := bots.ExportBundleToWriter(src, &buf); err != nil {
+		t.Fatalf("ExportBundleToWriter: %v", err)
 	}
-	if err := ImportBundle(archive, dst); err != nil {
-		t.Fatalf("ImportBundle: %v", err)
+	if err := bots.ImportBundleFromReader(&buf, dst); err != nil {
+		t.Fatalf("ImportBundleFromReader: %v", err)
 	}
 
 	for _, rel := range []string{"manifest.json", "state.db", filepath.Join("memory", "notes.md")} {
@@ -48,18 +50,5 @@ func TestBundleExportImportRoundTrip(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(dst, excluded)); !os.IsNotExist(err) {
 			t.Fatalf("expected %s to be excluded from bundle", excluded)
 		}
-	}
-
-	// Streamed round-trip.
-	var buf bytes.Buffer
-	if err := ExportBundleToWriter(src, &buf); err != nil {
-		t.Fatalf("ExportBundleToWriter: %v", err)
-	}
-	dst2 := t.TempDir()
-	if err := ImportBundleFromReader(&buf, dst2); err != nil {
-		t.Fatalf("ImportBundleFromReader: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(dst2, "manifest.json")); err != nil {
-		t.Fatalf("expected manifest.json after streamed import: %v", err)
 	}
 }

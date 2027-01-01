@@ -1,4 +1,4 @@
-package localipc
+package localipc_test
 
 import (
 	"context"
@@ -7,17 +7,19 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/SongZihuan/hbot/hbot/internal/common/localipc"
 )
 
 func TestListenStatusLockAndStop(t *testing.T) {
 	sock := filepath.Join(t.TempDir(), "control.sock")
-	srv, err := Listen(Options{SocketPath: sock})
+	srv, err := localipc.Listen(localipc.Options{SocketPath: sock})
 	if err != nil {
 		t.Fatalf("Listen: %v", err)
 	}
 
 	// Duplicate instance must fail with ErrAlreadyRunning.
-	if _, err := Listen(Options{SocketPath: sock}); !errors.Is(err, ErrAlreadyRunning) {
+	if _, err := localipc.Listen(localipc.Options{SocketPath: sock}); !errors.Is(err, localipc.ErrAlreadyRunning) {
 		t.Fatalf("expected ErrAlreadyRunning, got %v", err)
 	}
 
@@ -26,7 +28,7 @@ func TestListenStatusLockAndStop(t *testing.T) {
 		done <- srv.Serve(context.Background())
 	}()
 
-	cli := NewClient(sock, 2*time.Second)
+	cli := localipc.NewClient(sock, 2*time.Second)
 	st, err := cli.Status(context.Background())
 	if err != nil || !st.OK || st.PID != os.Getpid() {
 		t.Fatalf("unexpected status: %+v err=%v", st, err)
@@ -44,7 +46,7 @@ func TestListenStatusLockAndStop(t *testing.T) {
 		t.Fatal("timed out waiting for server stop")
 	}
 
-	if _, err := cli.Status(context.Background()); !errors.Is(err, ErrNotRunning) {
+	if _, err := cli.Status(context.Background()); !errors.Is(err, localipc.ErrNotRunning) {
 		t.Fatalf("expected ErrNotRunning after stop, got %v", err)
 	}
 }

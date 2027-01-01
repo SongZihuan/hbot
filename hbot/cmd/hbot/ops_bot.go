@@ -6,42 +6,27 @@ import (
 	"os"
 
 	clientops "github.com/SongZihuan/hbot/hbot/internal/client/ops"
-	"github.com/SongZihuan/hbot/hbot/internal/server/app"
 	"github.com/spf13/cobra"
 )
 
-// newOpsBotCmd 组装 ops bot 子命令。start/stop/restart 复用已有远程入口。
-func newOpsBotCmd(
-	homeOverride, configOverride *string,
-	resolveRemote func() (*clientops.Client, bool, error),
-	requireRemote func() (*clientops.Client, error),
-) *cobra.Command {
+// newOpsBotCmd 组装 ops bot 远程子命令。
+func newOpsBotCmd(requireRemote func() (*clientops.Client, error)) *cobra.Command {
 	botCmd := &cobra.Command{Use: "bot", Short: "Manage configured bots"}
 	botCmd.AddCommand(
 		&cobra.Command{
 			Use:   "list",
-			Short: "List configured bots (and live status when remote)",
+			Short: "List configured bots and live status on the remote server",
 			RunE: func(c *cobra.Command, _ []string) error {
-				cli, remote, err := resolveRemote()
+				cli, err := requireRemote()
 				if err != nil {
 					return err
 				}
-				if remote {
-					list, err := cli.ListBots(c.Context())
-					if err != nil {
-						return err
-					}
-					for _, b := range list {
-						_, _ = fmt.Fprintf(c.OutOrStdout(), "%s\t%s\t%s/%s\n", b.ID, b.State, b.Provider, b.Model)
-					}
-					return nil
-				}
-				cfg, err := app.Validate(*homeOverride, *configOverride)
+				list, err := cli.ListBots(c.Context())
 				if err != nil {
 					return err
 				}
-				for _, b := range cfg.Bots {
-					_, _ = fmt.Fprintf(c.OutOrStdout(), "%s\t%s/%s\n", b.ID, b.LLM.Provider, b.LLM.Model)
+				for _, b := range list {
+					_, _ = fmt.Fprintf(c.OutOrStdout(), "%s\t%s\t%s/%s\n", b.ID, b.State, b.Provider, b.Model)
 				}
 				return nil
 			},
