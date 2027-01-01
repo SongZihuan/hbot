@@ -3,6 +3,7 @@ package app_test
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -19,6 +20,7 @@ import (
 	"github.com/SongZihuan/hbot/hbot/internal/common/opsapi"
 	"github.com/SongZihuan/hbot/hbot/internal/server/app"
 	"github.com/SongZihuan/hbot/hbot/internal/server/botruntime"
+	"github.com/SongZihuan/hbot/secret"
 )
 
 func TestRunPairAndSingleInstanceLock(t *testing.T) {
@@ -130,17 +132,18 @@ func TestRunFailedBotKeepsHealthyBotAndOps(t *testing.T) {
 	home := t.TempDir()
 	opsAddr := freeTCPAddr(t)
 	writeHostConfig(t, home, opsAddr)
-	writeHostBot(t, home, "healthy", `id: healthy
+	setTestSecret(t, home, "healthy", "openai_key", "sk-test-healthy")
+	pushHostBot(t, home, "healthy", `id: healthy
+llm:
+  provider: openai
+  model: gpt-4o-mini
+  api_key: ${secret.openai_key}
+`)
+	pushHostBot(t, home, "broken", `id: broken
 llm:
   provider: openai
   model: gpt-4o-mini
 `)
-	writeHostBot(t, home, "broken", `id: broken
-llm:
-  provider: openai
-  model: gpt-4o-mini
-`)
-	setTestSecret(t, home, "healthy", "llm", "sk-test-healthy")
 
 	_, bots := runHostUntilReady(t, home, opsAddr)
 	byID := make(map[string]opsapi.BotInfo, len(bots))
@@ -153,6 +156,38 @@ llm:
 	broken := byID["broken"]
 	if broken.State != "failed" || strings.TrimSpace(broken.LastError) == "" {
 		t.Fatalf("expected broken failed with reason via ops, got %+v", broken)
+	}
+}
+
+func TestEndToEndPairSecretPushStartAndRestart(t *testing.T) {
+	home := t.TempDir()
+	opsAddr := freeTCPAddr(t)
+	writeHostConfig(t, home, opsAddr)
+
+	token, _ := runHostUntilReady(t, home, opsAddr)
+
+	// 1. Upload sealed secret for bot "demo".
+	pubKey := fetchSealPublicKey(t, opsAddr, token)
+	setSealedSecret(t, opsAddr, token, "demo", "openai_key", pubKey, "sk-e2e-secret-value")
+
+	// 2. Push bot definition via Ops API -> saved in DB, stays stopped until start.
+	def := "id: demo\nllm:\n  provider: openai\n  model: gpt-4o-mini\n  api_key: ${secret.openai_key}\n"
+	doAuthed(t, http.MethodPut, "http://"+opsAddr+"/v1/ops/bots/demo", token, "application/yaml", []byte(def), http.StatusOK)
+
+	if got := botByID(listOpsBots(t, opsAddr, token), "demo").State; got != "stopped" {
+		t.Fatalf("expected demo stopped after push, got %q", got)
+	}
+
+	// 3. Start bot via Ops API -> running.
+	doAuthed(t, http.MethodPost, "http://"+opsAddr+"/v1/ops/bots/demo/start", token, "application/json", nil, http.StatusOK)
+	if got := botByID(listOpsBots(t, opsAddr, token), "demo").State; got != "running" {
+		t.Fatalf("expected demo running after start, got %q", got)
+	}
+
+	// 4. Get bot returns template ref, never real secret value.
+	raw := doAuthed(t, http.MethodGet, "http://"+opsAddr+"/v1/ops/bots/demo", token, "", nil, http.StatusOK)
+	if strings.Contains(string(raw), "sk-e2e-secret-value") || !strings.Contains(string(raw), "${secret.openai_key}") {
+		t.Fatalf("unexpected bot get response: %s", string(raw))
 	}
 }
 
@@ -248,15 +283,81 @@ func writeHostConfig(t *testing.T, home, opsAddr string) {
 	}
 }
 
-func writeHostBot(t *testing.T, home, id, body string) {
+func pushHostBot(t *testing.T, home, id, body string) {
 	t.Helper()
-	dir := filepath.Join(home, "bot.d")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatalf("mkdir bot.d: %v", err)
+	rt, err := botruntime.New(botruntime.Options{HomeDir: home, ConfigPath: filepath.Join(home, "config.yaml"), LogWriter: io.Discard})
+	if err != nil {
+		t.Fatalf("botruntime.New: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, id+".yaml"), []byte(body), 0o600); err != nil {
-		t.Fatalf("write bot %s: %v", id, err)
+	defer func() { _ = rt.Close() }()
+	if err := rt.PushBot(id, []byte(body)); err != nil {
+		t.Fatalf("PushBot %s: %v", id, err)
 	}
+}
+
+func fetchSealPublicKey(t *testing.T, opsAddr, token string) []byte {
+	t.Helper()
+	raw := doAuthed(t, http.MethodGet, "http://"+opsAddr+"/v1/ops/secrets/public-key", token, "", nil, http.StatusOK)
+	var resp opsapi.SealPublicKeyResponse
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		t.Fatalf("decode public key: %v", err)
+	}
+	pub, err := base64.StdEncoding.DecodeString(resp.PublicKey)
+	if err != nil {
+		t.Fatalf("decode public key base64: %v", err)
+	}
+	return pub
+}
+
+func setSealedSecret(t *testing.T, opsAddr, token, botID, name string, pubKey []byte, value string) {
+	t.Helper()
+	sealed, err := secret.Seal(pubKey, value)
+	if err != nil {
+		t.Fatalf("secret.Seal: %v", err)
+	}
+	payload, _ := json.Marshal(opsapi.SetSecretRequest{
+		Algorithm:  secret.SealAlgorithm,
+		Ciphertext: base64.StdEncoding.EncodeToString(sealed),
+	})
+	doAuthed(t, http.MethodPut, "http://"+opsAddr+"/v1/ops/bots/"+botID+"/secrets/"+name, token, "application/json", payload, http.StatusOK)
+}
+
+func doAuthed(t *testing.T, method, url, token, contentType string, body []byte, wantStatus int) []byte {
+	t.Helper()
+	var rd io.Reader
+	if body != nil {
+		rd = bytes.NewReader(body)
+	}
+	req, err := http.NewRequest(method, url, rd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, url, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read response: %v", err)
+	}
+	if resp.StatusCode != wantStatus {
+		t.Fatalf("%s %s status=%d want=%d body=%s", method, url, resp.StatusCode, wantStatus, string(raw))
+	}
+	return raw
+}
+
+func botByID(bots []opsapi.BotInfo, id string) opsapi.BotInfo {
+	for _, b := range bots {
+		if b.ID == id {
+			return b
+		}
+	}
+	return opsapi.BotInfo{}
 }
 
 func freeTCPAddr(t *testing.T) string {

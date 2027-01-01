@@ -37,33 +37,53 @@ func secretValues(s *secret.Service, botID string) []string {
 	return out
 }
 
-// buildLLMConfig 按 LLM 配置组装 [botcore.LLMConfig] 并绑定请求边界鉴权注入器。
+// buildLLMConfig 按 LLM 配置组装 [botcore.LLMConfig] 并绑定发请求时替换密钥的注入器。
+//
+// 不对缺失的 `llm.api_key` 回退到默认密钥名。
 func buildLLMConfig(s *secret.Service, botID string, lc config.LLMConfig) (botcore.LLMConfig, error) {
 	provider := strings.ToLower(strings.TrimSpace(lc.Provider))
-	inj, err := s.BearerInjector(botID, lc.SecretScope)
-	if provider == "anthropic" {
-		inj, err = s.HeaderInjector(botID, lc.SecretScope, "X-Api-Key")
+	if strings.TrimSpace(lc.APIKey) == "" {
+		return botcore.LLMConfig{}, fmt.Errorf("llm.api_key is required")
 	}
-	if err != nil {
+	resolve := newSecretResolver(s, botID)
+	if val, err := resolve(lc.APIKey); err != nil {
 		return botcore.LLMConfig{}, err
+	} else if strings.TrimSpace(val) == "" {
+		return botcore.LLMConfig{}, fmt.Errorf("resolved llm.api_key is empty")
+	}
+	header, prefix := "Authorization", "Bearer "
+	if provider == "anthropic" {
+		header, prefix = "X-Api-Key", ""
 	}
 	return botcore.LLMConfig{
-		Provider:     provider,
-		Model:        lc.Model,
-		BaseURL:      lc.BaseURL,
-		WireMode:     lc.WireMode,
-		MaxTokens:    lc.MaxTokens,
-		AuthInjector: inj,
+		Provider:  provider,
+		Model:     lc.Model,
+		BaseURL:   lc.BaseURL,
+		WireMode:  lc.WireMode,
+		MaxTokens: lc.MaxTokens,
+		AuthInjector: &llmAuthInjector{
+			header:  header,
+			prefix:  prefix,
+			tmpl:    lc.APIKey,
+			resolve: resolve,
+		},
 	}, nil
 }
 
 // buildBotInstance 按当前密钥装配单个 [botcore.Instance]。
 //
-// 缺 LLM / Telegram / 端点密钥，或 Telegram 客户端初始化（含 getMe）失败时返回错误。
+// 缺引用密钥、缺 `llm.api_key`，或 Telegram 客户端初始化（含 getMe）失败时返回错误。
 func (r *Runtime) buildBotInstance(bc config.BotConfig) (*botcore.Instance, error) {
+	refs, err := config.ExtractSecretRefs(bc)
+	if err != nil {
+		return nil, fmt.Errorf("botruntime: bot %q secret refs: %w", bc.ID, err)
+	}
+	if missing := missingSecrets(r.secrets, bc.ID, refs); len(missing) > 0 {
+		return nil, fmt.Errorf("botruntime: bot %q missing referenced secrets: %s", bc.ID, strings.Join(missing, ", "))
+	}
 	llmCfg, err := buildLLMConfig(r.secrets, bc.ID, bc.LLM)
 	if err != nil {
-		return nil, fmt.Errorf("botruntime: bot %q llm credential (%s): %w", bc.ID, bc.LLM.SecretScope, err)
+		return nil, fmt.Errorf("botruntime: bot %q llm credential: %w", bc.ID, err)
 	}
 	pollInterval := 2 * time.Second
 	if bc.PollInterval != "" {

@@ -36,7 +36,7 @@ const (
 	SaveOverwrite
 )
 
-// Init 初始化宿主根目录并按 mode 写入默认 `config.yaml` 与示例 Bot 定义。
+// Init 初始化宿主根目录并按 mode 写入只含启动参数的默认 `config.yaml`。
 //
 // 返回最终写入的配置文件路径。
 func Init(homeOverride, configOverride string, mode SaveMode) (string, error) {
@@ -50,25 +50,20 @@ func Init(homeOverride, configOverride string, mode SaveMode) (string, error) {
 	return configPath, nil
 }
 
-// ServerConfig 保存守护进程级别的底座配置（如 Ops 控制面监听地址）。
+// ServerConfig 保存守护进程级别的启动参数（如 Ops 控制面监听地址）。
 type ServerConfig struct {
 	// OpsAddr 指定 `/v1/ops/*` 远程控制面监听地址；默认监听 `127.0.0.1:8788`，可改为其他地址。
 	OpsAddr string `koanf:"ops_addr" yaml:"ops_addr"`
 }
 
-// Config 是存储在 `~/.hbot/config.yaml` 的宿主底座配置。
+// Config 是存储在 `~/.hbot/config.yaml` 的宿主底座启动配置。
 //
-// 该文件只保留底座项。Bots 在 [Load] 后从 `bot.d/<bot_id>.yaml` 填入已成功加载的定义；
-// BotErrors 记录单个 Bot 定义加载失败的原因，不影响服务端启动。
+// 该文件只保留启动参数，不再包含或加载任何 Bot 定义；Bot 定义由服务端存入数据库 `state.db`。
 type Config struct {
 	// HomeDir 是宿主状态与配置所在的根目录路径。
 	HomeDir string `koanf:"home_dir" yaml:"home_dir"`
-	// Server 保存守护进程级控制面选项。
+	// Server 保存守护进程级控制面启动选项。
 	Server ServerConfig `koanf:"server" yaml:"server"`
-	// Bots 保存从 `bot.d/` 成功加载的全部 Bot 定义，不序列化到 `config.yaml`。
-	Bots []BotConfig `koanf:"-" yaml:"-"`
-	// BotErrors 记录单个 Bot 定义加载或校验失败的原因，键为 bot_id。
-	BotErrors map[string]string `koanf:"-" yaml:"-"`
 }
 
 // DefaultHomeDir 解析宿主根目录，优先读取 [EnvHomeDir]，否则回退到 `~/.hbot`。
@@ -105,46 +100,22 @@ func ResolvePaths(homeOverride, configOverride string) (homeDir, configPath stri
 	return homeDir, configPath, nil
 }
 
-// DefaultConfig 返回适用于单机起步的默认 [Config] 模板，内含一个 default Bot 定义。
+// DefaultConfig 返回仅包含启动参数的默认 [Config]。
 func DefaultConfig(homeDir string) Config {
 	return Config{
 		HomeDir: homeDir,
 		Server: ServerConfig{
 			OpsAddr: DefaultOpsAddr,
 		},
-		Bots: []BotConfig{
-			{
-				ID:               "default",
-				SystemPrompt:     "You are a concise, reliable digital teammate. Keep long-term rules/knowledge updated via memory__*, schedule future work or follow-up reminders via cron__*, and resolve every pending todo via todo__complete, todo__abandon, or todo__defer.",
-				TimelineLimit:    40,
-				CompactThreshold: 50,
-				PollInterval:     "2s",
-				LLM: LLMConfig{
-					Provider:    "openai",
-					Model:       "gpt-4o-mini",
-					WireMode:    "chat_completions",
-					SecretScope: "llm",
-				},
-				Telegram: TelegramConfig{
-					Enabled:     false,
-					SecretScope: "telegram",
-				},
-				IRC: IRCConfig{
-					Enabled:     false,
-					SecretScope: "irc",
-				},
-			},
-		},
 	}
 }
 
-// SaveDefault 初始化 homeDir（0700）及其子目录（bots、bot.d、data、keys）、密钥文件，
-// 并按 mode 写入 `config.yaml`（0600）与默认 Bot 定义。
+// SaveDefault 初始化 homeDir（0700）及其子目录（bots、data、keys）、密钥文件，
+// 并按 mode 写入仅含启动参数的 `config.yaml`（0600）。
 func SaveDefault(homeDir, configPath string, mode SaveMode) error {
 	for _, dir := range []string{
 		homeDir,
 		filepath.Join(homeDir, "bots"),
-		filepath.Join(homeDir, BotConfigDirName),
 		filepath.Join(homeDir, "data"),
 		filepath.Join(homeDir, "keys"),
 	} {
@@ -160,13 +131,7 @@ func SaveDefault(homeDir, configPath string, mode SaveMode) error {
 			return fmt.Errorf("config: %s already exists (use --force to overwrite)", configPath)
 		}
 	}
-	cfg := DefaultConfig(homeDir)
-	for _, bc := range cfg.Bots {
-		if err := WriteBotConfig(homeDir, bc); err != nil {
-			return err
-		}
-	}
-	base := Config{HomeDir: cfg.HomeDir, Server: cfg.Server}
+	base := DefaultConfig(homeDir)
 	raw, err := yamlv3.Marshal(&base)
 	if err != nil {
 		return fmt.Errorf("config: marshal default: %w", err)
@@ -177,9 +142,9 @@ func SaveDefault(homeDir, configPath string, mode SaveMode) error {
 	return nil
 }
 
-// Load 使用 koanf 加载并校验底座 `config.yaml`，随后挂载 `bot.d/` 中的全部 Bot 定义。
+// Load 使用 koanf 加载并校验底座 `config.yaml`。
 //
-// 若 `config.yaml` 仍包含已废弃的顶层 `bots` 字段，直接返回错误。
+// 若 `config.yaml` 仍包含已移除的顶层 `bots` 字段，直接返回错误。
 func Load(homeOverride, configOverride string) (*Config, error) {
 	homeDir, configPath, err := ResolvePaths(homeOverride, configOverride)
 	if err != nil {
@@ -190,7 +155,7 @@ func Load(homeOverride, configOverride string) (*Config, error) {
 		return nil, fmt.Errorf("config: load %s: %w", configPath, err)
 	}
 	if k.Exists("bots") {
-		return nil, fmt.Errorf("config: %s: top-level \"bots\" is no longer supported; move bot definitions to %s/<bot_id>.yaml", configPath, BotConfigDirName)
+		return nil, fmt.Errorf("config: %s: top-level \"bots\" is no longer supported; push bot definitions via ops API into state.db", configPath)
 	}
 	var cfg Config
 	if err := k.Unmarshal("", &cfg); err != nil {
@@ -202,13 +167,10 @@ func Load(homeOverride, configOverride string) (*Config, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
-	if err := cfg.attachBotConfigs(); err != nil {
-		return nil, err
-	}
 	return &cfg, nil
 }
 
-// Validate 只检查服务端底座项。Bot 定义由 [ValidateBot] 单独校验。
+// Validate 只检查服务端底座启动参数。Bot 定义由 [ValidateBot] 单独校验。
 func (c *Config) Validate() error {
 	if strings.TrimSpace(c.HomeDir) == "" {
 		return errors.New("config: home_dir is required")
@@ -223,6 +185,11 @@ func (c *Config) Validate() error {
 // BotDir 返回指定 botID 的轻状态包运行目录。
 func (c *Config) BotDir(botID string) string {
 	return filepath.Join(c.HomeDir, "bots", botID)
+}
+
+// BotStateDBPath 返回指定 botID 的 SQLite 数据库 `state.db` 路径。
+func (c *Config) BotStateDBPath(botID string) string {
+	return filepath.Join(c.BotDir(botID), "state.db")
 }
 
 // KeysDir 返回存放主密钥与 X25519 私钥的目录路径。

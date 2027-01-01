@@ -4,7 +4,7 @@ import "time"
 
 // BotInfo 描述单个已配置 Bot 及其当前运行时状态。
 type BotInfo struct {
-	// ID 是 Bot 的唯一标识符，对应 bot.d/<id>.yaml 文件名。
+	// ID 是 Bot 的唯一标识符。
 	ID string `json:"id"`
 	// Provider 是当前 LLM 提供商名称（如 openai、anthropic）。
 	Provider string `json:"provider"`

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 
 	"github.com/SongZihuan/hbot/hbot/internal/server/config"
@@ -23,16 +24,16 @@ type Options struct {
 	LogWriter io.Writer
 }
 
-// Runtime 管理服务端配置、加密密钥库与 0..N 个带文件锁的 botcore 实例。
+// Runtime 管理服务端启动配置、加密密钥库、数据库中的 Bot 定义与 0..N 个带文件锁的 botcore 实例。
 type Runtime struct {
-	// cfg 是启动时加载的服务端底座配置与已成功解析的 Bot 定义列表。
+	// cfg 是启动时加载的服务端底座启动配置。
 	cfg *config.Config
 	// secrets 是已打开的加密 SQLite 凭据库。
 	secrets *secret.Service
 	// logger 是运行时共用的结构化日志器。
 	logger *slog.Logger
 
-	// mu 保护 active、botCfgs、failed、runCtx、started 与 closed 字段。
+	// mu 保护 active、botCfgs、loadErrors、failed、runCtx、started 与 closed 字段。
 	mu sync.Mutex
 	// lifeMu 由 [Runtime.Close] 独占，单 Bot 操作共享读锁，防止停机与启停交错。
 	lifeMu sync.RWMutex
@@ -42,8 +43,10 @@ type Runtime struct {
 	botMu map[string]*sync.Mutex
 	// active 保存当前已启动且持有 `.lock` 文件锁的 Bot 实例。
 	active map[string]*activeBot
-	// botCfgs 保存当前内存生效的 Bot 定义，键为 bot_id。
+	// botCfgs 保存当前从 `state.db` 加载或新 push 的 Bot 定义，键为 bot_id。
 	botCfgs map[string]config.BotConfig
+	// loadErrors 记录启动扫描或导入时单个 Bot 定义损坏的原因，键为 bot_id。
+	loadErrors map[string]string
 	// failed 记录加载或启动失败的 bot_id 及其原因，成功启动后移除。
 	failed map[string]string
 	// runCtx 是 [Runtime.Start] 传入的运行期上下文，供后续单 Bot 启动复用。
@@ -67,7 +70,7 @@ func OpenSecretStore(homeDir string) (*secret.Service, error) {
 	})
 }
 
-// New 加载配置并打开密钥库，返回一个尚未启动任何 Bot 实例的 [Runtime]。
+// New 加载底座配置、打开密钥库并从各个 Bot 的 `state.db` 扫描已保存的 Bot 定义。
 func New(opts Options) (*Runtime, error) {
 	cfg, err := config.Load(opts.HomeDir, opts.ConfigPath)
 	if err != nil {
@@ -82,30 +85,36 @@ func New(opts Options) (*Runtime, error) {
 		logOut = os.Stderr
 	}
 	logger := slog.New(slog.NewTextHandler(logOut, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	botCfgs := make(map[string]config.BotConfig, len(cfg.Bots))
-	for _, bc := range cfg.Bots {
+	defs, loadErrs, err := scanBotDefinitions(cfg.HomeDir)
+	if err != nil {
+		_ = secrets.Close()
+		return nil, err
+	}
+	botCfgs := make(map[string]config.BotConfig, len(defs))
+	for _, bc := range defs {
 		botCfgs[bc.ID] = bc
 	}
-	failed := make(map[string]string, len(cfg.BotErrors))
-	for id, reason := range cfg.BotErrors {
+	failed := make(map[string]string, len(loadErrs))
+	for id, reason := range loadErrs {
 		failed[id] = reason
-		logger.Error("botruntime: bot config failed", "bot_id", id, "err", reason)
+		logger.Error("botruntime: bot definition failed to load", "bot_id", id, "err", reason)
 	}
 	return &Runtime{
-		cfg:     cfg,
-		secrets: secrets,
-		logger:  logger,
-		active:  make(map[string]*activeBot),
-		botCfgs: botCfgs,
-		botMu:   make(map[string]*sync.Mutex),
-		failed:  failed,
+		cfg:        cfg,
+		secrets:    secrets,
+		logger:     logger,
+		active:     make(map[string]*activeBot),
+		botCfgs:    botCfgs,
+		loadErrors: loadErrs,
+		botMu:      make(map[string]*sync.Mutex),
+		failed:     failed,
 	}, nil
 }
 
-// Start 逐个初始化并启动配置中的 Bot。
+// Start 逐个初始化并启动数据库中的 Bot。
 //
 // 单个 Bot 失败时只标记该 Bot 为 failed 并记录原因，Start 仍返回 nil，
-// 以便服务端与 Ops 控制面继续运行。配置列表为空时直接成功。
+// 以便服务端与 Ops 控制面继续运行。定义列表为空时直接成功。
 func (r *Runtime) Start(ctx context.Context) error {
 	r.mu.Lock()
 	if r.started || r.closed {
@@ -114,16 +123,20 @@ func (r *Runtime) Start(ctx context.Context) error {
 	}
 	r.started = true
 	r.runCtx = ctx
-	bots := append([]config.BotConfig(nil), r.cfg.Bots...)
+	ids := make([]string, 0, len(r.botCfgs))
+	for id := range r.botCfgs {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
 	r.mu.Unlock()
 
-	for _, bc := range bots {
-		unlock := r.lockBotOp(bc.ID)
+	for _, id := range ids {
+		unlock := r.lockBotOp(id)
 		if r.isClosed() {
 			unlock()
 			return nil
 		}
-		current, err := r.lookupBotConfig(bc.ID)
+		current, err := r.lookupBotConfig(id)
 		if err != nil {
 			unlock()
 			continue
@@ -163,7 +176,7 @@ func (r *Runtime) Close() error {
 	return secErr
 }
 
-// Config 返回已解析的服务端配置。
+// Config 返回已解析的服务端启动配置。
 func (r *Runtime) Config() *config.Config { return r.cfg }
 
 // Secrets 返回已打开的加密 SQLite 密钥库服务。

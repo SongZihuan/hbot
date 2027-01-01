@@ -109,7 +109,7 @@ func newOpsBotRestartCmd(requireRemote opsClientFactory) *cobra.Command {
 func newOpsBotPushCmd(requireRemote opsClientFactory) *cobra.Command {
 	return &cobra.Command{
 		Use:   "push <bot_id> [file|-]",
-		Short: "Validate and push a bot definition, then restart only that bot",
+		Short: "Validate and save a bot definition to state.db (restarts if running)",
 		Args:  cobra.RangeArgs(1, 2),
 		RunE: func(c *cobra.Command, args []string) error {
 			cli, err := requireRemote()

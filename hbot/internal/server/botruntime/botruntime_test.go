@@ -2,6 +2,7 @@ package botruntime_test
 
 import (
 	"context"
+	"database/sql"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/SongZihuan/hbot/hbot/internal/common/opsapi"
 	"github.com/SongZihuan/hbot/hbot/internal/server/botruntime"
+	_ "modernc.org/sqlite"
 )
 
 func TestRestartBotLeavesSiblingRunning(t *testing.T) {
@@ -39,23 +41,54 @@ func TestRestartBotLeavesSiblingRunning(t *testing.T) {
 	}
 }
 
+func TestBotDefinitionsReloadOnRuntimeRestart(t *testing.T) {
+	home := t.TempDir()
+	cfgPath := filepath.Join(home, "config.yaml")
+	writeTestConfig(t, cfgPath, home)
+	setTestSecret(t, home, "alpha", "openai_key", "sk-test-alpha")
+
+	rt1, err := botruntime.New(botruntime.Options{HomeDir: home, ConfigPath: cfgPath, LogWriter: io.Discard})
+	if err != nil {
+		t.Fatalf("New 1: %v", err)
+	}
+	raw := []byte("id: alpha\nsystem_prompt: persistent\nllm:\n  provider: openai\n  model: gpt-4o-mini\n  api_key: ${secret.openai_key}\n")
+	if err := rt1.PushBot("alpha", raw); err != nil {
+		_ = rt1.Close()
+		t.Fatalf("PushBot: %v", err)
+	}
+	if err := rt1.Close(); err != nil {
+		t.Fatalf("Close 1: %v", err)
+	}
+
+	rt2, err := botruntime.New(botruntime.Options{HomeDir: home, ConfigPath: cfgPath, LogWriter: io.Discard})
+	if err != nil {
+		t.Fatalf("New 2: %v", err)
+	}
+	defer func() { _ = rt2.Close() }()
+	got, err := rt2.GetBot("alpha")
+	if err != nil {
+		t.Fatalf("GetBot after restart: %v", err)
+	}
+	if got.SystemPrompt != "persistent" || got.LLM.APIKey != "${secret.openai_key}" {
+		t.Fatalf("unexpected reloaded bot definition: %+v", got)
+	}
+	if err := rt2.Start(context.Background()); err != nil {
+		t.Fatalf("Start 2: %v", err)
+	}
+	byID := botsByID(rt2.ListBots())
+	if byID["alpha"].State != "running" {
+		t.Fatalf("expected alpha running after restart, got %+v", byID["alpha"])
+	}
+}
+
 func startTwoHealthyBots(t *testing.T) *botruntime.Runtime {
 	t.Helper()
 	home := t.TempDir()
 	cfgPath := filepath.Join(home, "config.yaml")
 	writeTestConfig(t, cfgPath, home)
-	writeTestBot(t, home, "alpha", `id: alpha
-llm:
-  provider: openai
-  model: gpt-4o-mini
-`)
-	writeTestBot(t, home, "beta", `id: beta
-llm:
-  provider: openai
-  model: gpt-4o-mini
-`)
-	setTestSecret(t, home, "alpha", "llm", "sk-test-alpha")
-	setTestSecret(t, home, "beta", "llm", "sk-test-beta")
+	setTestSecret(t, home, "alpha", "openai_key", "sk-test-alpha")
+	setTestSecret(t, home, "beta", "openai_key", "sk-test-beta")
+
 	rt, err := botruntime.New(botruntime.Options{HomeDir: home, ConfigPath: cfgPath, LogWriter: io.Discard})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -64,27 +97,38 @@ llm:
 		_ = rt.Close()
 		t.Fatalf("Start: %v", err)
 	}
+	for _, id := range []string{"alpha", "beta"} {
+		raw := []byte("id: " + id + "\nllm:\n  provider: openai\n  model: gpt-4o-mini\n  api_key: ${secret.openai_key}\n")
+		if err := rt.PushBot(id, raw); err != nil {
+			_ = rt.Close()
+			t.Fatalf("PushBot %s: %v", id, err)
+		}
+		if err := rt.StartBot(id); err != nil {
+			_ = rt.Close()
+			t.Fatalf("StartBot %s: %v", id, err)
+		}
+	}
 	return rt
 }
 
-func TestStartIsolatesBrokenBotConfigFile(t *testing.T) {
+func TestStartIsolatesBrokenBotDefinitionInDB(t *testing.T) {
 	cases := []struct {
 		name  string
 		badID string
-		setup func(t *testing.T, home string)
+		setup func(t *testing.T, home, cfgPath string)
 	}{
 		{
-			name:  "broken yaml config",
+			name:  "broken yaml in state.db",
 			badID: "broken",
-			setup: func(t *testing.T, home string) {
+			setup: func(t *testing.T, home, _ string) {
 				t.Helper()
-				writeTestBot(t, home, "broken", ":\nbad")
+				writeRawBotDefDB(t, home, "broken", ":\nbad")
 			},
 		},
 		{
 			name:  "telegram auth failure",
 			badID: "telegram-bad",
-			setup: func(t *testing.T, home string) {
+			setup: func(t *testing.T, home, cfgPath string) {
 				t.Helper()
 				tg := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if strings.HasSuffix(r.URL.Path, "/getMe") {
@@ -97,16 +141,18 @@ func TestStartIsolatesBrokenBotConfigFile(t *testing.T) {
 					_, _ = w.Write([]byte(`{"ok":true,"result":[]}`))
 				}))
 				t.Cleanup(tg.Close)
-				writeTestBot(t, home, "telegram-bad", `id: telegram-bad
+				setTestSecret(t, home, "telegram-bad", "openai_key", "sk-test-tg")
+				setTestSecret(t, home, "telegram-bad", "tg_token", "000000:invalid-token")
+				pushBotOffline(t, home, cfgPath, "telegram-bad", `id: telegram-bad
 llm:
   provider: openai
   model: gpt-4o-mini
+  api_key: ${secret.openai_key}
 telegram:
   enabled: true
   api_base_url: `+tg.URL+`
+  token: ${secret.tg_token}
 `)
-				setTestSecret(t, home, "telegram-bad", "llm", "sk-test-tg")
-				setTestSecret(t, home, "telegram-bad", "telegram", "000000:invalid-token")
 			},
 		},
 	}
@@ -115,13 +161,14 @@ telegram:
 			home := t.TempDir()
 			cfgPath := filepath.Join(home, "config.yaml")
 			writeTestConfig(t, cfgPath, home)
-			writeTestBot(t, home, "healthy", `id: healthy
+			setTestSecret(t, home, "healthy", "openai_key", "sk-test-healthy")
+			pushBotOffline(t, home, cfgPath, "healthy", `id: healthy
 llm:
   provider: openai
   model: gpt-4o-mini
+  api_key: ${secret.openai_key}
 `)
-			setTestSecret(t, home, "healthy", "llm", "sk-test-healthy")
-			tc.setup(t, home)
+			tc.setup(t, home, cfgPath)
 
 			rt, err := botruntime.New(botruntime.Options{HomeDir: home, ConfigPath: cfgPath, LogWriter: io.Discard})
 			if err != nil {
@@ -143,6 +190,60 @@ llm:
 	}
 }
 
+func pushBotOffline(t *testing.T, home, cfgPath, id, body string) {
+	t.Helper()
+	rt, err := botruntime.New(botruntime.Options{HomeDir: home, ConfigPath: cfgPath, LogWriter: io.Discard})
+	if err != nil {
+		t.Fatalf("New offline: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+	if err := rt.PushBot(id, []byte(body)); err != nil {
+		t.Fatalf("PushBot %s: %v", id, err)
+	}
+}
+
+func writeRawBotDefDB(t *testing.T, home, id, rawYAML string) {
+	t.Helper()
+	dir := filepath.Join(home, "bots", id)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS bot_definitions (
+		id TEXT PRIMARY KEY,
+		definition_yaml TEXT NOT NULL,
+		updated_at TEXT NOT NULL
+	)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO bot_definitions(id, definition_yaml, updated_at) VALUES(?, ?, '2026-01-01T00:00:00Z')`, id, rawYAML); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readBotDefYAMLFromDB(t *testing.T, home, id string) (string, bool) {
+	t.Helper()
+	path := filepath.Join(home, "bots", id, "state.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	var raw string
+	err = db.QueryRow(`SELECT definition_yaml FROM bot_definitions WHERE id = ?`, id).Scan(&raw)
+	if err == sql.ErrNoRows {
+		return "", false
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw, true
+}
+
 func setTestSecret(t *testing.T, home, botID, scope, value string) {
 	t.Helper()
 	store, err := botruntime.OpenSecretStore(home)
@@ -160,17 +261,6 @@ func writeTestConfig(t *testing.T, cfgPath, home string) {
 	raw := "home_dir: " + home + "\n"
 	if err := os.WriteFile(cfgPath, []byte(raw), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
-	}
-}
-
-func writeTestBot(t *testing.T, home, id, body string) {
-	t.Helper()
-	dir := filepath.Join(home, "bot.d")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatalf("mkdir bot.d: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, id+".yaml"), []byte(body), 0o600); err != nil {
-		t.Fatalf("write bot %s: %v", id, err)
 	}
 }
 
