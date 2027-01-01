@@ -1,115 +1,134 @@
-package botcore
+package botcore_test
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/SongZihuan/hbot/botcore"
 	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
-	mcpcontract "github.com/SongZihuan/hbot/botcore/common/mcp"
 	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
+	"github.com/SongZihuan/hbot/botcore/store"
 	"github.com/SongZihuan/hbot/botcore/todo"
+	"github.com/SongZihuan/hbot/contract"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func TestUrgentThinkPairsAllCallsAndSkipsRemainingInStep(t *testing.T) {
-	st := newMemStore()
-	_, _ = st.CreateTodo(context.Background(), storecontract.TodoCreateInput{ID: "T1", Title: "multi calls"})
+	t.Parallel()
+	ctx := context.Background()
+	dir := t.TempDir()
+
+	st, err := store.Open("b-skip", dir)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	if _, err := st.CreateTodo(ctx, storecontract.TodoCreateInput{ID: "T1", Title: "multi calls"}); err != nil {
+		t.Fatalf("CreateTodo: %v", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("store.Close: %v", err)
+	}
 
 	started := make(chan struct{})
-	emitUrgent := make(chan mcpcontract.Observation, 1)
+	var startOnce sync.Once
+	testDone := make(chan struct{})
+	var testDoneOnce sync.Once
+	closeTestDone := func() { testDoneOnce.Do(func() { close(testDone) }) }
+
 	var executedCalls []string
 	var mu sync.Mutex
 	var sawUrgent atomic.Bool
 
-	fgOnly := foregroundOnlyPolicy(5 * time.Second)
-	ts := funcToolset{
-		specs: []llmcontract.ToolSpec{
-			{Name: "m__one", Timeout: fgOnly},
-			{Name: "m__two", Timeout: fgOnly},
-			{Name: "m__three", Timeout: fgOnly},
-		},
-		fn: func(callCtx context.Context, c llmcontract.ToolCall) (llmcontract.ToolResult, error) {
-			mu.Lock()
-			executedCalls = append(executedCalls, c.Name)
-			mu.Unlock()
-			if c.Name == "m__one" {
-				close(started)
-				<-callCtx.Done()
-				return llmcontract.ToolResult{}, callCtx.Err()
-			}
-			return llmcontract.ToolResult{ToolCallID: c.ID, Name: c.Name, Content: "unexpected"}, nil
-		},
+	mMock := newLoopMockMCPServer(t, "m", "msg")
+	for _, toolName := range []string{"one", "two", "three"} {
+		short := toolName
+		full := "m__" + short
+		mcp.AddTool(mMock.srv, &mcp.Tool{Name: short, Description: full},
+			func(callCtx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+				mu.Lock()
+				executedCalls = append(executedCalls, full)
+				mu.Unlock()
+				if short == "one" {
+					startOnce.Do(func() { close(started) })
+					select {
+					case <-callCtx.Done():
+						return nil, nil, callCtx.Err()
+					case <-testDone:
+						return nil, nil, context.Canceled
+					}
+				}
+				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "unexpected"}}}, nil, nil
+			})
 	}
-
-	src := mcpcontract.EventSourceFunc(func(ctx context.Context, emit mcpcontract.ObservationSink) error {
-		select {
-		case obs := <-emitUrgent:
-			emit(ctx, obs)
-		case <-ctx.Done():
-		}
-		<-ctx.Done()
-		return nil
-	})
 
 	var step atomic.Int32
-	model := funcModel{fn: func(_ context.Context, req llmcontract.ThinkRequest) (*llmcontract.ThinkResponse, error) {
+	srv := newChatLLMServer(t, func(_ *http.Request, req chatReq) (int, map[string]any) {
 		n := step.Add(1)
 		if n == 1 {
-			return &llmcontract.ThinkResponse{ToolCalls: []llmcontract.ToolCall{
-				{ID: "c1", Name: "m__one"},
-				{ID: "c2", Name: "m__two"},
-				{ID: "c3", Name: "m__three"},
-			}}, nil
-		}
-		for _, m := range req.Messages {
-			if m.Role == llmcontract.RoleUser && strings.Contains(m.Content, "urgent skip") {
-				sawUrgent.Store(true)
-			}
-		}
-		pending, _ := st.ListTodos(context.Background(), storecontract.TodoPending)
-		var tcs []llmcontract.ToolCall
-		for i, item := range pending {
-			tcs = append(tcs, llmcontract.ToolCall{
-				ID:        fmt.Sprintf("ack-%d-%d", n, i),
-				Name:      todo.ToolComplete,
-				Arguments: json.RawMessage(`{"id":"` + item.ID + `"}`),
+			return 0, chatToolResp(int(n), "", []map[string]any{
+				chatToolCall("c1", "m__one", `{}`),
+				chatToolCall("c2", "m__two", `{}`),
+				chatToolCall("c3", "m__three", `{}`),
 			})
 		}
-		return &llmcontract.ThinkResponse{ToolCalls: tcs}, nil
-	}}
-
-	eng, err := newRunner(runnerDeps{
-		cfg:      runnerConfig{botID: "b-skip", retryBackoff: 10 * time.Millisecond},
-		timeline: st,
-		todo:     st,
-		model:    model,
-		sources:  map[string]mcpcontract.EventSource{"ext": src},
-		toolsets: map[string]toolset{"m": ts},
+		var lastUser string
+		for _, m := range req.Messages {
+			if m.Role == "user" {
+				lastUser = m.Content
+				if strings.Contains(m.Content, "urgent skip") {
+					sawUrgent.Store(true)
+				}
+			}
+		}
+		var tcs []map[string]any
+		for i, id := range extractTodoIDs(lastUser) {
+			arg, _ := json.Marshal(map[string]string{"id": id})
+			tcs = append(tcs, chatToolCall(fmt.Sprintf("ack-%d-%d", n, i), todo.ToolComplete, string(arg)))
+		}
+		if len(tcs) == 0 {
+			return 0, chatTextResp(int(n), "none")
+		}
+		return 0, chatToolResp(int(n), "", tcs)
 	})
-	if err != nil {
-		t.Fatalf("newRunner: %v", err)
+
+	fgOnly := &botcore.ToolTimeoutPolicy{
+		DefaultForeground: 5 * time.Second,
+		MaxForeground:     5 * time.Second,
+		DefaultBackground: 0,
+		MaxBackground:     0,
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- eng.run(ctx) }()
+	stop := startInstance(t, botcore.Config{
+		BotID:              "b-skip",
+		DataDir:            dir,
+		DefaultToolTimeout: fgOnly,
+		PollInterval:       15 * time.Millisecond,
+		PollWaitSec:        1,
+		LLM:                newTestLLMConfig(srv),
+	}, botcore.WithEmbeddedMCP("m", mMock))
+	// 后注册 cleanup（LIFO），确保退出前先释放阻塞中的 m__one handler。
+	t.Cleanup(closeTestDone)
 
 	select {
 	case <-started:
-	case <-time.After(2 * time.Second):
-		cancel()
+	case <-time.After(3 * time.Second):
 		t.Fatal("m__one did not start")
 	}
-	emitUrgent <- mcpcontract.Observation{EndpointID: "ext", EventID: "e-skip", EventName: "msg", Text: "urgent skip"}
-	waitUntil(t, 1500*time.Millisecond, sawUrgent.Load, "expected urgent event handled immediately")
+	mMock.push("e-skip", "msg", "1", "urgent skip")
+	waitUntil(t, 3*time.Second, "等待突发事件立即被处理并清空待办", func() bool {
+		n, ok := countPendingTodosInDB(dir)
+		return sawUrgent.Load() && ok && n == 0
+	})
 
-	cancel()
-	if err := <-done; err != nil {
-		t.Fatalf("eng.run: %v", err)
+	closeTestDone()
+	if err := stop(); err != nil {
+		t.Fatalf("stop: %v", err)
 	}
 
 	mu.Lock()
@@ -119,12 +138,25 @@ func TestUrgentThinkPairsAllCallsAndSkipsRemainingInStep(t *testing.T) {
 	}
 	mu.Unlock()
 
-	st.mu.Lock()
-	defer st.mu.Unlock()
+	st2, err := store.Open("b-skip", dir)
+	if err != nil {
+		t.Fatalf("store.Open 2: %v", err)
+	}
+	defer func() { _ = st2.Close() }()
+
+	msgs, err := st2.ListActiveTimeline(ctx, 50)
+	if err != nil {
+		t.Fatalf("ListActiveTimeline: %v", err)
+	}
 	results := make(map[string]llmcontract.ToolResult)
-	for _, m := range st.msgs {
+	for _, m := range msgs {
 		if m.ToolResult != nil {
-			results[m.ToolResult.ToolCallID] = *m.ToolResult
+			results[m.ToolResult.ToolCallID] = llmcontract.ToolResult{
+				ToolCallID: m.ToolResult.ToolCallID,
+				Name:       m.ToolResult.Name,
+				Content:    m.ToolResult.Content,
+				IsError:    m.ToolResult.IsError,
+			}
 		}
 	}
 	if !strings.Contains(results["c1"].Content, "副作用不确定") {
@@ -139,112 +171,142 @@ func TestUrgentThinkPairsAllCallsAndSkipsRemainingInStep(t *testing.T) {
 }
 
 func TestPreExistingTodosAndDuplicatesDoNotInterruptForegroundTool(t *testing.T) {
-	st := newMemStore()
-	_, _ = st.CreateTodo(context.Background(), storecontract.TodoCreateInput{ID: "T1", Title: "pre-existing 1"})
-	_, _ = st.CreateTodo(context.Background(), storecontract.TodoCreateInput{ID: "T2", Title: "pre-existing 2"})
-	_, _, _ = st.EnqueueObservation(context.Background(), storecontract.ObservationRecord{EndpointID: "ext", EventID: "dup-1", EventName: "msg", Text: "already queued"})
+	t.Parallel()
+	ctx := context.Background()
+	dir := t.TempDir()
+
+	st, err := store.Open("b-no-spurious", dir)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	if _, err := st.CreateTodo(ctx, storecontract.TodoCreateInput{ID: "T1", Title: "pre-existing 1"}); err != nil {
+		t.Fatalf("CreateTodo T1: %v", err)
+	}
+	if _, err := st.CreateTodo(ctx, storecontract.TodoCreateInput{ID: "T2", Title: "pre-existing 2"}); err != nil {
+		t.Fatalf("CreateTodo T2: %v", err)
+	}
+	// Cursor 留空，以便随后 MCP 轮询投递相同的 dup-1 事件触发去重分支（newly==false）。
+	if _, _, err := st.EnqueueObservation(ctx, storecontract.ObservationRecord{
+		EndpointID: "ext",
+		EventID:    "dup-1",
+		EventName:  "msg",
+		Text:       "already queued",
+	}); err != nil {
+		t.Fatalf("EnqueueObservation dup-1: %v", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("store.Close: %v", err)
+	}
 
 	toolStarted := make(chan struct{})
-	dupSent := make(chan struct{})
-	emitDup := make(chan mcpcontract.Observation, 1)
-	emitIdle := make(chan mcpcontract.Observation, 1)
+	var startOnce sync.Once
+	dupPolled := make(chan struct{})
+	var dupOnce sync.Once
 	var toolDoneNormal, idleEventDone atomic.Bool
 
-	fgOnly := foregroundOnlyPolicy(2 * time.Second)
-	ts := funcToolset{
-		specs: []llmcontract.ToolSpec{{Name: "ok__slow", Timeout: fgOnly}},
-		fn: func(callCtx context.Context, c llmcontract.ToolCall) (llmcontract.ToolResult, error) {
-			close(toolStarted)
-			select {
-			case <-time.After(120 * time.Millisecond):
-				toolDoneNormal.Store(true)
-				return llmcontract.ToolResult{ToolCallID: c.ID, Name: c.Name, Content: "normal-ok"}, nil
-			case <-callCtx.Done():
-				return llmcontract.ToolResult{}, callCtx.Err()
-			}
-		},
-	}
-
-	src := mcpcontract.EventSourceFunc(func(ctx context.Context, emit mcpcontract.ObservationSink) error {
-		for {
-			select {
-			case obs := <-emitDup:
-				emit(ctx, obs)
-				close(dupSent)
-			case obs := <-emitIdle:
-				emit(ctx, obs)
-			case <-ctx.Done():
-				return nil
+	extMock := newLoopMockMCPServer(t, "ext", "msg")
+	extMock.setOnPoll(func(evs []contract.EventEnvelope) {
+		for _, ev := range evs {
+			if ev.EventID == "dup-1" {
+				dupOnce.Do(func() { close(dupPolled) })
 			}
 		}
 	})
+	mcp.AddTool(extMock.srv, &mcp.Tool{Name: "slow", Description: "slow foreground-only tool"},
+		func(callCtx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+			startOnce.Do(func() { close(toolStarted) })
+			// 等待重复事件实际被 MCP 轮询返回后，再留出短暂窗口确认不会误触发打断。
+			select {
+			case <-dupPolled:
+			case <-callCtx.Done():
+				return nil, nil, callCtx.Err()
+			}
+			select {
+			case <-time.After(80 * time.Millisecond):
+				toolDoneNormal.Store(true)
+				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "normal-ok"}}}, nil, nil
+			case <-callCtx.Done():
+				return nil, nil, callCtx.Err()
+			}
+		})
 
 	var step atomic.Int32
-	model := funcModel{fn: func(_ context.Context, req llmcontract.ThinkRequest) (*llmcontract.ThinkResponse, error) {
+	srv := newChatLLMServer(t, func(_ *http.Request, req chatReq) (int, map[string]any) {
 		n := step.Add(1)
 		if n == 1 {
-			return &llmcontract.ThinkResponse{ToolCalls: []llmcontract.ToolCall{{ID: "norm-1", Name: "ok__slow"}}}, nil
+			return 0, chatToolResp(int(n), "", []map[string]any{chatToolCall("norm-1", "ext__slow", `{}`)})
 		}
+		var lastUser string
 		for _, m := range req.Messages {
-			if m.Role == llmcontract.RoleUser && strings.Contains(m.Content, "arrived while idle") {
-				idleEventDone.Store(true)
+			if m.Role == "user" {
+				lastUser = m.Content
+				if strings.Contains(m.Content, "arrived while idle") {
+					idleEventDone.Store(true)
+				}
 			}
 		}
-		pending, _ := st.ListTodos(context.Background(), storecontract.TodoPending)
-		var tcs []llmcontract.ToolCall
-		for i, item := range pending {
-			tcs = append(tcs, llmcontract.ToolCall{
-				ID:        fmt.Sprintf("ack-%d-%d", n, i),
-				Name:      todo.ToolComplete,
-				Arguments: json.RawMessage(`{"id":"` + item.ID + `"}`),
-			})
+		var tcs []map[string]any
+		for i, id := range extractTodoIDs(lastUser) {
+			arg, _ := json.Marshal(map[string]string{"id": id})
+			tcs = append(tcs, chatToolCall(fmt.Sprintf("ack-%d-%d", n, i), todo.ToolComplete, string(arg)))
 		}
-		return &llmcontract.ThinkResponse{ToolCalls: tcs}, nil
-	}}
-
-	eng, err := newRunner(runnerDeps{
-		cfg:      runnerConfig{botID: "b-no-spurious", retryBackoff: 10 * time.Millisecond},
-		timeline: st,
-		todo:     st,
-		model:    model,
-		sources:  map[string]mcpcontract.EventSource{"ext": src},
-		toolsets: map[string]toolset{"ok": ts},
+		if len(tcs) == 0 {
+			return 0, chatTextResp(int(n), "none")
+		}
+		return 0, chatToolResp(int(n), "", tcs)
 	})
-	if err != nil {
-		t.Fatalf("newRunner: %v", err)
+
+	fgOnly := &botcore.ToolTimeoutPolicy{
+		DefaultForeground: 2 * time.Second,
+		MaxForeground:     2 * time.Second,
+		DefaultBackground: 0,
+		MaxBackground:     0,
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- eng.run(ctx) }()
+	stop := startInstance(t, botcore.Config{
+		BotID:              "b-no-spurious",
+		DataDir:            dir,
+		DefaultToolTimeout: fgOnly,
+		PollInterval:       15 * time.Millisecond,
+		PollWaitSec:        1,
+		LLM:                newTestLLMConfig(srv),
+	}, botcore.WithEmbeddedMCP("ext", extMock))
 
 	select {
 	case <-toolStarted:
-	case <-time.After(2 * time.Second):
-		cancel()
-		t.Fatal("ok__slow did not start")
+	case <-time.After(3 * time.Second):
+		t.Fatal("ext__slow did not start")
 	}
 	// 发送重复事件（newly==false），不得打断前台工具。
-	emitDup <- mcpcontract.Observation{EndpointID: "ext", EventID: "dup-1", EventName: "msg", Text: "already queued"}
-	<-dupSent
-	waitUntil(t, 2*time.Second, toolDoneNormal.Load, "expected tool to finish normally without interruption")
+	extMock.push("dup-1", "msg", "1", "already queued")
+	waitUntil(t, 3*time.Second, "等待前台工具在重复事件到达后正常完成", toolDoneNormal.Load)
 
 	// 等待进入空闲后推送新事件，应照常在下一轮处理。
-	waitUntil(t, 2*time.Second, func() bool {
-		pending, _ := st.ListTodos(context.Background(), storecontract.TodoPending)
-		return len(pending) == 0
-	}, "expected queue idle")
-	emitIdle <- mcpcontract.Observation{EndpointID: "ext", EventID: "idle-1", EventName: "msg", Text: "arrived while idle"}
-	waitUntil(t, 2*time.Second, idleEventDone.Load, "expected idle event handled normally")
+	waitUntil(t, 3*time.Second, "等待预存待办清空进入空闲", func() bool {
+		n, ok := countPendingTodosInDB(dir)
+		return ok && n == 0
+	})
+	extMock.push("idle-1", "msg", "2", "arrived while idle")
+	waitUntil(t, 3*time.Second, "等待空闲期间新事件被正常处理", func() bool {
+		n, ok := countPendingTodosInDB(dir)
+		return idleEventDone.Load() && ok && n == 0
+	})
 
-	cancel()
-	if err := <-done; err != nil {
-		t.Fatalf("eng.run: %v", err)
+	if err := stop(); err != nil {
+		t.Fatalf("stop: %v", err)
 	}
 
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	var normRes llmcontract.ToolResult
-	for _, m := range st.msgs {
+	st2, err := store.Open("b-no-spurious", dir)
+	if err != nil {
+		t.Fatalf("store.Open 2: %v", err)
+	}
+	defer func() { _ = st2.Close() }()
+
+	msgs, err := st2.ListActiveTimeline(ctx, 50)
+	if err != nil {
+		t.Fatalf("ListActiveTimeline: %v", err)
+	}
+	var normRes storecontract.TimelineToolResult
+	for _, m := range msgs {
 		if m.ToolResult != nil && m.ToolResult.ToolCallID == "norm-1" {
 			normRes = *m.ToolResult
 		}

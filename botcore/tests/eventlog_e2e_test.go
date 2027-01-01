@@ -2,9 +2,7 @@ package tests
 
 import (
 	"bufio"
-	"context"
 	"encoding/json"
-	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -21,39 +19,17 @@ func TestEventLogE2ERoundLinksModelAndToolEvents(t *testing.T) {
 	imMock.push("evt-log-1", "msg.received", "1", "please reply")
 
 	model := newEventLogLLMServer(t)
-	defer model.Close()
 
-	ctx, cancel := context.WithCancel(context.Background())
-	inst, err := botcore.New(botcore.Config{
+	startBotInstance(t, botcore.Config{
 		BotID:        "event-bot",
 		DataDir:      dir,
 		SystemPrompt: "event-log-e2e",
 		PollInterval: 30 * time.Millisecond,
 		PollWaitSec:  1,
-		LLM: botcore.LLMConfig{
-			Provider:   "openai",
-			Model:      "test-model",
-			BaseURL:    model.URL,
-			WireMode:   "chat_completions",
-			HTTPClient: model.Client(),
-		},
+		LLM:          newTestLLMConfig(model),
 	}, botcore.WithEmbeddedMCP("im", imMock))
-	if err != nil {
-		t.Fatalf("botcore.New: %v", err)
-	}
-	runErr := make(chan error, 1)
-	go func() { runErr <- inst.Run(ctx) }()
-	t.Cleanup(func() {
-		cancel()
-		if err := <-runErr; err != nil {
-			t.Errorf("inst.Run: %v", err)
-		}
-		_ = inst.Close()
-	})
 
-	if err := waitTodoDone(dir, "im", "evt-log-1", 4*time.Second); err != nil {
-		t.Fatalf("wait todo done: %v", err)
-	}
+	waitTodoDone(t, dir, "im", "evt-log-1", 4*time.Second)
 
 	events := waitEventLog(t, dir, 3*time.Second, func(recs []map[string]any) bool {
 		return hasEvent(recs, "tool_result") && hasEvent(recs, "model_usage") && hasEvent(recs, "todo_out")
@@ -117,95 +93,31 @@ func TestEventLogE2ERoundLinksModelAndToolEvents(t *testing.T) {
 func newEventLogLLMServer(t *testing.T) *httptest.Server {
 	t.Helper()
 	var step int
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/chat/completions" {
-			http.Error(w, "unexpected path: "+r.URL.Path, http.StatusNotFound)
-			return
-		}
-		var req struct {
-			Messages []struct {
-				Role    string `json:"role"`
-				Content string `json:"content"`
-			} `json:"messages"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
+	return newMockLLMServer(t, func(req chatCompletionRequest) map[string]any {
 		step++
-		var resp map[string]any
 		ids := extractTodoIDs(lastUserContent(req.Messages))
-		switch step {
-		case 1:
-			resp = chatToolResp("need to reply", "plan the reply", []map[string]any{{
-				"id": "call-reply", "type": "function",
-				"function": map[string]any{"name": "im__send_message", "arguments": `{"text":"logged reply"}`},
-			}})
-		default:
-			var tcs []map[string]any
-			for i, id := range ids {
-				arg, _ := json.Marshal(map[string]string{"id": id, "notes": "done"})
-				tcs = append(tcs, map[string]any{
-					"id": "call-done-" + itoa(i), "type": "function",
-					"function": map[string]any{"name": "todo__complete", "arguments": string(arg)},
-				})
-			}
-			if len(tcs) == 0 {
-				resp = map[string]any{
-					"id": "chatcmpl-idle", "object": "chat.completion", "created": step, "model": "test-model",
-					"choices": []map[string]any{{
-						"index": 0, "finish_reason": "stop",
-						"message": map[string]any{"role": "assistant", "content": "idle"},
-					}},
-					"usage": map[string]any{"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5},
-				}
-			} else {
-				resp = chatToolResp("", "", tcs)
-			}
+		if step == 1 {
+			return chatCompletionResp(
+				"chatcmpl-e", 1, "need to reply", "plan the reply",
+				[]map[string]any{toolCallParam("call-reply", "im__send_message", `{"text":"logged reply"}`)},
+				map[string]any{"prompt_tokens": 6, "completion_tokens": 6, "total_tokens": 12},
+			)
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(resp)
-	}))
-}
-
-func chatToolResp(content, reasoning string, calls []map[string]any) map[string]any {
-	msg := map[string]any{"role": "assistant", "content": content, "tool_calls": calls}
-	if reasoning != "" {
-		msg["reasoning_content"] = reasoning
-	}
-	return map[string]any{
-		"id": "chatcmpl-e", "object": "chat.completion", "created": 1, "model": "test-model",
-		"choices": []map[string]any{{
-			"index": 0, "finish_reason": "tool_calls", "message": msg,
-		}},
-		"usage": map[string]any{"prompt_tokens": 6, "completion_tokens": 6, "total_tokens": 12},
-	}
-}
-
-func lastUserContent(msgs []struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
-}) string {
-	for i := len(msgs) - 1; i >= 0; i-- {
-		if msgs[i].Role == "user" {
-			return msgs[i].Content
+		tcs := completeTodoCalls("call-done", ids, "done")
+		if len(tcs) == 0 {
+			return chatCompletionResp("chatcmpl-idle", step, "idle", "", nil, map[string]any{"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5})
 		}
-	}
-	return ""
+		return chatCompletionResp("chatcmpl-e", 1, "", "", tcs, map[string]any{"prompt_tokens": 6, "completion_tokens": 6, "total_tokens": 12})
+	})
 }
 
 func waitEventLog(t *testing.T, dir string, timeout time.Duration, ready func([]map[string]any) bool) []map[string]any {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
 	var last []map[string]any
-	for time.Now().Before(deadline) {
+	waitUntil(t, timeout, "event log ready", func() bool {
 		last = readEventLog(t, dir)
-		if ready(last) {
-			return last
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	t.Fatalf("event log not ready: %v", eventNames(last))
+		return ready(last)
+	})
 	return last
 }
 
@@ -269,18 +181,4 @@ func eventNames(recs []map[string]any) []string {
 		}
 	}
 	return out
-}
-
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	var b [12]byte
-	i := len(b)
-	for n > 0 {
-		i--
-		b[i] = byte('0' + n%10)
-		n /= 10
-	}
-	return string(b[i:])
 }

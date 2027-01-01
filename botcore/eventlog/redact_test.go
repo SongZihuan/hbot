@@ -1,4 +1,4 @@
-package eventlog
+package eventlog_test
 
 import (
 	"encoding/base64"
@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/SongZihuan/hbot/botcore/eventlog"
 )
 
 func TestRedactReplacesKnownSecretsAndCommonFormats(t *testing.T) {
@@ -34,14 +36,14 @@ func TestRedactReplacesKnownSecretsAndCommonFormats(t *testing.T) {
 				"Bearer abc.def.ghi",
 				"123456789:AAHxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
 			},
-			wantContains: []string{Redacted, "ab"},
+			wantContains: []string{eventlog.Redacted, "ab"},
 		},
 		{
 			name:           "json_escaped_secret",
 			input:          `{"token":"` + escaped + `"}`,
 			secrets:        []string{escapedSecret},
 			wantNotContain: []string{escapedSecret, escaped},
-			wantContains:   []string{Redacted},
+			wantContains:   []string{eventlog.Redacted},
 			checkValidJSON: true,
 		},
 		{
@@ -55,13 +57,13 @@ func TestRedactReplacesKnownSecretsAndCommonFormats(t *testing.T) {
 			name:      "longer_secret_first",
 			input:     "token=secret12XXXX",
 			secrets:   []string{"secret12", "secret12XXXX"},
-			wantExact: "token=" + Redacted,
+			wantExact: "token=" + eventlog.Redacted,
 		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := Redact(tc.input, tc.secrets)
+			got := eventlog.Redact(tc.input, tc.secrets)
 			if tc.wantExact != "" && got != tc.wantExact {
 				t.Fatalf("got %q, want %q", got, tc.wantExact)
 			}
@@ -83,22 +85,22 @@ func TestRedactReplacesKnownSecretsAndCommonFormats(t *testing.T) {
 }
 
 func TestTruncateCapsAt64KiBOnUTF8Boundary(t *testing.T) {
-	short, n, cut := Truncate("hello")
+	short, n, cut := eventlog.Truncate("hello")
 	if cut || n != 5 || short != "hello" {
 		t.Fatalf("short truncate: got %q n=%d cut=%v", short, n, cut)
 	}
 
-	prefix := strings.Repeat("a", MaxPayloadBytes-1)
+	prefix := strings.Repeat("a", eventlog.MaxPayloadBytes-1)
 	raw := prefix + "世界"
-	got, orig, truncated := Truncate(raw)
+	got, orig, truncated := eventlog.Truncate(raw)
 	if !truncated {
 		t.Fatal("expected truncation")
 	}
 	if orig != len(raw) {
 		t.Fatalf("orig len=%d want %d", orig, len(raw))
 	}
-	if len(got) > MaxPayloadBytes {
-		t.Fatalf("truncated len=%d exceeds %d", len(got), MaxPayloadBytes)
+	if len(got) > eventlog.MaxPayloadBytes {
+		t.Fatalf("truncated len=%d exceeds %d", len(got), eventlog.MaxPayloadBytes)
 	}
 	if !utf8.ValidString(got) {
 		t.Fatal("truncated payload is not valid UTF-8")

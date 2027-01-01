@@ -1,10 +1,7 @@
 package tests
 
 import (
-	"context"
 	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync"
@@ -47,15 +44,7 @@ func TestBotCoreE2EUnhandledTodoReminderDeferAndComplete(t *testing.T) {
 	var cronWakeHadReminder bool
 	var completedID string
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			Messages []struct {
-				Role    string `json:"role"`
-				Content string `json:"content"`
-			} `json:"messages"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
-
+	srv := newMockLLMServer(t, func(req chatCompletionRequest) map[string]any {
 		mu.Lock()
 		defer mu.Unlock()
 		last := req.Messages[len(req.Messages)-1].Content
@@ -74,17 +63,11 @@ func TestBotCoreE2EUnhandledTodoReminderDeferAndComplete(t *testing.T) {
 					cronWakeHadReminder = true
 				}
 				arg, _ := json.Marshal(map[string]string{"id": id, "notes": "cron handled"})
-				tcs = append(tcs, map[string]any{
-					"id": "done-cron-" + strconv.Itoa(step) + "-" + strconv.Itoa(i), "type": "function",
-					"function": map[string]any{"name": "todo__complete", "arguments": string(arg)},
-				})
+				tcs = append(tcs, toolCallParam("done-cron-"+strconv.Itoa(step)+"-"+strconv.Itoa(i), "todo__complete", string(arg)))
 			case strings.Contains(block, "finish-first"):
 				completedID = id
 				arg, _ := json.Marshal(map[string]string{"id": id, "notes": "done immediately"})
-				tcs = append(tcs, map[string]any{
-					"id": "done-a-" + strconv.Itoa(step) + "-" + strconv.Itoa(i), "type": "function",
-					"function": map[string]any{"name": "todo__complete", "arguments": string(arg)},
-				})
+				tcs = append(tcs, toolCallParam("done-a-"+strconv.Itoa(step)+"-"+strconv.Itoa(i), "todo__complete", string(arg)))
 			case strings.Contains(block, "defer-after-reminder"):
 				bSeenCount++
 				if bSeenCount == 1 {
@@ -98,65 +81,29 @@ func TestBotCoreE2EUnhandledTodoReminderDeferAndComplete(t *testing.T) {
 				}
 				deferredB = true
 				arg, _ := json.Marshal(map[string]string{"id": id, "after": "150ms", "reason": "cron-rewake-b"})
-				tcs = append(tcs, map[string]any{
-					"id": "defer-b-" + strconv.Itoa(step) + "-" + strconv.Itoa(i), "type": "function",
-					"function": map[string]any{"name": "todo__defer", "arguments": string(arg)},
-				})
+				tcs = append(tcs, toolCallParam("defer-b-"+strconv.Itoa(step)+"-"+strconv.Itoa(i), "todo__defer", string(arg)))
 			}
 		}
+		return chatCompletionResp("cmpl", step, content, "", tcs, nil)
+	})
 
-		finishReason := "stop"
-		if len(tcs) > 0 {
-			finishReason = "tool_calls"
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"id": "cmpl", "object": "chat.completion", "created": step, "model": "test-model",
-			"choices": []map[string]any{{
-				"index": 0, "finish_reason": finishReason,
-				"message": map[string]any{"role": "assistant", "content": content, "tool_calls": tcs},
-			}},
-			"usage": map[string]any{"prompt_tokens": 2, "completion_tokens": 2, "total_tokens": 4},
-		})
-	}))
-	defer srv.Close()
-
-	cfg := botcore.Config{
+	stop := startBotInstance(t, botcore.Config{
 		BotID:        "todo-reminder-e2e",
 		DataDir:      dir,
 		PollInterval: 20 * time.Millisecond,
 		PollWaitSec:  1,
-		LLM: botcore.LLMConfig{
-			Provider: "openai", Model: "test-model", BaseURL: srv.URL,
-			WireMode: "chat_completions", HTTPClient: srv.Client(),
-		},
-	}
+		LLM:          newTestLLMConfig(srv),
+	}, botcore.WithEmbeddedMCP("work", workMock))
 
-	ctx, cancel := context.WithCancel(context.Background())
-	inst, err := botcore.New(cfg, botcore.WithEmbeddedMCP("work", workMock))
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	errCh := make(chan error, 1)
-	go func() { errCh <- inst.Run(ctx) }()
-
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
+	waitUntil(t, 3*time.Second, "evt-b deferred and cron wakeup fired", func() bool {
 		mu.Lock()
 		ok := deferredB && cronWakeCount >= 1
 		mu.Unlock()
-		if ok {
-			break
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
-	time.Sleep(150 * time.Millisecond)
-	cancel()
-	if err := <-errCh; err != nil {
+		return ok
+	})
+	waitEnsureNotHappened(150*time.Millisecond, "确认无多余的定时唤醒或重复提醒")
+	if err := stop(); err != nil {
 		t.Fatalf("Run: %v", err)
-	}
-	if err := inst.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
 	}
 
 	mu.Lock()

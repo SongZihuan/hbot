@@ -1,4 +1,4 @@
-package store
+package store_test
 
 import (
 	"context"
@@ -10,20 +10,21 @@ import (
 	"testing"
 
 	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
+	"github.com/SongZihuan/hbot/botcore/store"
 )
 
 func TestStorePersistence(t *testing.T) {
 	dir := t.TempDir()
 	ctx := context.Background()
 
-	s, err := Open("bot-1", dir)
+	s, err := store.Open("bot-1", dir)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, manifestFileName)); err != nil {
+	if _, err := os.Stat(filepath.Join(dir, "manifest.json")); err != nil {
 		t.Fatalf("manifest missing: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, memoryDirName)); err != nil {
+	if _, err := os.Stat(filepath.Join(dir, "memory")); err != nil {
 		t.Fatalf("memory dir missing: %v", err)
 	}
 
@@ -122,7 +123,7 @@ func TestStorePersistence(t *testing.T) {
 	}
 
 	// 重新打开确认全部持久化。
-	s2, err := Open("bot-1", dir)
+	s2, err := store.Open("bot-1", dir)
 	if err != nil {
 		t.Fatalf("Reopen: %v", err)
 	}

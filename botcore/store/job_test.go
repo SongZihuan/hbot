@@ -1,4 +1,4 @@
-package store
+package store_test
 
 import (
 	"context"
@@ -8,13 +8,14 @@ import (
 	"time"
 
 	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
+	"github.com/SongZihuan/hbot/botcore/store"
 )
 
 func TestStoreJobLifecycleAndInterruptIdempotency(t *testing.T) {
 	dir := t.TempDir()
 	ctx := context.Background()
 
-	s, err := Open("bot-job", dir)
+	s, err := store.Open("bot-job", dir)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -68,7 +69,7 @@ func TestStoreJobLifecycleAndInterruptIdempotency(t *testing.T) {
 	}
 
 	// 重启后仅 J2 残留 running，应原子标记为 interrupted 并写入待办队列。
-	s2, err := Open("bot-job", dir)
+	s2, err := store.Open("bot-job", dir)
 	if err != nil {
 		t.Fatalf("Reopen: %v", err)
 	}
