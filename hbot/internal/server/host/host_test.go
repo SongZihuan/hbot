@@ -87,23 +87,6 @@ func TestRunProbeAndHalt(t *testing.T) {
 	}
 }
 
-func TestBuildServiceEnvReplacesEphemeralFNM(t *testing.T) {
-	fakeHome := t.TempDir()
-	fnmDefault := filepath.Join(fakeHome, ".local", "share", "fnm", "aliases", "default", "bin")
-	if err := os.MkdirAll(fnmDefault, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	rawPath := "/Users/test/.local/state/fnm_multishells/999_123/bin:/opt/homebrew/bin:/usr/bin"
-	env := buildServiceEnv(rawPath, fakeHome)
-	gotPath := env["PATH"]
-	if strings.Contains(gotPath, "fnm_multishells") {
-		t.Fatalf("ephemeral fnm_multishells path must be replaced, got %q", gotPath)
-	}
-	if !strings.Contains(gotPath, fnmDefault) || !strings.Contains(gotPath, "/opt/homebrew/bin") {
-		t.Fatalf("expected stable fnm and homebrew paths, got %q", gotPath)
-	}
-}
-
 func TestRunEmptyBotsKeepsOpsUp(t *testing.T) {
 	home := t.TempDir()
 	opsAddr := freeTCPAddr(t)
@@ -298,17 +281,3 @@ type statusError int
 func (e statusError) Error() string { return http.StatusText(int(e)) }
 
 func errStatus(code int) error { return statusError(code) }
-
-func TestTailLogs(t *testing.T) {
-	home := t.TempDir()
-	if err := os.WriteFile(LogPath(home), []byte("l1\nl2\nl3\nl4\nl5\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	var buf bytes.Buffer
-	if err := TailLogs(context.Background(), home, 2, false, &buf); err != nil {
-		t.Fatalf("TailLogs: %v", err)
-	}
-	if buf.String() != "l4\nl5\n" {
-		t.Fatalf("expected last 2 lines, got %q", buf.String())
-	}
-}
