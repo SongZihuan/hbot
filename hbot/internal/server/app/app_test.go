@@ -1,0 +1,152 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestStartIsolatesFailedBot(t *testing.T) {
+	home := t.TempDir()
+	cfgPath := filepath.Join(home, "config.yaml")
+	writeTestConfig(t, cfgPath, home, `
+bots:
+  - id: healthy
+    llm:
+      provider: openai
+      model: gpt-4o-mini
+  - id: broken
+    llm:
+      provider: openai
+      model: gpt-4o-mini
+`)
+	if err := SecretSet(home, cfgPath, "healthy", "llm", "sk-test-healthy"); err != nil {
+		t.Fatalf("SecretSet healthy: %v", err)
+	}
+
+	var logs bytes.Buffer
+	a, err := New(RunOptions{HomeDir: home, ConfigPath: cfgPath, LogWriter: &logs})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = a.Stop() }()
+
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatalf("Start should succeed despite one failed bot: %v", err)
+	}
+
+	byID := botsByID(a.ListBots())
+	healthy, ok := byID["healthy"]
+	if !ok || healthy.State != "running" {
+		t.Fatalf("expected healthy bot running, got %+v", a.ListBots())
+	}
+	broken, ok := byID["broken"]
+	if !ok || broken.State != "failed" || strings.TrimSpace(broken.LastError) == "" {
+		t.Fatalf("expected broken bot failed with reason, got %+v", broken)
+	}
+	if !strings.Contains(logs.String(), "broken") {
+		t.Fatalf("expected failure log to mention broken bot, logs=%q", logs.String())
+	}
+}
+
+func TestStartAllowsEmptyBotList(t *testing.T) {
+	home := t.TempDir()
+	cfgPath := filepath.Join(home, "config.yaml")
+	writeTestConfig(t, cfgPath, home, "bots: []\n")
+
+	a, err := New(RunOptions{HomeDir: home, ConfigPath: cfgPath, LogWriter: io.Discard})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = a.Stop() }()
+
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatalf("Start with empty bots: %v", err)
+	}
+	if ids := a.ListIDs(); len(ids) != 0 {
+		t.Fatalf("expected no running bots, got %v", ids)
+	}
+	if bots := a.ListBots(); len(bots) != 0 {
+		t.Fatalf("expected empty bot list, got %+v", bots)
+	}
+}
+
+func TestStartMarksTelegramChannelFailure(t *testing.T) {
+	tg := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/getMe") {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"ok":false,"error_code":401,"description":"Unauthorized"}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true,"result":[]}`))
+	}))
+	defer tg.Close()
+
+	home := t.TempDir()
+	cfgPath := filepath.Join(home, "config.yaml")
+	writeTestConfig(t, cfgPath, home, `
+bots:
+  - id: healthy
+    llm:
+      provider: openai
+      model: gpt-4o-mini
+  - id: telegram-bad
+    llm:
+      provider: openai
+      model: gpt-4o-mini
+    telegram:
+      enabled: true
+      api_base_url: `+tg.URL+`
+`)
+	if err := SecretSet(home, cfgPath, "healthy", "llm", "sk-test-healthy"); err != nil {
+		t.Fatalf("SecretSet healthy llm: %v", err)
+	}
+	if err := SecretSet(home, cfgPath, "telegram-bad", "llm", "sk-test-tg"); err != nil {
+		t.Fatalf("SecretSet telegram-bad llm: %v", err)
+	}
+	if err := SecretSet(home, cfgPath, "telegram-bad", "telegram", "000000:invalid-token"); err != nil {
+		t.Fatalf("SecretSet telegram token: %v", err)
+	}
+
+	a, err := New(RunOptions{HomeDir: home, ConfigPath: cfgPath, LogWriter: io.Discard})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = a.Stop() }()
+
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatalf("Start should isolate telegram getMe failure: %v", err)
+	}
+	byID := botsByID(a.ListBots())
+	if byID["healthy"].State != "running" {
+		t.Fatalf("expected healthy running, got %+v", a.ListBots())
+	}
+	bad := byID["telegram-bad"]
+	if bad.State != "failed" || strings.TrimSpace(bad.LastError) == "" {
+		t.Fatalf("expected telegram-bad failed with reason, got %+v", bad)
+	}
+}
+
+func writeTestConfig(t *testing.T, cfgPath, home, body string) {
+	t.Helper()
+	raw := "home_dir: " + home + "\n" + body
+	if err := os.WriteFile(cfgPath, []byte(raw), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+}
+
+func botsByID(list []BotInfo) map[string]BotInfo {
+	out := make(map[string]BotInfo, len(list))
+	for _, b := range list {
+		out[b.ID] = b
+	}
+	return out
+}

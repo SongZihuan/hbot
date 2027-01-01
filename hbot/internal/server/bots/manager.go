@@ -16,7 +16,7 @@ import (
 // BotStatus reports the runtime status of a managed bot instance.
 type BotStatus struct {
 	ID        string    `json:"id"`
-	State     string    `json:"state"` // registered, running, stopped, error
+	State     string    `json:"state"` // registered, running, stopped, failed, error
 	StartedAt time.Time `json:"started_at,omitzero"`
 	LastError string    `json:"last_error,omitempty"`
 }
@@ -93,7 +93,7 @@ func (m *Manager) Start(ctx context.Context, id string) error {
 			cancel()
 			m.mu.Lock()
 			if cur, exists := m.bots[id]; exists && cur == b {
-				cur.state = "error"
+				cur.state = "failed"
 				cur.lastError = err.Error()
 			}
 			m.mu.Unlock()
@@ -132,15 +132,19 @@ func (m *Manager) Start(ctx context.Context, id string) error {
 	return nil
 }
 
-// StartAll connects and starts all registered bots.
+// StartAll 连接并启动全部已注册 Bot。
+//
+// 单个 Bot 启动失败时记录该 Bot 的 failed 状态，并继续启动其余 Bot。
+// 返回值是遇到的第一个启动错误；全部成功时返回 nil。
 func (m *Manager) StartAll(ctx context.Context) error {
 	ids := m.ListIDs()
+	var firstErr error
 	for _, id := range ids {
-		if err := m.Start(ctx, id); err != nil {
-			return err
+		if err := m.Start(ctx, id); err != nil && firstErr == nil {
+			firstErr = err
 		}
 	}
-	return nil
+	return firstErr
 }
 
 // Stop cancels a single bot, waits for exit, closes its instance, releases its lock,

@@ -142,6 +142,29 @@ bots:
 	}
 }
 
+func TestLoadAllowsEmptyBots(t *testing.T) {
+	home := t.TempDir()
+	cfgPath := filepath.Join(home, DefaultConfigFileName)
+	raw := `home_dir: ` + home + `
+server:
+  ops_addr: 127.0.0.1:9090
+bots: []
+`
+	if err := os.WriteFile(cfgPath, []byte(raw), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	cfg, err := Load(home, cfgPath)
+	if err != nil {
+		t.Fatalf("Load empty bots: %v", err)
+	}
+	if len(cfg.Bots) != 0 {
+		t.Fatalf("expected empty bots, got %+v", cfg.Bots)
+	}
+	if cfg.Server.OpsAddr != "127.0.0.1:9090" {
+		t.Fatalf("unexpected ops_addr: %q", cfg.Server.OpsAddr)
+	}
+}
+
 func TestEnsureSecretKeysEnvOverride(t *testing.T) {
 	home := t.TempDir()
 	mk := make([]byte, secretKeySize)
