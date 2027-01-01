@@ -1,11 +1,9 @@
 package botcore
 
 import (
-	"context"
 	"fmt"
 	"log/slog"
 	"maps"
-	"sort"
 	"time"
 
 	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
@@ -31,15 +29,6 @@ const (
 	// defaultMaxBackgroundJobs 是未配置 maxBackgroundJobs 时的默认并发后台任务上限。
 	defaultMaxBackgroundJobs = 8
 )
-
-// toolset 是供主循环同步调用的统一工具集合接口，使用 common/llm 类型。
-//
-// 幂等约定：不允许转后台（后台超时为 0）且具有副作用的工具，实现方必须自行保证幂等（例如使用去重 ID）；
-// 前台超时或突发思考触发取消时，主循环只发送取消信号、不等待协程退出，并在工具结果中标注「副作用不确定」。
-type toolset interface {
-	ListTools() []llmcontract.ToolSpec
-	Call(ctx context.Context, call llmcontract.ToolCall) (llmcontract.ToolResult, error)
-}
 
 // runnerConfig 配置内部 [runner] 的同步循环、工具超时、后台任务与时间线参数。
 type runnerConfig struct {
@@ -101,36 +90,6 @@ type builtinToolsets struct {
 	jobs toolset
 	// cron 是定时唤醒工具集。
 	cron toolset
-}
-
-// foregroundOnlyToolset 为未显式声明超时策略的内置工具统一补齐仅允许前台执行的策略。
-type foregroundOnlyToolset struct {
-	// inner 是被包装的内置领域或协调工具集。
-	inner toolset
-	// fgTimeout 是仅允许前台执行的超时上限与默认值。
-	fgTimeout time.Duration
-}
-
-// ListTools 复制工具定义并为未声明 Timeout 的条目补上仅前台超时策略。
-func (w foregroundOnlyToolset) ListTools() []llmcontract.ToolSpec {
-	src := w.inner.ListTools()
-	if len(src) == 0 {
-		return src
-	}
-	fg := foregroundOnlyPolicy(w.fgTimeout)
-	out := make([]llmcontract.ToolSpec, len(src))
-	for i, spec := range src {
-		if spec.Timeout == nil {
-			spec.Timeout = fg
-		}
-		out[i] = spec
-	}
-	return out
-}
-
-// Call 直接转发工具调用给底层工具集。
-func (w foregroundOnlyToolset) Call(ctx context.Context, call llmcontract.ToolCall) (llmcontract.ToolResult, error) {
-	return w.inner.Call(ctx, call)
 }
 
 // newRunner 校验必填端口与超时策略，装配各领域包并构造内部 [runner]。
@@ -200,11 +159,11 @@ func newRunner(deps runnerDeps) (*runner, error) {
 			onTodoOut:       func(item storecontract.TodoItem) { r.emitTodo(eventlog.EventTodoOut, item) },
 			onCronScheduled: func(entry storecontract.CronEntry) { r.emitCron(eventlog.EventCronSchedule, entry) },
 		},
-		jobs: &jobCoordinatorToolset{
+		jobs: &jobEventToolset{
 			jobs:        jobMgr,
 			onJobStatus: r.emitJob,
 		},
-		cron: &cronCoordinatorToolset{
+		cron: &cronEventToolset{
 			cron:        cronMgr,
 			onScheduled: func(entry storecontract.CronEntry) { r.emitCron(eventlog.EventCronSchedule, entry) },
 		},
@@ -288,85 +247,4 @@ func registerDefaultToolsets(ext map[string]toolset, builtins builtinToolsets) m
 		out[defaultCronToolsetKey] = foregroundOnlyToolset{inner: builtins.cron, fgTimeout: builtins.fgTimeout}
 	}
 	return out
-}
-
-// validateRegisteredTools 校验全部已注册工具显式声明的超时策略。
-func (r *runner) validateRegisteredTools() error {
-	for _, k := range r.sortedToolsetKeys() {
-		ts := r.toolsets[k]
-		if ts == nil {
-			continue
-		}
-		for _, spec := range ts.ListTools() {
-			if spec.Timeout == nil {
-				continue
-			}
-			if err := validateToolTimeoutPolicy(*spec.Timeout); err != nil {
-				return fmt.Errorf("tool %q timeout policy: %w", spec.Name, err)
-			}
-		}
-	}
-	return nil
-}
-
-// effectiveToolPolicy 返回工具生效的超时策略并做兜底校验。
-func (r *runner) effectiveToolPolicy(spec llmcontract.ToolSpec) (llmcontract.ToolTimeoutPolicy, error) {
-	if spec.Timeout == nil {
-		return r.defaultToolPolicy, nil
-	}
-	if err := validateToolTimeoutPolicy(*spec.Timeout); err != nil {
-		return llmcontract.ToolTimeoutPolicy{}, fmt.Errorf("tool %q timeout policy: %w", spec.Name, err)
-	}
-	return *spec.Timeout, nil
-}
-
-// listTools 聚合全部已注册 [toolset] 的工具，按名称排序去重并注入超时覆盖参数说明。
-func (r *runner) listTools() []llmcontract.ToolSpec {
-	seen := make(map[string]struct{})
-	var out []llmcontract.ToolSpec
-	for _, k := range r.sortedToolsetKeys() {
-		ts := r.toolsets[k]
-		if ts == nil {
-			continue
-		}
-		for _, spec := range ts.ListTools() {
-			if _, ok := seen[spec.Name]; ok {
-				continue
-			}
-			seen[spec.Name] = struct{}{}
-			policy := r.defaultToolPolicy
-			if spec.Timeout != nil {
-				policy = *spec.Timeout
-			}
-			out = append(out, injectTimeoutSchema(spec, policy))
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out
-}
-
-// resolveTool 按字典序定位声明了 toolName 的工具集及其定义。
-func (r *runner) resolveTool(toolName string) (toolset, llmcontract.ToolSpec, bool) {
-	for _, k := range r.sortedToolsetKeys() {
-		ts := r.toolsets[k]
-		if ts == nil {
-			continue
-		}
-		for _, spec := range ts.ListTools() {
-			if spec.Name == toolName {
-				return ts, spec, true
-			}
-		}
-	}
-	return nil, llmcontract.ToolSpec{}, false
-}
-
-// sortedToolsetKeys 返回有序工具集名称，保证自动路由与工具列表顺序稳定。
-func (r *runner) sortedToolsetKeys() []string {
-	keys := make([]string, 0, len(r.toolsets))
-	for k := range r.toolsets {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
 }

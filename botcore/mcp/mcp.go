@@ -135,15 +135,18 @@ func NewHub(configs []EndpointConfig, opts HubOptions) *Hub {
 	}
 }
 
-// Start 连接全部已配置端点，刷新工具并启动事件监视。
+// Start 使用 ctx 完成全部已配置端点的连接握手与首次工具拉取，并以独立运行期上下文启动事件监视。
 //
+// 传入的 ctx 仅用于启动阶段；连接建立后的事件监视、嵌入式服务与 stdio 进程生命周期由 [Hub.Close] 控制。
 // 任一端点连接失败时会关闭已连上的端点并返回错误。
 func (h *Hub) Start(ctx context.Context) error {
-	runCtx, cancel := context.WithCancel(ctx)
+	runCtx, cancel := context.WithCancel(context.Background())
+	h.mu.Lock()
 	h.cancel = cancel
+	h.mu.Unlock()
 
 	for _, cfg := range h.configs {
-		if err := h.connectEndpoint(runCtx, cfg); err != nil {
+		if err := h.connectEndpoint(ctx, runCtx, cfg); err != nil {
 			_ = h.Close()
 			return fmt.Errorf("mcp: connect endpoint %q: %w", cfg.ID, err)
 		}
@@ -203,12 +206,11 @@ func (h *Hub) Events() <-chan mcpcontract.Observation {
 
 // Close 断开全部端点，并等待后台协程退出。
 //
-// 多个端点关闭失败时返回第一个错误。
+// 重复调用是安全的；多个端点关闭失败时返回第一个错误。
 func (h *Hub) Close() error {
-	if h.cancel != nil {
-		h.cancel()
-	}
 	h.mu.Lock()
+	cancel := h.cancel
+	h.cancel = nil
 	handles := make([]*endpointHandle, 0, len(h.handles))
 	for _, hd := range h.handles {
 		handles = append(handles, hd)
@@ -216,6 +218,9 @@ func (h *Hub) Close() error {
 	h.handles = make(map[string]*endpointHandle)
 	h.mu.Unlock()
 
+	if cancel != nil {
+		cancel()
+	}
 	var firstErr error
 	for _, hd := range handles {
 		if err := hd.session.Close(); err != nil && firstErr == nil {

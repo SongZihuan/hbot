@@ -20,7 +20,7 @@ var ErrClosed = errors.New("botcore: closed")
 // Instance 是单个自包含的单一主体 Bot 微内核运行时。
 //
 // 由 [New] 装配各领域包与 3 个外部适配器（store、llm、mcp），
-// 对外仅保留生命周期方法 [Instance.Start]、[Instance.Run] 与 [Instance.Close]；
+// 对外仅保留生命周期方法 [Instance.Start] 与 [Instance.Close]；
 // 所有外部事件统一经 MCP 通道（[WithEndpoint] / [WithEmbeddedMCP]）流入。
 type Instance struct {
 	// cfg 是经 [Config.Validate] 校验并填充默认值后的实例配置。
@@ -36,12 +36,16 @@ type Instance struct {
 	// eng 是负责同步常驻主循环与跨领域协调的内部运行时。
 	eng *runner
 
-	// mu 保护 started 与 closed 的生命周期状态转换。
+	// mu 保护 started、closed、cancel 与 done 的生命周期状态转换。
 	mu sync.Mutex
-	// started 标记 MCP Hub 是否已完成启动。
+	// started 标记实例是否已完成启动并拉起后台主循环。
 	started bool
 	// closed 标记实例是否已关闭，避免重复释放资源。
 	closed bool
+	// cancel 取消实例运行期上下文，停止主循环、定时调度与事件源。
+	cancel context.CancelFunc
+	// done 在后台主循环及其收尾工作全部退出后关闭，供 [Instance.Close] 等待。
+	done chan struct{}
 }
 
 // New 装配 store、llm、mcp、各领域包与主循环运行时并返回 [Instance]。
@@ -115,9 +119,15 @@ func New(cfg Config, opts ...Option) (*Instance, error) {
 	return &Instance{cfg: cfg, logger: logger, store: st, events: events, hub: hub, eng: eng}, nil
 }
 
-// Start 初始化 MCP 连接并启动后台事件监视，调用后立即返回。
+// Start 一次性完成全部启动工作（连接 MCP Hub、恢复中断后台任务、预加载待办、启动定时与事件源），
+// 全部成功后在后台 goroutine 运行主循环并立即返回。
 //
-// 已启动时再次调用会直接返回 nil；实例已关闭时返回 [ErrClosed]。
+// 传入的 ctx 仅用于启动阶段；启动成功后实例运行的生命周期由内部上下文控制，直至调用 [Instance.Close]。
+// 任何启动步骤失败都会回滚已启动部分并返回错误，且保持实例未关闭，调用方仍需调用 [Instance.Close] 释放存储与日志资源。
+//
+// 重复调用语义：
+//   - 已启动且未关闭时再次调用直接返回 nil（幂等）。
+//   - 实例已关闭时返回 [ErrClosed]。
 func (i *Instance) Start(ctx context.Context) error {
 	i.mu.Lock()
 	defer i.mu.Unlock()
@@ -127,22 +137,33 @@ func (i *Instance) Start(ctx context.Context) error {
 	if i.started {
 		return nil
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := i.hub.Start(ctx); err != nil {
 		return wrapConfigError(err)
 	}
+	runCtx, cancel := context.WithCancel(context.Background())
+	stopRunner, err := i.eng.start(ctx, runCtx)
+	if err != nil {
+		cancel()
+		_ = i.hub.Close()
+		return err
+	}
+	done := make(chan struct{})
+	i.cancel = cancel
+	i.done = done
 	i.started = true
+	go func() {
+		defer close(done)
+		defer stopRunner()
+		i.eng.loop(runCtx)
+	}()
 	return nil
 }
 
-// Run 启动 MCP 端点并运行主循环，直到 ctx 被取消。
-func (i *Instance) Run(ctx context.Context) error {
-	if err := i.Start(ctx); err != nil {
-		return err
-	}
-	return i.eng.run(ctx)
-}
-
-// Close 关闭 MCP 会话、状态存储与事件日志。
+// Close 取消内部运行期上下文，停止主循环并等待其退出（含事件源与后台任务收尾），
+// 再依次关闭 MCP Hub、状态存储与事件日志。
 //
 // 重复调用是安全的；若多项关闭失败，返回第一个错误。
 func (i *Instance) Close() error {
@@ -152,7 +173,16 @@ func (i *Instance) Close() error {
 		return nil
 	}
 	i.closed = true
+	cancel := i.cancel
+	done := i.done
 	i.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		<-done
+	}
 
 	var firstErr error
 	if err := i.hub.Close(); err != nil {

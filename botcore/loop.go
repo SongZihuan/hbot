@@ -2,8 +2,6 @@ package botcore
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -26,10 +24,8 @@ const (
 	maxBackoffShift = 4
 )
 
-// errAlreadyRunning 表示主循环正在运行中，禁止并发重复启动。
-var errAlreadyRunning = errors.New("botcore: already running")
-
-// runner 是同步常驻主循环运行时，在 [newRunner] 时完成装配，在 [runner.run] 期间驱动统一待办队列。
+// runner 是同步常驻主循环运行时，在 [newRunner] 时完成装配，
+// 由 [runner.start] 完成启动恢复与事件源拉起，并由 [runner.loop] 驱动统一待办队列。
 type runner struct {
 	// cfg 是已填充默认值的基础运行参数。
 	cfg runnerConfig
@@ -77,38 +73,13 @@ type runner struct {
 	urgentMu sync.Mutex
 	// urgentCh 仅在前台工具执行期间非空，新事件入队后取出置空并关闭以触发突发思考，不消费 wakeCh。
 	urgentCh chan struct{}
-	// running 是原子运行门卫，防止同一 [runner] 被并发重复调用 [runner.run]。
-	running atomic.Bool
 }
 
-// run 启动后台事件源并运行同步常驻主循环，直至 ctx 取消。
+// loop 驱动同步常驻主循环直至 ctx 取消。
 //
-// 若主循环已在运行中，会立即返回 [errAlreadyRunning]；启动时加载待办失败也会直接返回错误。
-func (r *runner) run(ctx context.Context) error {
-	if !r.running.CompareAndSwap(false, true) {
-		return errAlreadyRunning
-	}
-	defer r.running.Store(false)
-	return r.runLoop(ctx)
-}
-
-// runLoop 恢复全部持久化待办、启动后台事件源，并驱动同步常驻主循环直至 ctx 取消。
-//
-// 唤醒顺序固定为 drainWake -> listPending -> 为空时 waitWake；
+// 唤醒顺序固定为 drainWake -> loadPending -> 为空时 waitWake；
 // 后台事件源必须先写持久化待办队列再发 wakeCh 信号，因此检查与睡眠之间不会丢失唤醒。
-func (r *runner) runLoop(ctx context.Context) error {
-	r.jobs.ResetForRun(ctx)
-	defer r.jobs.Shutdown()
-	if err := r.startupRecover(ctx); err != nil {
-		if ctx.Err() != nil {
-			return nil
-		}
-		return err
-	}
-
-	stopSources := r.startSources(ctx)
-	defer stopSources()
-
+func (r *runner) loop(ctx context.Context) {
 	var failCount int
 	var compactedIdle bool
 	var prevWoken map[string]struct{}
@@ -117,7 +88,7 @@ func (r *runner) runLoop(ctx context.Context) error {
 		pending, err := r.loadPending(ctx)
 		if err != nil {
 			if ctx.Err() != nil {
-				return nil
+				return
 			}
 			failCount++
 			r.logger.Error("botcore: list pending todos failed", "bot_id", r.cfg.botID, "err", err)
@@ -140,7 +111,7 @@ func (r *runner) runLoop(ctx context.Context) error {
 		reminded := unhandledTodoIDs(pending, prevWoken)
 		if err := r.runStep(ctx, pending, reminded); err != nil {
 			if ctx.Err() != nil {
-				return nil
+				return
 			}
 			failCount++
 			r.logger.Error("botcore: step failed (pending todos retained)", "bot_id", r.cfg.botID, "err", err)
@@ -150,155 +121,16 @@ func (r *runner) runLoop(ctx context.Context) error {
 		prevWoken = wokenTodoIDs(pending)
 		failCount = 0
 	}
-	return nil
 }
 
-// startupRecover 在主循环启动前恢复中断后台任务并预加载持久化待办队列。
-func (r *runner) startupRecover(ctx context.Context) error {
-	interrupted, err := r.jobs.RecoverInterrupted(ctx)
-	for _, j := range interrupted {
-		r.emitJob(j)
-	}
-	r.jobs.EndRecovery()
+// loadPending 读取当前 pending 待办，并把尚未记录过的条目写成 todo_in。
+func (r *runner) loadPending(ctx context.Context) ([]storecontract.TodoItem, error) {
+	pending, err := r.todo.ListPending(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if _, err := r.todo.ListPending(ctx); err != nil {
-		return fmt.Errorf("botcore: load pending todos: %w", err)
-	}
-	return nil
-}
-
-// startSources 启动全部已注册后台事件源及定时调度协程，并返回取消并等待其退出的收尾函数。
-func (r *runner) startSources(ctx context.Context) func() {
-	srcCtx, cancelSources := context.WithCancel(ctx)
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		r.cron.Run(srcCtx)
-	}()
-	for id, src := range r.sources {
-		if src == nil {
-			continue
-		}
-		wg.Add(1)
-		go func(sourceID string, source mcpcontract.EventSource) {
-			defer wg.Done()
-			if err := source.Run(srcCtx, r.observationSink()); err != nil && srcCtx.Err() == nil {
-				r.logger.Warn("botcore: event source exited with error", "source", sourceID, "err", err)
-			}
-		}(id, src)
-	}
-	return func() {
-		cancelSources()
-		wg.Wait()
-	}
-}
-
-// runStep 同步执行一次思考，持久化助手消息后按序串行执行工具并落盘结果。
-//
-// 参数：
-//   - pending：本轮从存储读取的活跃待办列表。
-//   - reminded：上一轮已唤醒但仍未处理、本轮需附带明确提醒的待办 ID 集合。
-//
-// 时间线持久化失败时立即返回，不执行对应工具，也不追加无法配对的工具结果。
-func (r *runner) runStep(ctx context.Context, pending []storecontract.TodoItem, reminded map[string]struct{}) error {
-	req, err := r.buildThinkRequest(ctx, pending, reminded)
-	if err != nil {
-		return fmt.Errorf("build request: %w", err)
-	}
-	req.RoundID = r.beginRound()
-	r.emitSystemPrompt(req.System)
-	r.emitRoundMessages(req.Messages)
-	started := time.Now()
-	resp, err := r.model.Generate(ctx, req)
-	if err != nil {
-		return fmt.Errorf("model generate: %w", err)
-	}
-	if resp == nil {
-		return nil
-	}
-	r.emitThink(resp, started)
-	assistantMsg := llmMessageToStore(llmcontract.Message{
-		Role:      llmcontract.RoleAssistant,
-		Content:   resp.Content,
-		ToolCalls: resp.ToolCalls,
-		CreatedAt: time.Now().UTC(),
-	})
-	if err := r.timeline.CommitThink(ctx, pending, assistantMsg); err != nil {
-		return fmt.Errorf("commit think: %w", err)
-	}
-	r.commitRoundMessages(req.Messages)
-	if len(resp.ToolCalls) == 0 {
-		return nil
-	}
-	return r.runToolCalls(ctx, resp.ToolCalls)
-}
-
-// runToolCalls 在同一助手步内串行执行工具调用；一旦收到新事件触发突发思考，
-// 剩余未执行调用全部写入配对的未执行结果后立即返回思考。
-func (r *runner) runToolCalls(ctx context.Context, calls []llmcontract.ToolCall) error {
-	urgentCh, stopUrgent := r.beginForegroundTools()
-	defer stopUrgent()
-
-	urgentTriggered := false
-	var skippedIDs []string
-	for _, tc := range calls {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		var res llmcontract.ToolResult
-		r.emitToolCall(tc)
-		toolStarted := time.Now()
-		skipped := urgentTriggered || job.HasUrgentSignal(urgentCh)
-		if skipped {
-			urgentTriggered = true
-			skippedIDs = append(skippedIDs, tc.ID)
-			res = job.SkippedToolResult(tc)
-		} else {
-			r.emitToolStart(tc)
-			out := r.executeTool(ctx, tc, urgentCh)
-			res = out.Result
-			if out.Urgent {
-				urgentTriggered = true
-			}
-			r.emitToolDone(tc, res, toolStarted)
-		}
-		if skipped {
-			r.emitToolResult(tc, res)
-		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		toolMsg := llmMessageToStore(llmcontract.Message{
-			Role:       llmcontract.RoleTool,
-			ToolResult: &res,
-			CreatedAt:  time.Now().UTC(),
-		})
-		if err := r.timeline.AppendToolResult(ctx, toolMsg); err != nil {
-			return fmt.Errorf("append tool result (%s): %w", tc.Name, err)
-		}
-	}
-	if urgentTriggered {
-		r.emitUrgent(skippedIDs)
-	}
-	return nil
-}
-
-// beginForegroundTools 登记前台工具执行阶段，返回突发思考广播通道与收尾注销函数。
-func (r *runner) beginForegroundTools() (<-chan struct{}, func()) {
-	ch := make(chan struct{})
-	r.urgentMu.Lock()
-	r.urgentCh = ch
-	r.urgentMu.Unlock()
-	return ch, func() {
-		r.urgentMu.Lock()
-		if r.urgentCh == ch {
-			r.urgentCh = nil
-		}
-		r.urgentMu.Unlock()
-	}
+	r.notePendingTodos(pending)
+	return pending, nil
 }
 
 // signalWake 向容量为 1 的唤醒通道非阻塞投递信号；若当前有前台工具在执行，

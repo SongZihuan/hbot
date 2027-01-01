@@ -16,7 +16,7 @@ import (
 // BotStatus reports the runtime status of a managed bot instance.
 type BotStatus struct {
 	ID        string    `json:"id"`
-	State     string    `json:"state"` // registered, running, stopped, failed, error
+	State     string    `json:"state"` // registered, running, stopped, failed
 	StartedAt time.Time `json:"started_at,omitzero"`
 	LastError string    `json:"last_error,omitempty"`
 }
@@ -26,8 +26,6 @@ type managedBot struct {
 	dir       string
 	instance  *botcore.Instance
 	lock      *flock.Flock
-	cancel    context.CancelFunc
-	done      chan error
 	state     string
 	startedAt time.Time
 	lastError string
@@ -80,17 +78,15 @@ func (m *Manager) Start(ctx context.Context, id string) error {
 		m.mu.Unlock()
 		return fmt.Errorf("bots: bot %q not registered", id)
 	}
-	if b.cancel != nil {
+	if b.state == "running" {
 		m.mu.Unlock()
 		return nil
 	}
-	botCtx, cancel := context.WithCancel(ctx)
 	inst := b.instance
 	m.mu.Unlock()
 
 	if inst != nil {
-		if err := inst.Start(botCtx); err != nil {
-			cancel()
+		if err := inst.Start(ctx); err != nil {
 			m.mu.Lock()
 			if cur, exists := m.bots[id]; exists && cur == b {
 				cur.state = "failed"
@@ -101,34 +97,13 @@ func (m *Manager) Start(ctx context.Context, id string) error {
 		}
 	}
 
-	done := make(chan error, 1)
 	m.mu.Lock()
-	b.cancel = cancel
-	b.done = done
-	b.state = "running"
-	b.startedAt = time.Now().UTC()
-	b.lastError = ""
+	if cur, exists := m.bots[id]; exists && cur == b {
+		cur.state = "running"
+		cur.startedAt = time.Now().UTC()
+		cur.lastError = ""
+	}
 	m.mu.Unlock()
-
-	go func() {
-		var err error
-		if inst != nil {
-			err = inst.Run(botCtx)
-		} else {
-			<-botCtx.Done()
-		}
-		m.mu.Lock()
-		if cur, exists := m.bots[id]; exists && cur == b {
-			if err != nil {
-				cur.state = "error"
-				cur.lastError = err.Error()
-			} else {
-				cur.state = "stopped"
-			}
-		}
-		m.mu.Unlock()
-		done <- err
-	}()
 	return nil
 }
 
@@ -147,8 +122,7 @@ func (m *Manager) StartAll(ctx context.Context) error {
 	return firstErr
 }
 
-// Stop cancels a single bot, waits for exit, closes its instance, releases its lock,
-// and removes it from the active map.
+// Stop closes a single bot instance, releases its lock, and removes it from the active map.
 func (m *Manager) Stop(id string) error {
 	m.mu.Lock()
 	b, ok := m.bots[id]
@@ -156,6 +130,7 @@ func (m *Manager) Stop(id string) error {
 		m.mu.Unlock()
 		return nil
 	}
+	b.state = "stopped"
 	delete(m.bots, id)
 	m.mu.Unlock()
 
@@ -163,15 +138,7 @@ func (m *Manager) Stop(id string) error {
 }
 
 func stopManagedBot(b *managedBot) error {
-	if b.cancel != nil {
-		b.cancel()
-	}
 	var firstErr error
-	if b.done != nil {
-		if err := <-b.done; err != nil && firstErr == nil {
-			firstErr = err
-		}
-	}
 	if b.instance != nil {
 		if err := b.instance.Close(); err != nil && firstErr == nil {
 			firstErr = err
@@ -185,48 +152,36 @@ func stopManagedBot(b *managedBot) error {
 	return firstErr
 }
 
-// Wait blocks until all currently running bots exit and returns the first non-nil error.
-func (m *Manager) Wait() error {
-	m.mu.Lock()
-	bots := make([]*managedBot, 0, len(m.bots))
-	for _, b := range m.bots {
-		bots = append(bots, b)
-	}
-	m.mu.Unlock()
-
-	var firstErr error
-	for _, b := range bots {
-		if b.done != nil {
-			if err := <-b.done; err != nil && firstErr == nil {
-				firstErr = err
-			}
-		}
-	}
-	return firstErr
-}
-
-// StopAll cancels all bots, waits for exit, closes instances, and releases file locks.
+// StopAll closes all bots concurrently, waits for them to exit, and releases file locks.
 func (m *Manager) StopAll() error {
 	m.mu.Lock()
 	bots := make([]*managedBot, 0, len(m.bots))
 	for _, b := range m.bots {
+		b.state = "stopped"
 		bots = append(bots, b)
 	}
 	m.bots = make(map[string]*managedBot)
 	m.mu.Unlock()
 
+	errs := make(chan error, len(bots))
+	var wg sync.WaitGroup
 	for _, b := range bots {
-		if b.cancel != nil {
-			b.cancel()
+		wg.Add(1)
+		go func(bot *managedBot) {
+			defer wg.Done()
+			if err := stopManagedBot(bot); err != nil {
+				errs <- err
+			}
+		}(b)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			return err
 		}
 	}
-	var firstErr error
-	for _, b := range bots {
-		if err := stopManagedBot(b); err != nil && firstErr == nil {
-			firstErr = err
-		}
-	}
-	return firstErr
+	return nil
 }
 
 // IsRunning reports whether bot id is currently registered and running.
