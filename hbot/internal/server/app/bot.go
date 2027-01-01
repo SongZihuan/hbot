@@ -149,16 +149,22 @@ func (a *App) Start(ctx context.Context) error {
 	}
 	a.started = true
 	a.runCtx = ctx
+	bots := append([]config.BotConfig(nil), a.cfg.Bots...)
 	a.mu.Unlock()
 
-	for _, bc := range a.cfg.Bots {
+	for _, bc := range bots {
 		unlock := a.lockBotOp(bc.ID)
-		err := a.launchBot(ctx, bc)
-		if err != nil && a.mgr.IsRunning(bc.ID) {
+		current, err := a.lookupBotConfig(bc.ID)
+		if err != nil {
+			unlock()
+			continue
+		}
+		err = a.launchBot(ctx, current)
+		if err != nil && a.mgr.IsRunning(current.ID) {
 			// 并发的 StartBot 可能已经把该 Bot 拉起；不要覆盖成 failed。
-			a.clearBotFailure(bc.ID)
+			a.clearBotFailure(current.ID)
 		} else if err != nil {
-			a.recordBotFailure(bc.ID, err)
+			a.recordBotFailure(current.ID, err)
 		}
 		unlock()
 	}
@@ -225,12 +231,12 @@ func (a *App) lookupBotConfig(id string) (config.BotConfig, error) {
 //
 // 初始化或启动失败时把该 Bot 标为 failed 并返回错误，不影响其他 Bot。
 func (a *App) StartBot(id string) error {
+	unlock := a.lockBotOp(id)
+	defer unlock()
 	bc, err := a.lookupBotConfig(id)
 	if err != nil {
 		return err
 	}
-	unlock := a.lockBotOp(id)
-	defer unlock()
 	return a.startBotLocked(bc)
 }
 
@@ -264,11 +270,11 @@ func (a *App) startBotLocked(bc config.BotConfig) error {
 
 // StopBot stops a single bot instance without affecting sibling bots.
 func (a *App) StopBot(id string) error {
+	unlock := a.lockBotOp(id)
+	defer unlock()
 	if _, err := a.lookupBotConfig(id); err != nil {
 		return err
 	}
-	unlock := a.lockBotOp(id)
-	defer unlock()
 	return a.mgr.Stop(id)
 }
 
@@ -277,12 +283,12 @@ func (a *App) StopBot(id string) error {
 // 不影响 Server、Ops 或其他 Bot。停止阶段的错误会记日志；重建失败时
 // 由 [App.startBotLocked] 把该 Bot 标为 failed 并返回原因。
 func (a *App) RestartBot(id string) error {
+	unlock := a.lockBotOp(id)
+	defer unlock()
 	bc, err := a.lookupBotConfig(id)
 	if err != nil {
 		return err
 	}
-	unlock := a.lockBotOp(id)
-	defer unlock()
 	if stopErr := a.mgr.Stop(id); stopErr != nil {
 		a.logger.Warn("app: bot stop before rebuild returned error", "bot_id", id, "err", stopErr)
 	}

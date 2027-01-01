@@ -197,3 +197,50 @@ func TestOpsAPIPairSealedSecretBundleAndRevoke(t *testing.T) {
 		t.Fatalf("expected 401 after revoke, got %d", resp.StatusCode)
 	}
 }
+
+func TestPushBotRejectsOversizedBody(t *testing.T) {
+	dir := t.TempDir()
+	mk := make([]byte, 32)
+	pk := make([]byte, 32)
+	_, _ = rand.Read(mk)
+	_, _ = rand.Read(pk)
+	secStore, err := secret.NewService(secret.Config{
+		DBPath:     filepath.Join(dir, "secret.db"),
+		MasterKey:  mk,
+		PrivateKey: pk,
+	})
+	if err != nil {
+		t.Fatalf("open secret store: %v", err)
+	}
+	defer func() { _ = secStore.Close() }()
+	tokStore, err := OpenTokenStore(filepath.Join(dir, "ops_tokens.json"))
+	if err != nil {
+		t.Fatalf("open token store: %v", err)
+	}
+	issued, err := tokStore.Issue("test")
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+	srv := httptest.NewServer(NewHandler(Options{
+		Controller: &fakeController{secrets: secStore},
+		Tokens:     tokStore,
+		Pair:       NewPairManager(tokStore),
+		Version:    "test",
+	}))
+	defer srv.Close()
+
+	body := bytes.Repeat([]byte("a"), maxJSONBodyBytes+1)
+	req, err := http.NewRequest(http.MethodPut, srv.URL+"/v1/ops/bots/alpha", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+issued.Token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for oversized push, got %d", resp.StatusCode)
+	}
+}
