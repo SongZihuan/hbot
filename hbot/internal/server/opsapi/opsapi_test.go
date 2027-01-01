@@ -1,4 +1,4 @@
-package opsapi
+package opsapi_test
 
 import (
 	"bytes"
@@ -15,7 +15,13 @@ import (
 
 	"github.com/SongZihuan/hbot/hbot/internal/server/app"
 	"github.com/SongZihuan/hbot/hbot/internal/server/config"
+	"github.com/SongZihuan/hbot/hbot/internal/server/opsapi"
 	"github.com/SongZihuan/hbot/secret"
+)
+
+const (
+	testTokenPrefix      = "hbot_ops_"
+	testMaxJSONBodyBytes = 256 << 10
 )
 
 type fakeController struct {
@@ -66,18 +72,18 @@ func TestOpsAPIPairSealedSecretBundleAndRevoke(t *testing.T) {
 	}
 	defer func() { _ = secStore.Close() }()
 
-	tokStore, err := OpenTokenStore(filepath.Join(dir, "ops_tokens.json"))
+	tokStore, err := opsapi.OpenTokenStore(filepath.Join(dir, "ops_tokens.json"))
 	if err != nil {
 		t.Fatalf("open token store: %v", err)
 	}
-	pair := NewPairManager(tokStore)
+	pair := opsapi.NewPairManager(tokStore)
 	ctrl := &fakeController{
 		secrets: secStore,
 		bots:    []app.BotInfo{{ID: "b1", Provider: "openai", Model: "gpt-4o-mini", State: "running"}},
 		bundle:  []byte("gz-bytes"),
 	}
 
-	srv := httptest.NewServer(NewHandler(Options{
+	srv := httptest.NewServer(opsapi.NewHandler(opsapi.Options{
 		Controller: ctrl,
 		Tokens:     tokStore,
 		Pair:       pair,
@@ -100,19 +106,19 @@ func TestOpsAPIPairSealedSecretBundleAndRevoke(t *testing.T) {
 	}
 
 	// Issue one-time pairing code and redeem.
-	issuedPair, err := pair.Issue(PairIssueRequest{Label: "laptop"})
+	issuedPair, err := pair.Issue(opsapi.PairIssueRequest{Label: "laptop"})
 	if err != nil {
 		t.Fatalf("pair.Issue: %v", err)
 	}
-	body, _ := json.Marshal(PairRedeemRequest{Code: issuedPair.Code})
+	body, _ := json.Marshal(opsapi.PairRedeemRequest{Code: issuedPair.Code})
 	resp, err = http.Post(srv.URL+"/v1/ops/pair/exchange", "application/json", bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var redeemed PairRedeemResponse
+	var redeemed opsapi.PairRedeemResponse
 	_ = json.NewDecoder(resp.Body).Decode(&redeemed)
 	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || !strings.HasPrefix(redeemed.Token, tokenPrefix) {
+	if resp.StatusCode != http.StatusOK || !strings.HasPrefix(redeemed.Token, testTokenPrefix) {
 		t.Fatalf("unexpected pair redeem: status=%d resp=%+v", resp.StatusCode, redeemed)
 	}
 
@@ -138,7 +144,7 @@ func TestOpsAPIPairSealedSecretBundleAndRevoke(t *testing.T) {
 
 	// Status includes seal_public_key and bots.
 	resp = authReq(http.MethodGet, "/v1/ops/status", nil)
-	var st StatusResponse
+	var st opsapi.StatusResponse
 	_ = json.NewDecoder(resp.Body).Decode(&st)
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || len(st.Bots) != 1 || st.SealPublicKey == "" {
@@ -213,7 +219,7 @@ func TestPushBotRejectsOversizedBody(t *testing.T) {
 		t.Fatalf("open secret store: %v", err)
 	}
 	defer func() { _ = secStore.Close() }()
-	tokStore, err := OpenTokenStore(filepath.Join(dir, "ops_tokens.json"))
+	tokStore, err := opsapi.OpenTokenStore(filepath.Join(dir, "ops_tokens.json"))
 	if err != nil {
 		t.Fatalf("open token store: %v", err)
 	}
@@ -221,15 +227,15 @@ func TestPushBotRejectsOversizedBody(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Issue: %v", err)
 	}
-	srv := httptest.NewServer(NewHandler(Options{
+	srv := httptest.NewServer(opsapi.NewHandler(opsapi.Options{
 		Controller: &fakeController{secrets: secStore},
 		Tokens:     tokStore,
-		Pair:       NewPairManager(tokStore),
+		Pair:       opsapi.NewPairManager(tokStore),
 		Version:    "test",
 	}))
 	defer srv.Close()
 
-	body := bytes.Repeat([]byte("a"), maxJSONBodyBytes+1)
+	body := bytes.Repeat([]byte("a"), testMaxJSONBodyBytes+1)
 	req, err := http.NewRequest(http.MethodPut, srv.URL+"/v1/ops/bots/alpha", bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)

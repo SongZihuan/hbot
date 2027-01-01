@@ -1,4 +1,4 @@
-package config
+package config_test
 
 import (
 	"encoding/hex"
@@ -6,13 +6,17 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	servercfg "github.com/SongZihuan/hbot/hbot/internal/server/config"
 )
+
+const testSecretKeySize = 32
 
 func TestSaveDefaultAndLoad(t *testing.T) {
 	home := t.TempDir()
-	cfgPath := filepath.Join(home, DefaultConfigFileName)
+	cfgPath := filepath.Join(home, servercfg.DefaultConfigFileName)
 
-	if err := SaveDefault(home, cfgPath, false); err != nil {
+	if err := servercfg.SaveDefault(home, cfgPath, false); err != nil {
 		t.Fatalf("SaveDefault: %v", err)
 	}
 	for _, p := range []string{
@@ -30,11 +34,11 @@ func TestSaveDefaultAndLoad(t *testing.T) {
 	}
 
 	// Refuse overwrite without force.
-	if err := SaveDefault(home, cfgPath, false); err == nil {
+	if err := servercfg.SaveDefault(home, cfgPath, false); err == nil {
 		t.Fatal("expected error overwriting existing config without force")
 	}
 
-	cfg, err := Load(home, cfgPath)
+	cfg, err := servercfg.Load(home, cfgPath)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -50,7 +54,7 @@ func TestSaveDefaultAndLoad(t *testing.T) {
 	if cfg.SecretDBPath() != filepath.Join(home, "data", "secret.db") {
 		t.Fatalf("unexpected SecretDBPath: %s", cfg.SecretDBPath())
 	}
-	if _, err := os.Stat(BotConfigPath(home, "default")); err != nil {
+	if _, err := os.Stat(servercfg.BotConfigPath(home, "default")); err != nil {
 		t.Fatalf("expected bot.d/default.yaml: %v", err)
 	}
 	raw, err := os.ReadFile(cfgPath)
@@ -64,11 +68,11 @@ func TestSaveDefaultAndLoad(t *testing.T) {
 
 func TestLoadIRCConfigRequiresAddrAndNick(t *testing.T) {
 	home := t.TempDir()
-	cfgPath := filepath.Join(home, DefaultConfigFileName)
+	cfgPath := filepath.Join(home, servercfg.DefaultConfigFileName)
 	if err := os.WriteFile(cfgPath, []byte("home_dir: "+home+"\n"), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
-	if err := os.MkdirAll(BotConfigDir(home), 0o700); err != nil {
+	if err := os.MkdirAll(servercfg.BotConfigDir(home), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	botRaw := `id: default
@@ -79,10 +83,10 @@ irc:
   enabled: true
   nick: hbot
 `
-	if err := os.WriteFile(BotConfigPath(home, "default"), []byte(botRaw), 0o600); err != nil {
+	if err := os.WriteFile(servercfg.BotConfigPath(home, "default"), []byte(botRaw), 0o600); err != nil {
 		t.Fatalf("write bot config: %v", err)
 	}
-	cfg, err := Load(home, cfgPath)
+	cfg, err := servercfg.Load(home, cfgPath)
 	if err != nil {
 		t.Fatalf("Load should isolate invalid bot config: %v", err)
 	}
@@ -102,10 +106,10 @@ irc:
   addr: 127.0.0.1:6667
   nick: hbot
 `
-	if err := os.WriteFile(BotConfigPath(home, "default"), []byte(botRaw), 0o600); err != nil {
+	if err := os.WriteFile(servercfg.BotConfigPath(home, "default"), []byte(botRaw), 0o600); err != nil {
 		t.Fatalf("write bot config: %v", err)
 	}
-	cfg, err = Load(home, cfgPath)
+	cfg, err = servercfg.Load(home, cfgPath)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -116,16 +120,16 @@ irc:
 
 func TestEnsureSecretKeysEnvOverride(t *testing.T) {
 	home := t.TempDir()
-	mk := make([]byte, secretKeySize)
-	pk := make([]byte, secretKeySize)
+	mk := make([]byte, testSecretKeySize)
+	pk := make([]byte, testSecretKeySize)
 	for i := range mk {
 		mk[i] = byte(i + 1)
 		pk[i] = byte(i + 101)
 	}
-	t.Setenv(EnvSecretMasterKey, hex.EncodeToString(mk))
-	t.Setenv(EnvSecretPrivateKey, hex.EncodeToString(pk))
+	t.Setenv(servercfg.EnvSecretMasterKey, hex.EncodeToString(mk))
+	t.Setenv(servercfg.EnvSecretPrivateKey, hex.EncodeToString(pk))
 
-	gotM, gotP, err := EnsureSecretKeys(home)
+	gotM, gotP, err := servercfg.EnsureSecretKeys(home)
 	if err != nil {
 		t.Fatalf("EnsureSecretKeys: %v", err)
 	}
