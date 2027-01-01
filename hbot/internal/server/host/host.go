@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -46,9 +47,14 @@ func runDefaultApp(ctx context.Context, home, configPath string, logWriter io.Wr
 		return err
 	}
 	pair := opsapi.NewPairManager(tokens)
-	bindControlPair(home, pair)
 
 	opsAddr := a.Config().Server.OpsAddr
+	opsLn, err := net.Listen("tcp", opsAddr)
+	if err != nil {
+		return fmt.Errorf("host: listen ops %s: %w", opsAddr, err)
+	}
+	bindControlPair(home, pair)
+
 	opsSrv := &http.Server{
 		Addr: opsAddr,
 		Handler: opsapi.NewHandler(opsapi.Options{
@@ -65,7 +71,7 @@ func runDefaultApp(ctx context.Context, home, configPath string, logWriter io.Wr
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	go func() {
-		if err := opsSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := opsSrv.Serve(opsLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			_, _ = fmt.Fprintf(logWriter, "opsapi server error (%s): %v\n", opsAddr, err)
 		}
 	}()
@@ -74,12 +80,14 @@ func runDefaultApp(ctx context.Context, home, configPath string, logWriter io.Wr
 		sCtx, sCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = opsSrv.Shutdown(sCtx)
 		sCancel()
+		_ = opsLn.Close()
 		return err
 	}
 	<-ctx.Done()
 	sCtx, sCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	_ = opsSrv.Shutdown(sCtx)
 	sCancel()
+	_ = opsLn.Close()
 	return a.Stop()
 }
 

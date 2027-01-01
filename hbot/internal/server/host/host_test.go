@@ -78,6 +78,35 @@ func TestRunPairAndSingleInstanceLock(t *testing.T) {
 	}
 }
 
+func TestRunFailsWhenOpsPortOccupied(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen occupied port: %v", err)
+	}
+	defer func() { _ = ln.Close() }()
+	occupiedAddr := ln.Addr().String()
+
+	home := t.TempDir()
+	writeHostConfig(t, home, occupiedAddr)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	err = host.Run(ctx, home, filepath.Join(home, "config.yaml"), io.Discard)
+	if err == nil {
+		t.Fatalf("expected Run to fail when ops port %s is occupied", occupiedAddr)
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected Run to fail immediately on occupied port %s, got deadline exceeded: %v", occupiedAddr, err)
+	}
+	if !strings.Contains(err.Error(), occupiedAddr) {
+		t.Fatalf("expected error to contain occupied address %s, got %v", occupiedAddr, err)
+	}
+	if _, pairErr := host.Pair(context.Background(), home, host.PairRequest{Label: "after-failed-start"}); !errors.Is(pairErr, localipc.ErrNotRunning) {
+		t.Fatalf("expected ErrNotRunning after failed start, got %v", pairErr)
+	}
+}
+
 func TestRunEmptyBotsKeepsOpsUp(t *testing.T) {
 	home := t.TempDir()
 	opsAddr := freeTCPAddr(t)
