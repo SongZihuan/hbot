@@ -24,16 +24,13 @@ func formatCronTime(t time.Time) string {
 	return t.UTC().Format(cronTimeLayout)
 }
 
-// parseCronTime 解析 cron_jobs 表中保存的时间文本，兼容历史 RFC3339Nano。
+// parseCronTime 解析 cron_jobs 表中保存的固定宽度 UTC 时间文本。
 func parseCronTime(raw string) time.Time {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return time.Time{}
 	}
 	if t, err := time.Parse(cronTimeLayout, s); err == nil {
-		return t.UTC()
-	}
-	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
 		return t.UTC()
 	}
 	return time.Time{}

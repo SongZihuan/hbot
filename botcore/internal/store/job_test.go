@@ -2,9 +2,7 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -95,58 +93,5 @@ func TestStoreJobLifecycleAndInterruptIdempotency(t *testing.T) {
 	}
 	if !strings.Contains(todos[1].Detail, "副作用不确定") {
 		t.Fatalf("expected interrupted todo detail with uncertain side effects, got %+v", todos[1])
-	}
-}
-
-func TestMigrateV4ToV5CreatesBackgroundJobsTable(t *testing.T) {
-	dir := t.TempDir()
-	ctx := context.Background()
-	db, err := sql.Open("sqlite", filepath.Join(dir, stateDBFileName))
-	if err != nil {
-		t.Fatal(err)
-	}
-	stmts := []string{
-		`CREATE TABLE todos (
-			seq INTEGER PRIMARY KEY AUTOINCREMENT,
-			id TEXT NOT NULL UNIQUE,
-			title TEXT NOT NULL,
-			detail TEXT NOT NULL DEFAULT '',
-			source TEXT NOT NULL DEFAULT '',
-			event_name TEXT NOT NULL DEFAULT '',
-			event_id TEXT NOT NULL DEFAULT '',
-			status TEXT NOT NULL DEFAULT 'pending',
-			resolution TEXT NOT NULL DEFAULT '',
-			created_at TEXT NOT NULL,
-			updated_at TEXT NOT NULL
-		)`,
-		`CREATE UNIQUE INDEX idx_todos_dedup ON todos(source, event_id) WHERE event_id != ''`,
-		`INSERT INTO todos (id, title, created_at, updated_at) VALUES ('T1', 'keep me', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`,
-		`PRAGMA user_version=4`,
-	}
-	for _, stmt := range stmts {
-		if _, err := db.ExecContext(ctx, stmt); err != nil {
-			_ = db.Close()
-			t.Fatal(err)
-		}
-	}
-	_ = db.Close()
-
-	s, err := Open("bot-v4", dir)
-	if err != nil {
-		t.Fatalf("Open v4->v5: %v", err)
-	}
-	defer func() { _ = s.Close() }()
-
-	if _, err := s.CreateJob(ctx, engine.JobCreateInput{
-		ToolCallID:        "c1",
-		ToolName:          "op__new",
-		ForegroundTimeout: time.Second,
-		BackgroundTimeout: time.Minute,
-	}); err != nil {
-		t.Fatalf("CreateJob after v4->v5 migration: %v", err)
-	}
-	todos, err := s.ListTodos(ctx, engine.TodoPending)
-	if err != nil || len(todos) != 1 || todos[0].ID != "T1" {
-		t.Fatalf("expected existing v4 todos preserved, got %+v err=%v", todos, err)
 	}
 }

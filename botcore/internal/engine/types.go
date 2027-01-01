@@ -243,7 +243,7 @@ const (
 
 // TodoItem 描述统一持久化待办队列中的一条事项。
 type TodoItem struct {
-	// ID 是任务唯一标识（例如 T1 或迁移自旧收件箱的 I1）。
+	// ID 是任务唯一标识（例如 T1）。
 	ID string `json:"id"`
 	// Title 是事项简短标题。
 	Title string `json:"title"`

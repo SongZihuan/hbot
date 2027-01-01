@@ -23,7 +23,7 @@ const (
 	stateDBFileName = "state.db"
 	// memoryDirName 是长期记忆 Markdown 文档目录名。
 	memoryDirName = "memory"
-	// schemaVersion 是当前 state.db 的 schema 版本（v6 新增 cron_jobs 表并自动迁移旧版 clock.json）。
+	// schemaVersion 是当前 state.db 的 schema 版本。
 	schemaVersion = 6
 )
 
@@ -60,7 +60,7 @@ type Store struct {
 //
 // 参数：
 //   - botID：Bot 标识，写入 manifest。
-//   - dataDir：轻状态包目录；会创建 memory/、manifest.json 与 state.db，并按需迁移旧版 inbox / todo.json / workboard.json。
+//   - dataDir：轻状态包目录；会创建 memory/、manifest.json 与 state.db。
 func Open(botID, dataDir string) (*Store, error) {
 	if strings.TrimSpace(botID) == "" {
 		return nil, fmt.Errorf("%w: store botID is required", engine.ErrInvalidConfig)
@@ -116,7 +116,7 @@ func ensureManifest(botID, dataDir string) error {
 	return nil
 }
 
-// initSchema 设置 WAL，并在单事务内建表、迁移旧版数据与推进 user_version。
+// initSchema 设置 WAL，并在单事务内直接创建当前 schema 表与索引。
 func (s *Store) initSchema(ctx context.Context) error {
 	pragmas := []string{
 		`PRAGMA journal_mode=WAL`,
@@ -129,14 +129,6 @@ func (s *Store) initSchema(ctx context.Context) error {
 		}
 	}
 
-	var ver int
-	if err := s.db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&ver); err != nil {
-		return fmt.Errorf("store: read user_version: %w", err)
-	}
-	if ver >= schemaVersion {
-		return nil
-	}
-
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("store: begin schema tx: %w", err)
@@ -145,16 +137,6 @@ func (s *Store) initSchema(ctx context.Context) error {
 
 	if err := createSchemaTablesTx(ctx, tx); err != nil {
 		return err
-	}
-	if ver < 4 {
-		if err := s.migrateLegacyTx(ctx, tx); err != nil {
-			return err
-		}
-	}
-	if ver < 6 {
-		if err := s.migrateLegacyClockTx(ctx, tx); err != nil {
-			return err
-		}
 	}
 	if _, err := tx.ExecContext(ctx, fmt.Sprintf(`PRAGMA user_version=%d`, schemaVersion)); err != nil {
 		return fmt.Errorf("store: set user_version: %w", err)
@@ -165,7 +147,7 @@ func (s *Store) initSchema(ctx context.Context) error {
 	return nil
 }
 
-// createSchemaTablesTx 在事务中幂等创建 v6 所需的全部表与索引。
+// createSchemaTablesTx 在事务中幂等创建当前 schema 所需的全部表与索引。
 func createSchemaTablesTx(ctx context.Context, tx *sql.Tx) error {
 	stmts := []string{
 		`CREATE TABLE IF NOT EXISTS timeline (
@@ -244,7 +226,7 @@ func createSchemaTablesTx(ctx context.Context, tx *sql.Tx) error {
 	}
 	for _, stmt := range stmts {
 		if _, err := tx.ExecContext(ctx, stmt); err != nil {
-			return fmt.Errorf("store: migrate schema: %w", err)
+			return fmt.Errorf("store: create schema: %w", err)
 		}
 	}
 	return nil
