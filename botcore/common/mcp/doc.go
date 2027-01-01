@@ -7,6 +7,7 @@
 // 推荐阅读顺序：
 //   - doc.go：包职责、依赖边界与阅读顺序
 //   - mcp.go：[Toolset]、[EventSource]、[EventSourceFunc]、[ObservationSink] 与 [CursorReader]
-//   - types.go：[ToolSpec]、[ToolCall]、[ToolResult] 与 [Observation]
+//   - tools.go：[ToolSpec]、[ToolCall] 与 [ToolResult]
+//   - observation.go：[Observation]
 //   - errors.go：MCP 契约哨兵错误
 package mcp
