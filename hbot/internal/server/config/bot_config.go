@@ -244,3 +244,12 @@ func DeleteBotConfigFile(homeDir, botID string) error {
 	}
 	return nil
 }
+
+// MarshalBotYAML 把 Bot 定义编码为 YAML，供 get 返回。
+func MarshalBotYAML(bc BotConfig) ([]byte, error) {
+	raw, err := yamlv3.Marshal(&bc)
+	if err != nil {
+		return nil, fmt.Errorf("config: marshal bot %q: %w", bc.ID, err)
+	}
+	return raw, nil
+}

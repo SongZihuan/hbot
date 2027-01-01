@@ -16,10 +16,8 @@ components:
     in: internal/client/ops
   localipc:
     in: internal/common/localipc
-  server-app:
-    in: internal/server/app
-  server-bots:
-    in: internal/server/bots
+  server-botruntime:
+    in: internal/server/botruntime
   server-config:
     in: internal/server/config
   server-host:
@@ -32,20 +30,19 @@ deps:
     mayDependOn:
       - client-config
       - client-ops
-      - server-app
+      - server-config
       - server-host
-  # 以下为当前真实结构中的兄弟包与跨子树依赖，暂按现状如实放行，待后续拆包整理后收紧。
-  server-app:
+  # 以下为当前真实结构中的兄弟包与跨子树依赖，待阶段 4 拆包整理后收紧。
+  server-botruntime:
     mayDependOn:
-      - server-bots
       - server-config
   server-host:
     mayDependOn:
       - localipc
-      - server-app
+      - server-botruntime
       - server-config
       - server-opsapi
   server-opsapi:
     mayDependOn:
-      - server-app
+      - server-botruntime
       - server-config

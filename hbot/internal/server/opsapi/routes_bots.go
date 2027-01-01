@@ -4,7 +4,7 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/SongZihuan/hbot/hbot/internal/server/app"
+	"github.com/SongZihuan/hbot/hbot/internal/server/config"
 )
 
 func registerBotRoutes(mux *http.ServeMux, opts Options) {
@@ -17,7 +17,7 @@ func registerBotRoutes(mux *http.ServeMux, opts Options) {
 			writeError(w, http.StatusNotFound, err.Error())
 			return
 		}
-		raw, err := app.MarshalBotYAML(bc)
+		raw, err := config.MarshalBotYAML(bc)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
