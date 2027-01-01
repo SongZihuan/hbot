@@ -206,8 +206,84 @@ report="$(
       return sprintf("+%d / -%d", a + 0, d + 0)
     }
 
+    function fmt_change(a, d,    v) {
+      v = a + d
+      if (v == 0) return ""
+      return sprintf("%d", v)
+    }
+
+    function fmt_net(a, d,    v) {
+      v = a - d
+      if (v == 0) return ""
+      if (v > 0) return sprintf("+%d", v)
+      return sprintf("%d", v)
+    }
+
+    function mod_before(a, b,    ab, bb, at, bt, j, c) {
+      ab = mod_add[a, "biz"] + mod_del[a, "biz"]
+      bb = mod_add[b, "biz"] + mod_del[b, "biz"]
+      if (ab != bb) return ab > bb
+      at = 0
+      bt = 0
+      for (j = 1; j <= 4; j++) {
+        c = cat_order[j]
+        at += mod_add[a, c] + mod_del[a, c]
+        bt += mod_add[b, c] + mod_del[b, c]
+      }
+      if (at != bt) return at > bt
+      return (a "") < (b "")
+    }
+
+    function dir_before(a, b,    ab, bb, at, bt, j, c) {
+      ab = dir_add[a, "biz"] + dir_del[a, "biz"]
+      bb = dir_add[b, "biz"] + dir_del[b, "biz"]
+      if (ab != bb) return ab > bb
+      at = 0
+      bt = 0
+      for (j = 1; j <= 4; j++) {
+        c = cat_order[j]
+        at += dir_add[a, c] + dir_del[a, c]
+        bt += dir_add[b, c] + dir_del[b, c]
+      }
+      if (at != bt) return at > bt
+      return (a "") < (b "")
+    }
+
+    function build_row(label, vals, n,    line, i) {
+      line = "| " label
+      for (i = 1; i <= n; i++) {
+        line = line " |"
+        if (vals[i] != "") {
+          line = line " " vals[i]
+        }
+      }
+      return line " |"
+    }
+
+    function print_table_header(first_col, vis,    hdr, sep, j, c) {
+      hdr = "| " first_col
+      sep = "|---"
+      for (j = 1; j <= 4; j++) {
+        c = cat_order[j]
+        if (!vis[c]) continue
+        hdr = hdr " | " cat_title[c] "变更 | " cat_title[c] "净增"
+        sep = sep "|---:|---:"
+      }
+      print hdr " |"
+      print sep "|"
+    }
+
     BEGIN {
       root_label = "根目录"
+      cat_order[1] = "biz"
+      cat_order[2] = "test"
+      cat_order[3] = "doc"
+      cat_order[4] = "other"
+      cat_title["biz"] = "业务"
+      cat_title["test"] = "测试"
+      cat_title["doc"] = "文档"
+      cat_title["other"] = "其它"
+      changed_lines = 0
       mod_count = 0
       while ((getline line < all_mods_file) > 0) {
         if (line == "") continue
@@ -236,6 +312,7 @@ report="$(
       add = $1 + 0
       del = $2 + 0
       if (add == 0 && del == 0) next
+      changed_lines += add + del
 
       path = normalize_path($3)
       if (path == "") next
@@ -277,61 +354,179 @@ report="$(
       print ""
       print "### 按模块统计"
       print ""
-      print "| 模块 | 业务 | 测试 | 文档 | 其它 | 合计 |"
-      print "| :--- | ---: | ---: | ---: | ---: | ---: |"
 
-      for (i = 1; i <= mod_count; i++) {
-        m = mod_list[i]
-        row_add = mod_add[m, "biz"] + mod_add[m, "test"] + mod_add[m, "doc"] + mod_add[m, "other"]
-        row_del = mod_del[m, "biz"] + mod_del[m, "test"] + mod_del[m, "doc"] + mod_del[m, "other"]
-        printf "| %s | %s | %s | %s | %s | %s |\n",
-          m,
-          fmt(mod_add[m, "biz"], mod_del[m, "biz"]),
-          fmt(mod_add[m, "test"], mod_del[m, "test"]),
-          fmt(mod_add[m, "doc"], mod_del[m, "doc"]),
-          fmt(mod_add[m, "other"], mod_del[m, "other"]),
-          fmt(row_add, row_del)
-      }
+      if (changed_lines == 0) {
+        print "| 模块 | 业务 | 测试 | 文档 | 其它 | 合计 |"
+        print "| :--- | ---: | ---: | ---: | ---: | ---: |"
 
-      grand_add = tot_add["biz"] + tot_add["test"] + tot_add["doc"] + tot_add["other"]
-      grand_del = tot_del["biz"] + tot_del["test"] + tot_del["doc"] + tot_del["other"]
-      printf "| **合计** | **%s** | **%s** | **%s** | **%s** | **%s** |\n",
-        fmt(tot_add["biz"], tot_del["biz"]),
-        fmt(tot_add["test"], tot_del["test"]),
-        fmt(tot_add["doc"], tot_del["doc"]),
-        fmt(tot_add["other"], tot_del["other"]),
-        fmt(grand_add, grand_del)
-
-      print ""
-      print "### 按 Go 包目录统计"
-      print ""
-      if (dir_count == 0) {
-        print "本次变更无 Go 包目录改动。"
-      } else {
-        # 使用插入排序保持 POSIX awk 兼容（不依赖 gawk 的 asort）
-        for (i = 2; i <= dir_count; i++) {
-          key = dir_list[i]
-          j = i - 1
-          while (j >= 1 && dir_list[j] > key) {
-            dir_list[j + 1] = dir_list[j]
-            j--
-          }
-          dir_list[j + 1] = key
+        for (i = 1; i <= mod_count; i++) {
+          m = mod_list[i]
+          row_add = mod_add[m, "biz"] + mod_add[m, "test"] + mod_add[m, "doc"] + mod_add[m, "other"]
+          row_del = mod_del[m, "biz"] + mod_del[m, "test"] + mod_del[m, "doc"] + mod_del[m, "other"]
+          printf "| %s | %s | %s | %s | %s | %s |\n",
+            m,
+            fmt(mod_add[m, "biz"], mod_del[m, "biz"]),
+            fmt(mod_add[m, "test"], mod_del[m, "test"]),
+            fmt(mod_add[m, "doc"], mod_del[m, "doc"]),
+            fmt(mod_add[m, "other"], mod_del[m, "other"]),
+            fmt(row_add, row_del)
         }
 
-        print "| 包目录 | 业务 | 测试 | 文档 | 其它 | 合计 |"
-        print "| :--- | ---: | ---: | ---: | ---: | ---: |"
-        for (i = 1; i <= dir_count; i++) {
-          d = dir_list[i]
-          d_add = dir_add[d, "biz"] + dir_add[d, "test"] + dir_add[d, "doc"] + dir_add[d, "other"]
-          d_del = dir_del[d, "biz"] + dir_del[d, "test"] + dir_del[d, "doc"] + dir_del[d, "other"]
-          printf "| %s | %s | %s | %s | %s | %s |\n",
-            d,
-            fmt(dir_add[d, "biz"], dir_del[d, "biz"]),
-            fmt(dir_add[d, "test"], dir_del[d, "test"]),
-            fmt(dir_add[d, "doc"], dir_del[d, "doc"]),
-            fmt(dir_add[d, "other"], dir_del[d, "other"]),
-            fmt(d_add, d_del)
+        grand_add = tot_add["biz"] + tot_add["test"] + tot_add["doc"] + tot_add["other"]
+        grand_del = tot_del["biz"] + tot_del["test"] + tot_del["doc"] + tot_del["other"]
+        printf "| **合计** | **%s** | **%s** | **%s** | **%s** | **%s** |\n",
+          fmt(tot_add["biz"], tot_del["biz"]),
+          fmt(tot_add["test"], tot_del["test"]),
+          fmt(tot_add["doc"], tot_del["doc"]),
+          fmt(tot_add["other"], tot_del["other"]),
+          fmt(grand_add, grand_del)
+
+        print ""
+        print "### 按 Go 包目录统计"
+        print ""
+        if (dir_count == 0) {
+          print "本次变更无 Go 包目录改动。"
+        } else {
+          for (i = 2; i <= dir_count; i++) {
+            key = dir_list[i]
+            j = i - 1
+            while (j >= 1 && dir_list[j] > key) {
+              dir_list[j + 1] = dir_list[j]
+              j--
+            }
+            dir_list[j + 1] = key
+          }
+
+          print "| 包目录 | 业务 | 测试 | 文档 | 其它 | 合计 |"
+          print "| :--- | ---: | ---: | ---: | ---: | ---: |"
+          for (i = 1; i <= dir_count; i++) {
+            d = dir_list[i]
+            d_add = dir_add[d, "biz"] + dir_add[d, "test"] + dir_add[d, "doc"] + dir_add[d, "other"]
+            d_del = dir_del[d, "biz"] + dir_del[d, "test"] + dir_del[d, "doc"] + dir_del[d, "other"]
+            printf "| %s | %s | %s | %s | %s | %s |\n",
+              d,
+              fmt(dir_add[d, "biz"], dir_del[d, "biz"]),
+              fmt(dir_add[d, "test"], dir_del[d, "test"]),
+              fmt(dir_add[d, "doc"], dir_del[d, "doc"]),
+              fmt(dir_add[d, "other"], dir_del[d, "other"]),
+              fmt(d_add, d_del)
+          }
+        }
+      } else {
+        for (j = 1; j <= 4; j++) {
+          c = cat_order[j]
+          if (tot_add[c] + tot_del[c] > 0) mod_vis[c] = 1
+        }
+
+        active_mod_count = 0
+        for (i = 1; i <= mod_count; i++) {
+          m = mod_list[i]
+          row_change = 0
+          for (j = 1; j <= 4; j++) {
+            c = cat_order[j]
+            row_change += mod_add[m, c] + mod_del[m, c]
+          }
+          if (row_change > 0) {
+            active_mod_count++
+            active_mods[active_mod_count] = m
+          }
+        }
+
+        for (i = 2; i <= active_mod_count; i++) {
+          key = active_mods[i]
+          j = i - 1
+          while (j >= 1 && mod_before(key, active_mods[j])) {
+            active_mods[j + 1] = active_mods[j]
+            j--
+          }
+          active_mods[j + 1] = key
+        }
+
+        print_table_header("模块", mod_vis)
+        for (i = 1; i <= active_mod_count; i++) {
+          m = active_mods[i]
+          k = 0
+          for (j = 1; j <= 4; j++) {
+            c = cat_order[j]
+            if (!mod_vis[c]) continue
+            k++
+            cells[k] = fmt_change(mod_add[m, c], mod_del[m, c])
+            k++
+            cells[k] = fmt_net(mod_add[m, c], mod_del[m, c])
+          }
+          print build_row(m, cells, k)
+        }
+
+        k = 0
+        for (j = 1; j <= 4; j++) {
+          c = cat_order[j]
+          if (!mod_vis[c]) continue
+          k++
+          cells[k] = fmt_change(tot_add[c], tot_del[c])
+          k++
+          cells[k] = fmt_net(tot_add[c], tot_del[c])
+        }
+        print build_row("合计", cells, k)
+
+        print ""
+        print "### 按 Go 包目录统计"
+        print ""
+        if (dir_count == 0) {
+          print "本次变更无 Go 包目录改动。"
+        } else {
+          for (j = 1; j <= 4; j++) {
+            c = cat_order[j]
+            pkg_tot_add[c] = 0
+            pkg_tot_del[c] = 0
+          }
+          for (i = 1; i <= dir_count; i++) {
+            d = dir_list[i]
+            for (j = 1; j <= 4; j++) {
+              c = cat_order[j]
+              pkg_tot_add[c] += dir_add[d, c]
+              pkg_tot_del[c] += dir_del[d, c]
+            }
+          }
+          for (j = 1; j <= 4; j++) {
+            c = cat_order[j]
+            if (pkg_tot_add[c] + pkg_tot_del[c] > 0) dir_vis[c] = 1
+          }
+
+          for (i = 2; i <= dir_count; i++) {
+            key = dir_list[i]
+            j = i - 1
+            while (j >= 1 && dir_before(key, dir_list[j])) {
+              dir_list[j + 1] = dir_list[j]
+              j--
+            }
+            dir_list[j + 1] = key
+          }
+
+          print_table_header("包目录", dir_vis)
+          for (i = 1; i <= dir_count; i++) {
+            d = dir_list[i]
+            k = 0
+            for (j = 1; j <= 4; j++) {
+              c = cat_order[j]
+              if (!dir_vis[c]) continue
+              k++
+              cells[k] = fmt_change(dir_add[d, c], dir_del[d, c])
+              k++
+              cells[k] = fmt_net(dir_add[d, c], dir_del[d, c])
+            }
+            print build_row(d, cells, k)
+          }
+
+          k = 0
+          for (j = 1; j <= 4; j++) {
+            c = cat_order[j]
+            if (!dir_vis[c]) continue
+            k++
+            cells[k] = fmt_change(pkg_tot_add[c], pkg_tot_del[c])
+            k++
+            cells[k] = fmt_net(pkg_tot_add[c], pkg_tot_del[c])
+          }
+          print build_row("合计", cells, k)
         }
       }
 
