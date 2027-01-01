@@ -2,20 +2,6 @@ package engine
 
 // 跨内核与内置工具集共享的协议常量，消除隐式魔术字符串。
 const (
-	// ToolMemoryRead 是读取一篇或多篇记忆文档的内置工具名。
-	ToolMemoryRead = "memory__read"
-	// ToolMemoryWrite 是创建或覆盖记忆文档的内置工具名。
-	ToolMemoryWrite = "memory__write"
-	// ToolMemoryEdit 是精确替换记忆文档片段的内置工具名。
-	ToolMemoryEdit = "memory__edit"
-	// ToolMemoryAppend 是向记忆文档末尾追加内容的内置工具名。
-	ToolMemoryAppend = "memory__append"
-	// ToolMemorySearch 是按关键词检索记忆文档的内置工具名。
-	ToolMemorySearch = "memory__search"
-	// ToolMemoryList 是列出所有记忆文档名的内置工具名。
-	ToolMemoryList = "memory__list"
-	// ToolMemoryDelete 是删除指定记忆文档的内置工具名。
-	ToolMemoryDelete = "memory__delete"
 	// ToolTodoCreate 是创建待办条目的内置工具名。
 	ToolTodoCreate = "todo__create"
 	// ToolTodoUpdate 是更新待办条目的内置工具名。
