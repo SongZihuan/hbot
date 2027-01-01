@@ -152,7 +152,14 @@ func (a *App) Start(ctx context.Context) error {
 	a.mu.Unlock()
 
 	for _, bc := range a.cfg.Bots {
-		if err := a.launchBot(ctx, bc); err != nil {
+		a.opMu.Lock()
+		err := a.launchBot(ctx, bc)
+		running := a.mgr.IsRunning(bc.ID)
+		a.opMu.Unlock()
+		if err != nil && running {
+			// 并发的 StartBot 可能已经把该 Bot 拉起；不要覆盖成 failed。
+			a.clearBotFailure(bc.ID)
+		} else if err != nil {
 			a.recordBotFailure(bc.ID, err)
 		}
 	}
@@ -223,7 +230,14 @@ func (a *App) StartBot(id string) error {
 	if err != nil {
 		return err
 	}
-	if a.mgr.IsRunning(id) {
+	a.opMu.Lock()
+	defer a.opMu.Unlock()
+	return a.startBotLocked(bc)
+}
+
+// startBotLocked 在已持有 [App.opMu] 时启动单个 Bot。
+func (a *App) startBotLocked(bc config.BotConfig) error {
+	if a.mgr.IsRunning(bc.ID) {
 		return nil
 	}
 	a.mu.Lock()
@@ -236,10 +250,13 @@ func (a *App) StartBot(id string) error {
 	if runCtx == nil {
 		runCtx = context.Background()
 	}
-	// Clear any stale stopped/errored entry before re-registering.
-	_ = a.mgr.Stop(id)
+	_ = a.mgr.Stop(bc.ID)
 
 	if err := a.launchBot(runCtx, bc); err != nil {
+		if a.mgr.IsRunning(bc.ID) {
+			a.clearBotFailure(bc.ID)
+			return nil
+		}
 		a.recordBotFailure(bc.ID, err)
 		return err
 	}
@@ -251,16 +268,21 @@ func (a *App) StopBot(id string) error {
 	if _, err := a.lookupBotConfig(id); err != nil {
 		return err
 	}
+	a.opMu.Lock()
+	defer a.opMu.Unlock()
 	return a.mgr.Stop(id)
 }
 
 // RestartBot stops a single bot and starts a fresh instance with latest secrets.
 func (a *App) RestartBot(id string) error {
-	if _, err := a.lookupBotConfig(id); err != nil {
+	bc, err := a.lookupBotConfig(id)
+	if err != nil {
 		return err
 	}
+	a.opMu.Lock()
+	defer a.opMu.Unlock()
 	if err := a.mgr.Stop(id); err != nil {
 		return err
 	}
-	return a.StartBot(id)
+	return a.startBotLocked(bc)
 }

@@ -77,6 +77,44 @@ func TestStartAllowsEmptyBotList(t *testing.T) {
 	}
 }
 
+func TestStartKeepsBotStartedBeforeServerLoop(t *testing.T) {
+	home := t.TempDir()
+	cfgPath := filepath.Join(home, "config.yaml")
+	writeTestConfig(t, cfgPath, home, `
+bots:
+  - id: healthy
+    llm:
+      provider: openai
+      model: gpt-4o-mini
+`)
+	if err := SecretSet(home, cfgPath, "healthy", "llm", "sk-test-healthy"); err != nil {
+		t.Fatalf("SecretSet: %v", err)
+	}
+
+	a, err := New(RunOptions{HomeDir: home, ConfigPath: cfgPath, LogWriter: io.Discard})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = a.Stop() }()
+
+	if err := a.StartBot("healthy"); err != nil {
+		t.Fatalf("StartBot before App.Start: %v", err)
+	}
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if got := botsByID(a.ListBots())["healthy"]; got.State != "running" {
+		t.Fatalf("expected healthy running after overlapping start, got %+v", got)
+	}
+	if err := a.StopBot("healthy"); err != nil {
+		t.Fatalf("StopBot: %v", err)
+	}
+	got := botsByID(a.ListBots())["healthy"]
+	if got.State == "failed" || strings.TrimSpace(got.LastError) != "" {
+		t.Fatalf("stopped healthy bot must not keep a stale failed mark, got %+v", got)
+	}
+}
+
 func TestStartMarksTelegramChannelFailure(t *testing.T) {
 	tg := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/getMe") {
