@@ -1,15 +1,16 @@
-package store
+package store_test
 
 import (
 	"context"
 	"testing"
 
 	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
+	"github.com/SongZihuan/hbot/botcore/store"
 )
 
 func TestCreateTodoDoesNotOverwrite(t *testing.T) {
 	ctx := context.Background()
-	s, err := Open("bot-1", t.TempDir())
+	s, err := store.Open("bot-1", t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

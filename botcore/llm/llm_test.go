@@ -1,24 +1,28 @@
-package llm
+package llm_test
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"log/slog"
 	"net/http"
-	"strings"
+	"net/http/httptest"
 	"testing"
 	"time"
 
 	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
+	"github.com/SongZihuan/hbot/botcore/llm"
 )
 
+// testInjector 在 HTTP 传输边界注入固定测试鉴权头。
 type testInjector struct {
+	// header 是要注入的 HTTP 请求头名称。
 	header string
-	value  string
+	// value 是要注入的 HTTP 请求头取值。
+	value string
 }
 
+// RoundTripper 包装底层 RoundTripper，在克隆请求上设置测试鉴权头。
 func (i testInjector) RoundTripper(base http.RoundTripper) http.RoundTripper {
 	if base == nil {
 		base = http.DefaultTransport
@@ -30,29 +34,34 @@ func (i testInjector) RoundTripper(base http.RoundTripper) http.RoundTripper {
 	})
 }
 
+// rtFunc 把普通函数适配为 [http.RoundTripper]。
 type rtFunc func(*http.Request) (*http.Response, error)
 
+// RoundTrip 调用底层函数完成一次 HTTP 往返。
 func (f rtFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-func mockHTTPClient(fn func(req *http.Request) (int, string)) *http.Client {
-	return &http.Client{
-		Transport: rtFunc(func(req *http.Request) (*http.Response, error) {
-			status, body := fn(req)
-			return &http.Response{
-				StatusCode: status,
-				Header:     http.Header{"Content-Type": []string{"application/json"}},
-				Body:       io.NopCloser(strings.NewReader(body)),
-				Request:    req,
-			}, nil
-		}),
-	}
+// newJSONTestServer 启动返回固定 JSON 响应的 HTTPS httptest 假服务并记录请求回调。
+//
+// 使用 TLS 是因为 openai-go/v4 的 WithUnsafeAllowHTTP 在明文回环 HTTP 下会绕过自定义 Transport，
+// 导致无法验证 [llm.AuthInjector] 注入；HTTPS 会保留 [httptest.Server.Client] 及其 Transport 包装链。
+func newJSONTestServer(t *testing.T, body string, onRequest func(*http.Request)) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if onRequest != nil {
+			onRequest(r)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	return srv
 }
 
 func TestOpenAIChatCompletionsAdapter(t *testing.T) {
 	cases := []struct {
 		name          string
 		body          string
-		injector      AuthInjector
+		injector      llm.AuthInjector
 		wantAuth      string
 		req           llmcontract.ThinkRequest
 		wantContent   string
@@ -119,17 +128,16 @@ func TestOpenAIChatCompletionsAdapter(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var gotAuth string
-			hc := mockHTTPClient(func(r *http.Request) (int, string) {
+			srv := newJSONTestServer(t, tc.body, func(r *http.Request) {
 				gotAuth = r.Header.Get("Authorization")
-				return http.StatusOK, tc.body
 			})
 
-			m, err := NewModel(Config{
+			m, err := llm.NewModel(llm.Config{
 				Provider:     "openai",
 				Model:        "gpt-4o-mini",
-				BaseURL:      "https://openai.test/v1",
-				WireMode:     WireModeChatCompletions,
-				HTTPClient:   hc,
+				BaseURL:      srv.URL,
+				WireMode:     llm.WireModeChatCompletions,
+				HTTPClient:   srv.Client(),
 				AuthInjector: tc.injector,
 			})
 			if err != nil {
@@ -155,7 +163,7 @@ func TestOpenAIChatCompletionsAdapter(t *testing.T) {
 func TestAnthropicAdapter(t *testing.T) {
 	cases := []struct {
 		name           string
-		cfg            Config
+		cfg            llm.Config
 		authHeader     string
 		wantAuth       string
 		body           string
@@ -168,10 +176,9 @@ func TestAnthropicAdapter(t *testing.T) {
 	}{
 		{
 			name: "anthropic",
-			cfg: Config{
+			cfg: llm.Config{
 				Provider:     "anthropic",
 				Model:        "claude-sonnet-4-20250514",
-				BaseURL:      "https://anthropic.test",
 				AuthInjector: testInjector{header: "X-Api-Key", value: "sk-ant-vault"},
 			},
 			authHeader: "X-Api-Key",
@@ -200,11 +207,10 @@ func TestAnthropicAdapter(t *testing.T) {
 		},
 		{
 			name: "openai_responses",
-			cfg: Config{
+			cfg: llm.Config{
 				Provider: "openai",
 				Model:    "gpt-4o-mini",
-				BaseURL:  "https://openai.test/v1",
-				WireMode: WireModeResponses,
+				WireMode: llm.WireModeResponses,
 			},
 			body: `{
 				"id":"resp_1",
@@ -228,16 +234,16 @@ func TestAnthropicAdapter(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var gotKey string
-			hc := mockHTTPClient(func(r *http.Request) (int, string) {
+			srv := newJSONTestServer(t, tc.body, func(r *http.Request) {
 				if tc.authHeader != "" {
 					gotKey = r.Header.Get(tc.authHeader)
 				}
-				return http.StatusOK, tc.body
 			})
 			cfg := tc.cfg
-			cfg.HTTPClient = hc
+			cfg.BaseURL = srv.URL
+			cfg.HTTPClient = srv.Client()
 
-			m, err := NewModel(cfg)
+			m, err := llm.NewModel(cfg)
 			if err != nil {
 				t.Fatalf("NewModel: %v", err)
 			}
@@ -255,7 +261,7 @@ func TestAnthropicAdapter(t *testing.T) {
 				t.Fatalf("unexpected reasoning: %+v", resp)
 			}
 			if len(resp.ToolCalls) != 1 || resp.ToolCalls[0].ID != tc.wantToolCallID {
-				t.Fatalf("unexpected tool calls: %+v", resp)
+				t.Fatalf("unexpected tool calls: %+v", resp.ToolCalls)
 			}
 			if tc.wantStopReason != "" && resp.StopReason != tc.wantStopReason {
 				t.Fatalf("unexpected stop reason: %+v", resp)
@@ -267,38 +273,26 @@ func TestAnthropicAdapter(t *testing.T) {
 	}
 }
 
-func TestIsLoopbackHTTP(t *testing.T) {
-	cases := []struct {
-		url  string
-		want bool
-	}{
-		{"http://127.0.0.1:8080/v1", true},
-		{"http://localhost:11434/v1", true},
-		{"http://[::1]:8080/v1", true},
-		{"http://api.example.com/v1", false},
-		{"https://api.deepseek.com", false},
-		{"https://127.0.0.1:8443/v1", false},
-	}
-	for _, tc := range cases {
-		if got := isLoopbackHTTP(tc.url); got != tc.want {
-			t.Fatalf("isLoopbackHTTP(%q) = %v, want %v", tc.url, got, tc.want)
-		}
-	}
-}
-
+// stubModel 是用于测试 [llm.WithGuard] 装饰器的桩模型实现。
 type stubModel struct {
+	// fn 处理单次模型调用并返回预设响应或错误。
 	fn func(context.Context, llmcontract.ThinkRequest) (*llmcontract.ThinkResponse, error)
 }
 
+// Generate 转发请求给预设回调函数。
 func (m stubModel) Generate(ctx context.Context, req llmcontract.ThinkRequest) (*llmcontract.ThinkResponse, error) {
 	return m.fn(ctx, req)
 }
 
+// captureEventSink 记录测试期间收到的运行事件名称与属性。
 type captureEventSink struct {
+	// events 按接收顺序保存事件名。
 	events []string
-	attrs  [][]slog.Attr
+	// attrs 保存与 events 一一对应的事件属性切片。
+	attrs [][]slog.Attr
 }
 
+// Emit 追加一条事件记录。
 func (s *captureEventSink) Emit(event string, attrs ...slog.Attr) {
 	s.events = append(s.events, event)
 	s.attrs = append(s.attrs, attrs)
@@ -317,7 +311,7 @@ func TestWithGuardEmitsRoundIDFromRequest(t *testing.T) {
 		return &llmcontract.ThinkResponse{Content: "ok"}, nil
 	}}
 	sink := &captureEventSink{}
-	m := WithGuard(base, GuardConfig{MaxRetries: 1, RetryDelay: time.Millisecond, Events: sink})
+	m := llm.WithGuard(base, llm.GuardConfig{MaxRetries: 1, RetryDelay: time.Millisecond, Events: sink})
 	resp, err := m.Generate(context.Background(), llmcontract.ThinkRequest{RoundID: "round-42"})
 	if err != nil || resp.Content != "ok" {
 		t.Fatalf("Generate: resp=%+v err=%v", resp, err)

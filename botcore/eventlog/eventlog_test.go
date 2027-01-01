@@ -1,4 +1,4 @@
-package eventlog
+package eventlog_test
 
 import (
 	"bytes"
@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/SongZihuan/hbot/botcore/eventlog"
 )
 
 func TestLoggerWritesRedactedJSONLAndDoesNotTouchStateDB(t *testing.T) {
@@ -28,10 +30,10 @@ func TestLoggerWritesRedactedJSONLAndDoesNotTouchStateDB(t *testing.T) {
 			checkFields:  true,
 			attrs: func(secret string) []slog.Attr {
 				return []slog.Attr{
-					slog.String(FieldRoundID, "r1"),
-					slog.String(FieldToolCallID, "c1"),
-					slog.String(FieldToolName, "echo"),
-					slog.String(FieldArguments, `{"token":"`+secret+`"}`),
+					slog.String(eventlog.FieldRoundID, "r1"),
+					slog.String(eventlog.FieldToolCallID, "c1"),
+					slog.String(eventlog.FieldToolName, "echo"),
+					slog.String(eventlog.FieldArguments, `{"token":"`+secret+`"}`),
 				}
 			},
 		},
@@ -41,8 +43,8 @@ func TestLoggerWritesRedactedJSONLAndDoesNotTouchStateDB(t *testing.T) {
 			escaped: `tok\"en-value`,
 			attrs: func(secret string) []slog.Attr {
 				return []slog.Attr{
-					slog.Any(FieldArguments, map[string]string{"token": secret}),
-					slog.String(FieldContent, `{"token":"tok\"en-value"}`),
+					slog.Any(eventlog.FieldArguments, map[string]string{"token": secret}),
+					slog.String(eventlog.FieldContent, `{"token":"tok\"en-value"}`),
 				}
 			},
 		},
@@ -58,7 +60,7 @@ func TestLoggerWritesRedactedJSONLAndDoesNotTouchStateDB(t *testing.T) {
 				}
 			}
 
-			lg, err := Open(Options{
+			lg, err := eventlog.Open(eventlog.Options{
 				BotID:      "bot-a",
 				DataDir:    dataDir,
 				RetainDays: 30,
@@ -70,12 +72,12 @@ func TestLoggerWritesRedactedJSONLAndDoesNotTouchStateDB(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = lg.Close() })
 
-			lg.Emit(EventToolCall, tc.attrs(tc.secret)...)
+			lg.Emit(eventlog.EventToolCall, tc.attrs(tc.secret)...)
 			if err := lg.Close(); err != nil {
 				t.Fatalf("Close: %v", err)
 			}
 
-			raw, err := os.ReadFile(filepath.Join(dataDir, DirName, "2027-01-01.jsonl"))
+			raw, err := os.ReadFile(filepath.Join(dataDir, eventlog.DirName, "2027-01-01.jsonl"))
 			if err != nil {
 				t.Fatalf("read event file: %v", err)
 			}
@@ -87,10 +89,10 @@ func TestLoggerWritesRedactedJSONLAndDoesNotTouchStateDB(t *testing.T) {
 				t.Fatalf("json: %v body=%s", err, raw)
 			}
 			if tc.checkFields {
-				if rec[FieldEvent] != EventToolCall || rec[FieldBotID] != "bot-a" || rec[FieldRoundID] != "r1" {
+				if rec[eventlog.FieldEvent] != eventlog.EventToolCall || rec[eventlog.FieldBotID] != "bot-a" || rec[eventlog.FieldRoundID] != "r1" {
 					t.Fatalf("unexpected record: %#v", rec)
 				}
-				if rec[FieldTime] == nil {
+				if rec[eventlog.FieldTime] == nil {
 					t.Fatal("missing time field")
 				}
 			}

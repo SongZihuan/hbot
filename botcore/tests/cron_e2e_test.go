@@ -1,20 +1,13 @@
 package tests
 
 import (
-	"context"
-	"database/sql"
 	"encoding/json"
-	"net/http"
-	"net/http/httptest"
-	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/SongZihuan/hbot/botcore"
-	_ "modernc.org/sqlite"
 )
 
 func TestBotCoreE2ECronScheduleDeferWakeAndRestart(t *testing.T) {
@@ -29,14 +22,7 @@ func TestBotCoreE2ECronScheduleDeferWakeAndRestart(t *testing.T) {
 	var customWakeCount int
 	var cancelledFired bool
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			Messages []struct {
-				Role    string `json:"role"`
-				Content string `json:"content"`
-			} `json:"messages"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
+	srv := newMockLLMServer(t, func(req chatCompletionRequest) map[string]any {
 		mu.Lock()
 		defer mu.Unlock()
 		last := req.Messages[len(req.Messages)-1]
@@ -47,22 +33,10 @@ func TestBotCoreE2ECronScheduleDeferWakeAndRestart(t *testing.T) {
 			scheduled = true
 			deferArgs, _ := json.Marshal(map[string]string{"id": ids[0], "after": "350ms", "reason": "deferred-after-restart"})
 			tcs = []map[string]any{
-				{
-					"id": "d1", "type": "function",
-					"function": map[string]any{"name": "todo__defer", "arguments": string(deferArgs)},
-				},
-				{
-					"id": "c1", "type": "function",
-					"function": map[string]any{"name": "cron__schedule", "arguments": `{"id":"keep-cron","after":"350ms","reason":"custom-cron-wakeup"}`},
-				},
-				{
-					"id": "c2", "type": "function",
-					"function": map[string]any{"name": "cron__schedule", "arguments": `{"id":"drop-cron","after":"300ms","reason":"should-cancel"}`},
-				},
-				{
-					"id": "c3", "type": "function",
-					"function": map[string]any{"name": "cron__cancel", "arguments": `{"id":"drop-cron"}`},
-				},
+				toolCallParam("d1", "todo__defer", string(deferArgs)),
+				toolCallParam("c1", "cron__schedule", `{"id":"keep-cron","after":"350ms","reason":"custom-cron-wakeup"}`),
+				toolCallParam("c2", "cron__schedule", `{"id":"drop-cron","after":"300ms","reason":"should-cancel"}`),
+				toolCallParam("c3", "cron__cancel", `{"id":"drop-cron"}`),
 			}
 		} else {
 			if strings.Contains(last.Content, "deferred-after-restart") {
@@ -74,70 +48,27 @@ func TestBotCoreE2ECronScheduleDeferWakeAndRestart(t *testing.T) {
 			if strings.Contains(last.Content, "should-cancel") {
 				cancelledFired = true
 			}
-			for i, id := range ids {
-				arg, _ := json.Marshal(map[string]string{"id": id})
-				tcs = append(tcs, map[string]any{
-					"id": "ack-" + strconv.Itoa(step) + "-" + strconv.Itoa(i), "type": "function",
-					"function": map[string]any{"name": "todo__complete", "arguments": string(arg)},
-				})
-			}
+			tcs = append(tcs, completeTodoCalls("ack-"+string(rune('0'+step)), ids, "")...)
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"id": "cmpl", "object": "chat.completion", "created": step, "model": "test-model",
-			"choices": []map[string]any{{
-				"index": 0, "finish_reason": "tool_calls",
-				"message": map[string]any{"role": "assistant", "content": "", "tool_calls": tcs},
-			}},
-			"usage": map[string]any{"prompt_tokens": 2, "completion_tokens": 2, "total_tokens": 4},
-		})
-	}))
-	defer srv.Close()
+		return chatCompletionResp("cmpl", step, "", "", tcs, nil)
+	})
 
 	cfg := botcore.Config{
 		BotID:        "cron-e2e",
 		DataDir:      dir,
 		PollInterval: 20 * time.Millisecond,
 		PollWaitSec:  1,
-		LLM: botcore.LLMConfig{
-			Provider: "openai", Model: "test-model", BaseURL: srv.URL,
-			WireMode: "chat_completions", HTTPClient: srv.Client(),
-		},
+		LLM:          newTestLLMConfig(srv),
 	}
 
 	// 第 1 次运行：完成 todo__defer、cron__schedule 与 cron__cancel 后立即退出重启。
-	ctx1, cancel1 := context.WithCancel(context.Background())
-	inst1, err := botcore.New(cfg, botcore.WithEmbeddedMCP("work", workMock))
-	if err != nil {
-		t.Fatalf("New 1: %v", err)
-	}
-	errCh1 := make(chan error, 1)
-	go func() { errCh1 <- inst1.Run(ctx1) }()
-	var (
-		stopOnce sync.Once
-		runErr1  error
-	)
-	stop1 := func() error {
-		stopOnce.Do(func() {
-			cancel1()
-			runErr1 = <-errCh1
-			if err := inst1.Close(); err != nil && runErr1 == nil {
-				runErr1 = err
-			}
-		})
-		return runErr1
-	}
-	t.Cleanup(func() { _ = stop1() })
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
+	stop1 := startBotInstance(t, cfg, botcore.WithEmbeddedMCP("work", workMock))
+	waitUntil(t, 2*time.Second, "cron schedule and defer request issued", func() bool {
 		mu.Lock()
 		ok := scheduled
 		mu.Unlock()
-		if ok {
-			break
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
+		return ok
+	})
 	waitCronStatus(t, dir, "keep-cron", "pending", 2*time.Second)
 	waitCronStatus(t, dir, "drop-cron", "cancelled", 2*time.Second)
 	if err := stop1(); err != nil {
@@ -145,30 +76,16 @@ func TestBotCoreE2ECronScheduleDeferWakeAndRestart(t *testing.T) {
 	}
 
 	// 第 2 次启动：主循环先睡眠，到点后由引擎 cron 唤醒且每条只产生 1 条待办。
-	ctx2, cancel2 := context.WithCancel(context.Background())
-	inst2, err := botcore.New(cfg, botcore.WithEmbeddedMCP("work", workMock))
-	if err != nil {
-		t.Fatalf("New 2: %v", err)
-	}
-	errCh2 := make(chan error, 1)
-	go func() { errCh2 <- inst2.Run(ctx2) }()
-	deadline = time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
+	stop2 := startBotInstance(t, cfg, botcore.WithEmbeddedMCP("work", workMock))
+	waitUntil(t, 3*time.Second, "deferred and custom cron wakeups fired after restart", func() bool {
 		mu.Lock()
 		ok := deferredWakeCount >= 1 && customWakeCount >= 1
 		mu.Unlock()
-		if ok {
-			break
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
-	time.Sleep(150 * time.Millisecond)
-	cancel2()
-	if err := <-errCh2; err != nil {
+		return ok
+	})
+	waitEnsureNotHappened(150*time.Millisecond, "确认取消的定时未触发且无重复唤醒")
+	if err := stop2(); err != nil {
 		t.Fatalf("Run 2: %v", err)
-	}
-	if err := inst2.Close(); err != nil {
-		t.Fatalf("Close 2: %v", err)
 	}
 
 	mu.Lock()
@@ -179,24 +96,4 @@ func TestBotCoreE2ECronScheduleDeferWakeAndRestart(t *testing.T) {
 	if cancelledFired {
 		t.Fatal("cancelled cron entry must never fire")
 	}
-}
-
-// waitCronStatus 等到 state.db 中指定 cron 条目达到目标状态，避免在工具尚未落盘时取消主循环。
-func waitCronStatus(t *testing.T, dir, id, status string, timeout time.Duration) {
-	t.Helper()
-	db, err := sql.Open("sqlite", filepath.Join(dir, "state.db"))
-	if err != nil {
-		t.Fatalf("open state.db: %v", err)
-	}
-	defer func() { _ = db.Close() }()
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		var got string
-		err := db.QueryRow(`SELECT status FROM cron_jobs WHERE id = ?`, id).Scan(&got)
-		if err == nil && got == status {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatalf("cron %s did not reach status %s", id, status)
 }

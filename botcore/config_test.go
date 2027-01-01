@@ -70,3 +70,50 @@ func TestInvalidConfigWrappedAsRootSentinel(t *testing.T) {
 		}
 	})
 }
+
+func TestTimeoutPolicyValidationAndRegistrationErrors(t *testing.T) {
+	cases := []struct {
+		name   string
+		policy botcore.ToolTimeoutPolicy
+	}{
+		{"both zero", botcore.ToolTimeoutPolicy{DefaultForeground: 0, MaxForeground: 0, DefaultBackground: 0, MaxBackground: 0}},
+		{"fg negative one", botcore.ToolTimeoutPolicy{DefaultForeground: -1, MaxForeground: time.Second, DefaultBackground: time.Second, MaxBackground: time.Minute}},
+		{"max fg negative", botcore.ToolTimeoutPolicy{DefaultForeground: 0, MaxForeground: -time.Second, DefaultBackground: time.Second, MaxBackground: time.Minute}},
+		{"bg negative two", botcore.ToolTimeoutPolicy{DefaultForeground: time.Second, MaxForeground: time.Minute, DefaultBackground: -2, MaxBackground: -1}},
+		{"max bg negative two", botcore.ToolTimeoutPolicy{DefaultForeground: time.Second, MaxForeground: time.Minute, DefaultBackground: time.Second, MaxBackground: -2}},
+		{"fg exceeds max", botcore.ToolTimeoutPolicy{DefaultForeground: 2 * time.Second, MaxForeground: time.Second, DefaultBackground: 0, MaxBackground: 0}},
+		{"bg exceeds max", botcore.ToolTimeoutPolicy{DefaultForeground: time.Second, MaxForeground: time.Second, DefaultBackground: 2 * time.Second, MaxBackground: time.Second}},
+		{"bg unlimited exceeds finite max", botcore.ToolTimeoutPolicy{DefaultForeground: time.Second, MaxForeground: time.Second, DefaultBackground: botcore.BackgroundTimeoutUnlimited, MaxBackground: time.Minute}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := tc.policy
+			cfg := botcore.Config{
+				BotID:              "b-invalid",
+				DataDir:            t.TempDir(),
+				DefaultToolTimeout: &p,
+				LLM:                botcore.LLMConfig{Provider: "openai", Model: "gpt-4o-mini"},
+			}
+			if err := cfg.Validate(); !errors.Is(err, botcore.ErrInvalidConfig) {
+				t.Fatalf("Validate: expected ErrInvalidConfig for %s, got %v", tc.name, err)
+			}
+			if _, err := botcore.New(cfg); !errors.Is(err, botcore.ErrInvalidConfig) {
+				t.Fatalf("New: expected ErrInvalidConfig for %s, got %v", tc.name, err)
+			}
+		})
+	}
+
+	// MaxBackgroundJobs < 0 也在 Validate / New 时拒绝。
+	negCfg := botcore.Config{
+		BotID:             "b-neg-max",
+		DataDir:           t.TempDir(),
+		MaxBackgroundJobs: -1,
+		LLM:               botcore.LLMConfig{Provider: "openai", Model: "gpt-4o-mini"},
+	}
+	if err := negCfg.Validate(); !errors.Is(err, botcore.ErrInvalidConfig) {
+		t.Fatalf("Validate: expected ErrInvalidConfig for negative MaxBackgroundJobs, got %v", err)
+	}
+	if _, err := botcore.New(negCfg); !errors.Is(err, botcore.ErrInvalidConfig) {
+		t.Fatalf("New: expected ErrInvalidConfig for negative MaxBackgroundJobs, got %v", err)
+	}
+}

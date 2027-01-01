@@ -2,9 +2,6 @@ package tests
 
 import (
 	"context"
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,6 +18,8 @@ func TestBotCoreE2EUrgentThinkBackgroundHandoff(t *testing.T) {
 	slowStarted := make(chan struct{})
 	var startOnce sync.Once
 	releaseSlow := make(chan struct{})
+	var releaseSlowOnce sync.Once
+	releaseSlowFn := func() { releaseSlowOnce.Do(func() { close(releaseSlow) }) }
 	slowCancelled := make(chan struct{}, 1)
 	mcp.AddTool(workMock.srv, &mcp.Tool{Name: "slow_bg", Description: "slow background-capable tool"},
 		func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
@@ -41,15 +40,7 @@ func TestBotCoreE2EUrgentThinkBackgroundHandoff(t *testing.T) {
 	var mu sync.Mutex
 	var step int
 	var sawReceipt, sawUrgent, sawBGResult bool
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			Messages []struct {
-				Role       string `json:"role"`
-				Content    string `json:"content"`
-				ToolCallID string `json:"tool_call_id"`
-			} `json:"messages"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
+	srv := newMockLLMServer(t, func(req chatCompletionRequest) map[string]any {
 		mu.Lock()
 		defer mu.Unlock()
 		last := req.Messages[len(req.Messages)-1]
@@ -62,10 +53,7 @@ func TestBotCoreE2EUrgentThinkBackgroundHandoff(t *testing.T) {
 			}
 		}
 		if step == 1 && strings.Contains(last.Content, "start slow bg") {
-			tcs = append(tcs, map[string]any{
-				"id": "call-slow-bg", "type": "function",
-				"function": map[string]any{"name": "work__slow_bg", "arguments": `{}`},
-			})
+			tcs = append(tcs, toolCallParam("call-slow-bg", "work__slow_bg", `{}`))
 		} else {
 			if strings.Contains(last.Content, "urgent incoming") {
 				sawUrgent = true
@@ -73,110 +61,57 @@ func TestBotCoreE2EUrgentThinkBackgroundHandoff(t *testing.T) {
 			if strings.Contains(last.Content, "e2e-urgent-bg-done") {
 				sawBGResult = true
 			}
-			for i, id := range ids {
-				arg, _ := json.Marshal(map[string]string{"id": id})
-				tcs = append(tcs, map[string]any{
-					"id": "ack-" + strconv.Itoa(step) + "-" + strconv.Itoa(i), "type": "function",
-					"function": map[string]any{"name": "todo__complete", "arguments": string(arg)},
-				})
-			}
+			tcs = append(tcs, completeTodoCalls("ack-"+strconv.Itoa(step), ids, "")...)
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"id": "cmpl", "object": "chat.completion", "created": step, "model": "test-model",
-			"choices": []map[string]any{{
-				"index": 0, "finish_reason": "tool_calls",
-				"message": map[string]any{"role": "assistant", "content": "", "tool_calls": tcs},
-			}},
-			"usage": map[string]any{"prompt_tokens": 2, "completion_tokens": 2, "total_tokens": 4},
-		})
-	}))
-	defer srv.Close()
+		return chatCompletionResp("cmpl", step, "", "", tcs, nil)
+	})
 
-	cfg := botcore.Config{
+	stop := startBotInstance(t, botcore.Config{
 		BotID:         "urgent-bg-bot",
 		DataDir:       dir,
 		ActionTimeout: 10 * time.Second,
 		PollInterval:  20 * time.Millisecond,
 		PollWaitSec:   1,
-		LLM: botcore.LLMConfig{
-			Provider: "openai", Model: "test-model", BaseURL: srv.URL,
-			WireMode: "chat_completions", HTTPClient: srv.Client(),
-		},
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	inst, err := botcore.New(cfg, botcore.WithEmbeddedMCP("work", workMock))
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	errCh := make(chan error, 1)
-	go func() { errCh <- inst.Run(ctx) }()
+		LLM:           newTestLLMConfig(srv),
+	}, botcore.WithEmbeddedMCP("work", workMock))
+	// 后注册 cleanup（LIFO），保证任意失败退出时先放行 slow_bg 再停机。
+	t.Cleanup(releaseSlowFn)
 
 	select {
 	case <-slowStarted:
 	case <-time.After(3 * time.Second):
-		cancel()
-		if err := <-errCh; err != nil {
-			t.Errorf("Run: %v", err)
-		}
-		_ = inst.Close()
 		t.Fatal("work__slow_bg did not start")
 	}
 
 	workMock.push("evt-urgent", "task.event", "2", "urgent incoming")
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
+	waitUntil(t, 2*time.Second, "immediate handoff receipt and urgent handling", func() bool {
 		mu.Lock()
 		ok := sawReceipt && sawUrgent
 		mu.Unlock()
-		if ok {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+		return ok
+	})
 	mu.Lock()
 	if !sawReceipt || !sawUrgent {
 		mu.Unlock()
-		close(releaseSlow)
-		cancel()
-		if err := <-errCh; err != nil {
-			t.Errorf("Run: %v", err)
-		}
-		_ = inst.Close()
 		t.Fatalf("expected immediate handoff receipt and urgent handling (receipt=%v urgent=%v)", sawReceipt, sawUrgent)
 	}
 	mu.Unlock()
 
 	select {
 	case <-slowCancelled:
-		close(releaseSlow)
-		cancel()
-		if err := <-errCh; err != nil {
-			t.Errorf("Run: %v", err)
-		}
-		_ = inst.Close()
 		t.Fatal("background-capable tool should not be cancelled on urgent handoff")
 	default:
 	}
 
-	close(releaseSlow)
-	deadline = time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
+	releaseSlowFn()
+	waitUntil(t, 3*time.Second, "background job completion result after urgent handoff", func() bool {
 		mu.Lock()
 		ok := sawBGResult
 		mu.Unlock()
-		if ok {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	cancel()
-	if err := <-errCh; err != nil {
+		return ok
+	})
+	if err := stop(); err != nil {
 		t.Fatalf("Run: %v", err)
-	}
-	if err := inst.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
 	}
 	mu.Lock()
 	defer mu.Unlock()
@@ -193,7 +128,6 @@ func TestBotCoreE2EUrgentThinkCancelUnresponsiveForegroundOnly(t *testing.T) {
 	unblock := make(chan struct{})
 	var unblockOnce sync.Once
 	releaseUnblock := func() { unblockOnce.Do(func() { close(unblock) }) }
-	defer releaseUnblock()
 	mcp.AddTool(workMock.srv, &mcp.Tool{Name: "stuck_fg", Description: "ignores cancel"},
 		func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
 			startOnce.Do(func() { close(started) })
@@ -206,15 +140,7 @@ func TestBotCoreE2EUrgentThinkCancelUnresponsiveForegroundOnly(t *testing.T) {
 	var mu sync.Mutex
 	var step int
 	var sawUncertain, sawUrgent, sawLate bool
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			Messages []struct {
-				Role       string `json:"role"`
-				Content    string `json:"content"`
-				ToolCallID string `json:"tool_call_id"`
-			} `json:"messages"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
+	srv := newMockLLMServer(t, func(req chatCompletionRequest) map[string]any {
 		mu.Lock()
 		defer mu.Unlock()
 		last := req.Messages[len(req.Messages)-1]
@@ -230,98 +156,52 @@ func TestBotCoreE2EUrgentThinkCancelUnresponsiveForegroundOnly(t *testing.T) {
 			}
 		}
 		if step == 1 && strings.Contains(last.Content, "run stuck fg") {
-			tcs = append(tcs, map[string]any{
-				"id": "call-stuck", "type": "function",
-				"function": map[string]any{"name": "work__stuck_fg", "arguments": `{"background_timeout":"0"}`},
-			})
+			tcs = append(tcs, toolCallParam("call-stuck", "work__stuck_fg", `{"background_timeout":"0"}`))
 		} else {
 			if strings.Contains(last.Content, "urgent fg interrupt") {
 				sawUrgent = true
 			}
-			for i, id := range ids {
-				arg, _ := json.Marshal(map[string]string{"id": id})
-				tcs = append(tcs, map[string]any{
-					"id": "ack-" + strconv.Itoa(step) + "-" + strconv.Itoa(i), "type": "function",
-					"function": map[string]any{"name": "todo__complete", "arguments": string(arg)},
-				})
-			}
+			tcs = append(tcs, completeTodoCalls("ack-"+strconv.Itoa(step), ids, "")...)
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"id": "cmpl", "object": "chat.completion", "created": step, "model": "test-model",
-			"choices": []map[string]any{{
-				"index": 0, "finish_reason": "tool_calls",
-				"message": map[string]any{"role": "assistant", "content": "", "tool_calls": tcs},
-			}},
-			"usage": map[string]any{"prompt_tokens": 2, "completion_tokens": 2, "total_tokens": 4},
-		})
-	}))
-	defer srv.Close()
+		return chatCompletionResp("cmpl", step, "", "", tcs, nil)
+	})
 
-	cfg := botcore.Config{
+	stop := startBotInstance(t, botcore.Config{
 		BotID:         "urgent-fg-bot",
 		DataDir:       dir,
 		ActionTimeout: 10 * time.Second,
 		PollInterval:  20 * time.Millisecond,
 		PollWaitSec:   1,
-		LLM: botcore.LLMConfig{
-			Provider: "openai", Model: "test-model", BaseURL: srv.URL,
-			WireMode: "chat_completions", HTTPClient: srv.Client(),
-		},
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	inst, err := botcore.New(cfg, botcore.WithEmbeddedMCP("work", workMock))
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	errCh := make(chan error, 1)
-	go func() { errCh <- inst.Run(ctx) }()
+		LLM:           newTestLLMConfig(srv),
+	}, botcore.WithEmbeddedMCP("work", workMock))
+	// 后注册 cleanup（LIFO），保证任意失败退出时先放行 stuck_fg 再停机。
+	t.Cleanup(releaseUnblock)
 
 	select {
 	case <-started:
 	case <-time.After(3 * time.Second):
-		cancel()
-		if err := <-errCh; err != nil {
-			t.Errorf("Run: %v", err)
-		}
-		_ = inst.Close()
 		t.Fatal("work__stuck_fg did not start")
 	}
 
 	workMock.push("evt-urgent-fg", "task.event", "2", "urgent fg interrupt")
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
+	waitUntil(t, 2*time.Second, "engine cancels unresponsive tool and handles urgent event", func() bool {
 		mu.Lock()
 		ok := sawUncertain && sawUrgent
 		mu.Unlock()
-		if ok {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+		return ok
+	})
 	mu.Lock()
 	gotEarly := sawUncertain && sawUrgent
 	mu.Unlock()
 	if !gotEarly {
-		releaseUnblock()
-		cancel()
-		if err := <-errCh; err != nil {
-			t.Errorf("Run: %v", err)
-		}
-		_ = inst.Close()
 		t.Fatal("expected engine to cancel unresponsive tool and handle urgent event while tool remained blocked")
 	}
 	// 先释放阻塞的 MCP 服务端 handler，再等待引擎与嵌入式 MCP 连接关闭；
 	// 期间迟到结果不得泄漏进模型上下文。
 	releaseUnblock()
-	time.Sleep(50 * time.Millisecond)
-	cancel()
-	if err := <-errCh; err != nil {
+	waitEnsureNotHappened(50*time.Millisecond, "确认迟到工具返回值未泄漏进模型上下文")
+	if err := stop(); err != nil {
 		t.Fatalf("Run: %v", err)
-	}
-	if err := inst.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
 	}
 
 	mu.Lock()

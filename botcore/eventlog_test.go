@@ -1,18 +1,20 @@
-package botcore
+package botcore_test
 
 import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/SongZihuan/hbot/botcore"
 )
 
 func TestNewSkipsEventLogWhenDisabled(t *testing.T) {
 	dir := t.TempDir()
-	inst, err := New(Config{
+	inst, err := botcore.New(botcore.Config{
 		BotID:            "bot-a",
 		DataDir:          dir,
 		EventLogDisabled: true,
-		LLM:              LLMConfig{Provider: "openai", Model: "gpt-4o-mini"},
+		LLM:              botcore.LLMConfig{Provider: "openai", Model: "gpt-4o-mini"},
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -25,7 +27,7 @@ func TestNewSkipsEventLogWhenDisabled(t *testing.T) {
 }
 
 func TestEventLogRetainDaysSemantics(t *testing.T) {
-	cfg := Config{BotID: "bot-a", DataDir: t.TempDir(), LLM: LLMConfig{Provider: "openai", Model: "m"}}
+	cfg := botcore.Config{BotID: "bot-a", DataDir: t.TempDir(), LLM: botcore.LLMConfig{Provider: "openai", Model: "m"}}
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
 	}
