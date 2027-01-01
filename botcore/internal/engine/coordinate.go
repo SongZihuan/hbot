@@ -11,6 +11,7 @@ import (
 
 	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
 	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
+	"github.com/SongZihuan/hbot/botcore/timeline"
 )
 
 // todoCoordinatorToolset 在引擎协调层处理跨领域的 todo__* 工具调用，
@@ -204,17 +205,17 @@ func (e *Engine) buildThinkRequest(ctx context.Context, pending []storecontract.
 	if e.memory != nil {
 		memSnap = e.memory.ContextSnapshot(ctx)
 	}
-	built, err := e.timeline.build(ctx, thinkBuildInput{
-		pending:        pending,
-		reminded:       reminded,
-		memorySnapshot: memSnap,
+	built, err := e.timeline.Build(ctx, timeline.BuildInput{
+		Pending:        pending,
+		Reminded:       reminded,
+		MemorySnapshot: memSnap,
 	})
 	if err != nil {
 		return llmcontract.ThinkRequest{}, err
 	}
 	return llmcontract.ThinkRequest{
-		System:   built.system,
-		Messages: storeMessagesToLLM(built.messages),
+		System:   built.System,
+		Messages: storeMessagesToLLM(built.Messages),
 		Tools:    e.listTools(),
 	}, nil
 }

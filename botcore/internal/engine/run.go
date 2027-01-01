@@ -9,6 +9,7 @@ import (
 	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
 	mcpcontract "github.com/SongZihuan/hbot/botcore/common/mcp"
 	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
+	"github.com/SongZihuan/hbot/botcore/timeline"
 )
 
 const (
@@ -54,7 +55,7 @@ func (e *Engine) runLoop(ctx context.Context) error {
 			failCount = 0
 			prevWoken = nil
 			if !compactedIdle {
-				for _, summary := range e.timeline.compact(ctx, e.model) {
+				for _, summary := range e.timeline.Compact(ctx, e.model) {
 					e.emitCompact(summary)
 				}
 				compactedIdle = true
@@ -163,7 +164,7 @@ func (e *Engine) runStep(ctx context.Context, pending []storecontract.TodoItem, 
 		ToolCalls: resp.ToolCalls,
 		CreatedAt: time.Now().UTC(),
 	})
-	if err := e.timeline.commitThink(ctx, pending, assistantMsg); err != nil {
+	if err := e.timeline.CommitThink(ctx, pending, assistantMsg); err != nil {
 		return fmt.Errorf("commit think: %w", err)
 	}
 	e.commitRoundMessages(req.Messages)
@@ -173,11 +174,11 @@ func (e *Engine) runStep(ctx context.Context, pending []storecontract.TodoItem, 
 	return e.runToolCalls(ctx, resp.ToolCalls)
 }
 
-// wokenTodoIDs 收集本轮实际展示给模型的待办 ID 集合（最多 [maxPromptTodos] 条）。
+// wokenTodoIDs 收集本轮实际展示给模型的待办 ID 集合（最多 [timeline.MaxPromptTodos] 条）。
 //
 // 供主循环在下一轮结束检查时识别哪些被唤醒的待办仍既未完成也未挂 cron 延后。
 func wokenTodoIDs(pending []storecontract.TodoItem) map[string]struct{} {
-	limit := min(len(pending), maxPromptTodos)
+	limit := min(len(pending), timeline.MaxPromptTodos)
 	if limit == 0 {
 		return nil
 	}
@@ -248,7 +249,7 @@ func (e *Engine) runToolCalls(ctx context.Context, calls []llmcontract.ToolCall)
 			ToolResult: &res,
 			CreatedAt:  time.Now().UTC(),
 		})
-		if err := e.timeline.appendToolResult(ctx, toolMsg); err != nil {
+		if err := e.timeline.AppendToolResult(ctx, toolMsg); err != nil {
 			return fmt.Errorf("append tool result (%s): %w", tc.Name, err)
 		}
 	}
