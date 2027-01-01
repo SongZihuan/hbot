@@ -16,12 +16,6 @@ linters:
               desc: "telegram 禁止导入 botcore"
             - pkg: "github.com/SongZihuan/hbot/hbot"
               desc: "telegram 禁止导入 hbot"
-            - pkg: "github.com/SongZihuan/hbot/notes"
-              desc: "telegram 禁止导入平级起步模块 notes"
-            - pkg: "github.com/SongZihuan/hbot/workboard"
-              desc: "telegram 禁止导入平级起步模块 workboard"
-            - pkg: "github.com/SongZihuan/hbot/clock"
-              desc: "telegram 禁止导入平级起步模块 clock"
             - pkg: "github.com/SongZihuan/hbot/secret"
               desc: "telegram 禁止导入平级模块 secret"
             - pkg: "github.com/knadh/koanf"
@@ -43,8 +37,6 @@ linters:
             - "**/internal/service/*.go"
             - "**/internal/service/**/*.go"
           deny:
-            - pkg: "github.com/SongZihuan/hbot/telegram/internal/mcp"
-              desc: "service 核心实现禁止依赖 internal/mcp"
             - pkg: "github.com/SongZihuan/hbot/contract"
               desc: "service 核心实现禁止依赖 contract"
             - pkg: "github.com/modelcontextprotocol/go-sdk"
@@ -54,8 +46,6 @@ linters:
             - "**/internal/mcp/*.go"
             - "**/internal/mcp/**/*.go"
           deny:
-            - pkg: "github.com/SongZihuan/hbot/telegram/internal/service"
-              desc: "mcp 适配层禁止直接依赖 internal/service，请通过 Provider 接口解耦"
             - pkg: "github.com/go-telegram/bot"
               desc: "mcp 适配层禁止依赖 Telegram SDK"
     forbidigo:

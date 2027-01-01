@@ -3,10 +3,13 @@ HBOT_BIN := $(BIN_DIR)/hbot
 INSTALL_DIR ?= $(HOME)/.local/bin
 INSTALL_BIN := $(INSTALL_DIR)/hbot
 MODULES := contract botcore secret telegram irc hbot
+GO_ARCH_LINT_VERSION := v1.19.3
+GO_ARCH_LINT_BIN := $(BIN_DIR)/go-arch-lint-$(GO_ARCH_LINT_VERSION)
+ARCH_LINT_MODULES := botcore secret telegram irc hbot
 
 .PHONY: all build build-hbot build-contract build-botcore build-secret build-telegram build-irc \
 	test test-contract test-botcore test-secret test-telegram test-irc test-hbot \
-	lint lint-contract lint-botcore lint-secret lint-telegram lint-irc lint-hbot \
+	lint lint-arch lint-contract lint-botcore lint-secret lint-telegram lint-irc lint-hbot \
 	check sync install uninstall clean
 
 all: build
@@ -52,25 +55,38 @@ test-irc:
 test-hbot:
 	cd hbot && go test -race ./...
 
+$(GO_ARCH_LINT_BIN):
+	@mkdir -p "$(BIN_DIR)"
+	@tmp="$$(mktemp -d)"; \
+	trap 'rm -rf "$$tmp"' EXIT; \
+	GOWORK=off GOBIN="$$tmp" go install "github.com/fe3dback/go-arch-lint@$(GO_ARCH_LINT_VERSION)" && \
+	mv -f "$$tmp/go-arch-lint" "$(GO_ARCH_LINT_BIN)"
+
 lint: lint-contract lint-botcore lint-secret lint-telegram lint-irc lint-hbot
+
+lint-arch: $(GO_ARCH_LINT_BIN)
+	@for mod in $(ARCH_LINT_MODULES); do \
+		echo "==> go-arch-lint ($$mod)"; \
+		(cd "$$mod" && "$(GO_ARCH_LINT_BIN)" check) || exit 1; \
+	done
 
 lint-contract:
 	cd contract && golangci-lint run
 
-lint-botcore:
-	cd botcore && golangci-lint run
+lint-botcore: $(GO_ARCH_LINT_BIN)
+	cd botcore && golangci-lint run && "$(GO_ARCH_LINT_BIN)" check
 
-lint-secret:
-	cd secret && golangci-lint run
+lint-secret: $(GO_ARCH_LINT_BIN)
+	cd secret && golangci-lint run && "$(GO_ARCH_LINT_BIN)" check
 
-lint-telegram:
-	cd telegram && golangci-lint run
+lint-telegram: $(GO_ARCH_LINT_BIN)
+	cd telegram && golangci-lint run && "$(GO_ARCH_LINT_BIN)" check
 
-lint-irc:
-	cd irc && golangci-lint run
+lint-irc: $(GO_ARCH_LINT_BIN)
+	cd irc && golangci-lint run && "$(GO_ARCH_LINT_BIN)" check
 
-lint-hbot:
-	cd hbot && golangci-lint run
+lint-hbot: $(GO_ARCH_LINT_BIN)
+	cd hbot && golangci-lint run && "$(GO_ARCH_LINT_BIN)" check
 
 check: lint test build
 

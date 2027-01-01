@@ -1,0 +1,42 @@
+version: 3
+
+allow:
+  depOnAnyVendor: true
+  deepScan: false
+
+excludeFiles:
+  - "^.*_test\\.go$"
+
+components:
+  root:
+    in: .
+  engine:
+    in: internal/engine
+  eventlog:
+    in: internal/eventlog
+  llm:
+    in: internal/llm
+  mcp:
+    in: internal/mcp
+  store:
+    in: internal/store
+
+deps:
+  root:
+    mayDependOn:
+      - engine
+      - eventlog
+      - llm
+      - mcp
+      - store
+  # 以下三条为当前真实结构中的兄弟包横向依赖（llm/mcp/store 依赖 engine 内的类型与端口接口），
+  # 暂按现状如实放行，待后续 engine 拆包抽离 common 后收紧。
+  llm:
+    mayDependOn:
+      - engine
+  mcp:
+    mayDependOn:
+      - engine
+  store:
+    mayDependOn:
+      - engine

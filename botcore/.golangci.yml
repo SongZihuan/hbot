@@ -46,71 +46,14 @@ linters:
       min-complexity: 4
     depguard:
       rules:
-        # 规则 1：六边形依赖方向——internal/engine 零内部依赖；四个适配器仅可向内依赖 internal/engine（mcp 另可依赖 contract），彼此零横向依赖
-        no_engine_peer_imports:
+        # 规则 1：跨模块边界——internal/engine 与 internal/llm 禁止依赖 contract
+        no_contract_in_engine_or_llm:
           files:
             - "**/internal/engine/**/*.go"
-          deny:
-            - pkg: "github.com/SongZihuan/hbot/botcore/internal/state"
-              desc: "internal/engine 禁止依赖 internal/state"
-            - pkg: "github.com/SongZihuan/hbot/botcore/internal/llm"
-              desc: "internal/engine 禁止依赖 internal/llm"
-            - pkg: "github.com/SongZihuan/hbot/botcore/internal/mcp"
-              desc: "internal/engine 禁止依赖 internal/mcp"
-            - pkg: "github.com/SongZihuan/hbot/botcore/internal/star"
-              desc: "internal/engine 禁止依赖 internal/star"
-            - pkg: "github.com/SongZihuan/hbot/contract"
-              desc: "internal/engine 禁止依赖 contract"
-
-        no_state_peer_imports:
-          files:
-            - "**/internal/state/**/*.go"
-          deny:
-            - pkg: "github.com/SongZihuan/hbot/botcore/internal/llm"
-              desc: "internal/state 禁止依赖 internal/llm"
-            - pkg: "github.com/SongZihuan/hbot/botcore/internal/mcp"
-              desc: "internal/state 禁止依赖 internal/mcp"
-            - pkg: "github.com/SongZihuan/hbot/botcore/internal/star"
-              desc: "internal/state 禁止依赖 internal/star"
-            - pkg: "github.com/SongZihuan/hbot/contract"
-              desc: "internal/state 禁止依赖 contract"
-
-        no_llm_peer_imports:
-          files:
             - "**/internal/llm/**/*.go"
           deny:
-            - pkg: "github.com/SongZihuan/hbot/botcore/internal/state"
-              desc: "internal/llm 禁止依赖 internal/state"
-            - pkg: "github.com/SongZihuan/hbot/botcore/internal/mcp"
-              desc: "internal/llm 禁止依赖 internal/mcp"
-            - pkg: "github.com/SongZihuan/hbot/botcore/internal/star"
-              desc: "internal/llm 禁止依赖 internal/star"
             - pkg: "github.com/SongZihuan/hbot/contract"
-              desc: "internal/llm 禁止依赖 contract"
-
-        no_mcp_peer_imports:
-          files:
-            - "**/internal/mcp/**/*.go"
-          deny:
-            - pkg: "github.com/SongZihuan/hbot/botcore/internal/state"
-              desc: "internal/mcp 禁止依赖 internal/state"
-            - pkg: "github.com/SongZihuan/hbot/botcore/internal/llm"
-              desc: "internal/mcp 禁止依赖 internal/llm"
-            - pkg: "github.com/SongZihuan/hbot/botcore/internal/star"
-              desc: "internal/mcp 禁止依赖 internal/star"
-
-        no_star_peer_imports:
-          files:
-            - "**/internal/star/**/*.go"
-          deny:
-            - pkg: "github.com/SongZihuan/hbot/botcore/internal/state"
-              desc: "internal/star 禁止依赖 internal/state"
-            - pkg: "github.com/SongZihuan/hbot/botcore/internal/llm"
-              desc: "internal/star 禁止依赖 internal/llm"
-            - pkg: "github.com/SongZihuan/hbot/botcore/internal/mcp"
-              desc: "internal/star 禁止依赖 internal/mcp"
-            - pkg: "github.com/SongZihuan/hbot/contract"
-              desc: "internal/star 禁止依赖 contract"
+              desc: "internal/engine 与 internal/llm 禁止依赖 contract"
 
         # 规则 2：禁止 botcore 导入平级起步模块、hbot 宿主以及配置加载/CLI 解析库
         no_peer_or_assembly_imports:
@@ -121,12 +64,6 @@ linters:
               desc: "botcore 禁止导入起步模块 telegram"
             - pkg: "github.com/SongZihuan/hbot/irc"
               desc: "botcore 禁止导入起步模块 irc"
-            - pkg: "github.com/SongZihuan/hbot/notes"
-              desc: "botcore 禁止导入起步模块 notes"
-            - pkg: "github.com/SongZihuan/hbot/workboard"
-              desc: "botcore 禁止导入起步模块 workboard"
-            - pkg: "github.com/SongZihuan/hbot/clock"
-              desc: "botcore 禁止导入起步模块 clock"
             - pkg: "github.com/SongZihuan/hbot/secret"
               desc: "botcore 禁止导入顶层凭据模块 secret"
             - pkg: "github.com/SongZihuan/hbot/hbot"

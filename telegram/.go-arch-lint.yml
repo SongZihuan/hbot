@@ -1,0 +1,22 @@
+version: 3
+
+allow:
+  depOnAnyVendor: true
+  deepScan: false
+
+excludeFiles:
+  - "^.*_test\\.go$"
+
+components:
+  root:
+    in: .
+  mcp:
+    in: internal/mcp
+  service:
+    in: internal/service
+
+deps:
+  root:
+    mayDependOn:
+      - mcp
+      - service
