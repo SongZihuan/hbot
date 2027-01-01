@@ -209,38 +209,55 @@ func newOpsCmd(homeOverride, configOverride *string) *cobra.Command {
 	)
 
 	secretCmd := &cobra.Command{Use: "secret", Short: "Manage isolated credentials in secret store"}
-	secretCmd.AddCommand(
-		&cobra.Command{
-			Use:   "set <bot_id> <scope>",
-			Short: "Store a credential read from stdin (sealed with X25519 when remote)",
-			Args:  cobra.ExactArgs(2),
-			RunE: func(c *cobra.Command, args []string) error {
-				data, err := io.ReadAll(bufio.NewReader(c.InOrStdin()))
-				if err != nil {
+	var secretRestart bool
+	secretSetCmd := &cobra.Command{
+		Use:   "set <bot_id> <scope>",
+		Short: "Store a credential read from stdin (sealed with X25519 when remote)",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(c *cobra.Command, args []string) error {
+			data, err := io.ReadAll(bufio.NewReader(c.InOrStdin()))
+			if err != nil {
+				return err
+			}
+			val := strings.TrimSpace(string(data))
+			if val == "" {
+				return fmt.Errorf("empty secret on stdin")
+			}
+			cli, remote, err := resolveRemote()
+			if err != nil {
+				return err
+			}
+			if remote {
+				if err := cli.SetSecret(c.Context(), args[0], args[1], val); err != nil {
 					return err
 				}
-				val := strings.TrimSpace(string(data))
-				if val == "" {
-					return fmt.Errorf("empty secret on stdin")
-				}
-				cli, remote, err := resolveRemote()
-				if err != nil {
+				if _, err = fmt.Fprintf(c.OutOrStdout(), "stored remote secret %s/%s\n", args[0], args[1]); err != nil {
 					return err
 				}
-				if remote {
-					if err := cli.SetSecret(c.Context(), args[0], args[1], val); err != nil {
-						return err
-					}
-					_, err = fmt.Fprintf(c.OutOrStdout(), "stored remote secret %s/%s\n", args[0], args[1])
-					return err
-				}
+			} else {
 				if err := app.SecretSet(*homeOverride, *configOverride, args[0], args[1], val); err != nil {
 					return err
 				}
-				_, err = fmt.Fprintf(c.OutOrStdout(), "stored secret %s/%s\n", args[0], args[1])
+				if _, err = fmt.Fprintf(c.OutOrStdout(), "stored secret %s/%s\n", args[0], args[1]); err != nil {
+					return err
+				}
+			}
+			if !secretRestart {
+				return nil
+			}
+			if !remote {
+				return fmt.Errorf("secret stored; --restart requires remote Ops")
+			}
+			if err := cli.RestartBot(c.Context(), args[0]); err != nil {
 				return err
-			},
+			}
+			_, err = fmt.Fprintf(c.OutOrStdout(), "restarted bot %s\n", args[0])
+			return err
 		},
+	}
+	secretSetCmd.Flags().BoolVar(&secretRestart, "restart", false, "Restart the bot after storing the secret (remote Ops)")
+	secretCmd.AddCommand(
+		secretSetCmd,
 		&cobra.Command{
 			Use:   "list <bot_id>",
 			Short: "List stored credential scopes (names only)",

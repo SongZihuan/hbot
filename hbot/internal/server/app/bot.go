@@ -272,7 +272,10 @@ func (a *App) StopBot(id string) error {
 	return a.mgr.Stop(id)
 }
 
-// RestartBot stops a single bot and starts a fresh instance with latest secrets.
+// RestartBot 停止指定 Bot，按当前配置和最新密钥重建并启动。
+//
+// 不影响 Server、Ops 或其他 Bot。停止阶段的错误会记日志；重建失败时
+// 由 [App.startBotLocked] 把该 Bot 标为 failed 并返回原因。
 func (a *App) RestartBot(id string) error {
 	bc, err := a.lookupBotConfig(id)
 	if err != nil {
@@ -280,8 +283,8 @@ func (a *App) RestartBot(id string) error {
 	}
 	unlock := a.lockBotOp(id)
 	defer unlock()
-	if err := a.mgr.Stop(id); err != nil {
-		return err
+	if stopErr := a.mgr.Stop(id); stopErr != nil {
+		a.logger.Warn("app: bot stop before rebuild returned error", "bot_id", id, "err", stopErr)
 	}
 	return a.startBotLocked(bc)
 }
