@@ -86,7 +86,7 @@ func TestTodoCompleteAndAbandonCancelLinkedCronsOnly(t *testing.T) {
 	cronStore := newMemCronStore(st)
 	cronMgr := newCronManager(cronStore, time.Minute, 5*time.Millisecond, nil)
 	svc := newTodoService(st, nil)
-	svc.setCron(cronMgr)
+	coord := &todoCoordinatorToolset{todo: svc, cron: cronMgr, fgTimeout: time.Minute}
 
 	tDone, _ := st.CreateTodo(ctx, storecontract.TodoCreateInput{ID: "T1", Title: "done task"})
 	tAbandon, _ := st.CreateTodo(ctx, storecontract.TodoCreateInput{ID: "T2", Title: "abandon task"})
@@ -95,11 +95,11 @@ func TestTodoCompleteAndAbandonCancelLinkedCronsOnly(t *testing.T) {
 	_, _ = cronStore.ScheduleCron(ctx, storecontract.CronScheduleInput{ID: "linked-T2", FireAt: future, Reason: "linked T2", TodoID: tAbandon.ID})
 	_, _ = cronStore.ScheduleCron(ctx, storecontract.CronScheduleInput{ID: "independent", FireAt: future, Reason: "keep me"})
 
-	res, _ := svc.Call(ctx, llmcontract.ToolCall{ID: "c1", Name: ToolTodoComplete, Arguments: json.RawMessage(`{"id":"T1"}`)})
+	res, _ := coord.Call(ctx, llmcontract.ToolCall{ID: "c1", Name: ToolTodoComplete, Arguments: json.RawMessage(`{"id":"T1"}`)})
 	if res.IsError {
 		t.Fatalf("todo__complete: %+v", res)
 	}
-	res, _ = svc.Call(ctx, llmcontract.ToolCall{ID: "c2", Name: ToolTodoAbandon, Arguments: json.RawMessage(`{"id":"T2","reason":"no longer needed"}`)})
+	res, _ = coord.Call(ctx, llmcontract.ToolCall{ID: "c2", Name: ToolTodoAbandon, Arguments: json.RawMessage(`{"id":"T2","reason":"no longer needed"}`)})
 	if res.IsError {
 		t.Fatalf("todo__abandon: %+v", res)
 	}

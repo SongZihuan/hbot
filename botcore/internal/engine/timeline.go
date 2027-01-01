@@ -26,10 +26,10 @@ const kernelProtocolPrompt = `You are a single continuously running digital empl
 - External events, scheduled wakeups, and self-created tasks all arrive in one persistent pending todo queue.
 - Your plain text output is internal reasoning/notes and is NOT sent externally; use tools to reply or take external action.
 - Reading or handling a todo does NOT remove it from the queue; you will keep being woken up while any pending todo remains.
-- Every pending todo has two exits: resolve and clear it with ` + ToolTodoComplete + ` (done) / ` + ToolTodoAbandon + ` (abandoned), or defer it to a future cron wakeup and clear the current item with ` + ToolTodoDefer + ` (or ` + ToolCronSchedule + ` plus clearing the todo).
+- Every pending todo has two exits: resolve and clear it with todo__complete (done) / todo__abandon (abandoned), or defer it to a future cron wakeup and clear the current item with todo__defer (or cron__schedule plus clearing the todo).
 - Any todo woken up in the previous round that remains pending will be kept in the queue and explicitly reminded in the next round. The engine has no wake limit, dead-letter queue, auto-defer, or todo backoff.
-- For future tasks or follow-up reminders, schedule a persisted cron entry with ` + ToolCronSchedule + ` (inspect with ` + ToolCronList + `, cancel with ` + ToolCronCancel + `, check current time with ` + ToolCronNow + `).
-- Long-running tool calls may hand off to background and return a running receipt with job_id; their final result arrives as a new todo event. Use ` + ToolJobStatus + ` or ` + ToolJobCancel + ` to manage background jobs.
+- For future tasks or follow-up reminders, schedule a persisted cron entry with cron__schedule (inspect with cron__list, cancel with cron__cancel, check current time with cron__now).
+- Long-running tool calls may hand off to background and return a running receipt with job_id; their final result arrives as a new todo event. Use job__status or job__cancel to manage background jobs.
 - If a new event arrives while a foreground tool is running (urgent thinking), background-capable tools hand off immediately with a job_id receipt, foreground-only tools are cancelled without waiting ("side effects uncertain"), and remaining unexecuted calls in the same step are recorded as skipped paired results so you can handle the new event right away.
 - Use memory__* tools to maintain long-term Markdown memory (e.g. AGENTS.md).`
 
@@ -48,8 +48,6 @@ type timelineConfig struct {
 	compactThreshold int
 	// maxToolOutputBytes 限制单次落盘工具输出字节数；<=0 时默认 16384。
 	maxToolOutputBytes int
-	// memory 可选；非空时在每次思考前把记忆快照注入系统提示。
-	memory *memoryService
 }
 
 // timelineManager 负责单一连续时间线的上下文组装、写入提交与滚动摘要压缩。
@@ -97,49 +95,55 @@ type thinkBuildInput struct {
 	pending []storecontract.TodoItem
 	// reminded 是上一轮已被唤醒但仍未处理、需在本轮附带明确提醒的待办 ID 集合。
 	reminded map[string]struct{}
-	// tools 是本次允许模型调用的有序工具定义列表。
-	tools []llmcontract.ToolSpec
+	// memorySnapshot 是调用方预先从 memory 读取的上下文快照，为空时不注入。
+	memorySnapshot string
+}
+
+// timelineBuildResult 保存 [timelineManager.build] 组装的系统提示与时间线消息。
+type timelineBuildResult struct {
+	// system 是拼装后的完整系统提示。
+	system string
+	// messages 是按顺序拼装的摘要、活跃时间线及待办临时视图消息。
+	messages []storecontract.TimelineMessage
 }
 
 // build 组装系统提示、历史摘要、活跃时间线及当前待办临时视图。
 //
-// pending 与未处理提醒只附加在本次 [llmcontract.ThinkRequest.Messages] 末尾，不会提前落盘污染时间线。
-func (m *timelineManager) build(ctx context.Context, in thinkBuildInput) (llmcontract.ThinkRequest, error) {
+// pending 与未处理提醒只附加在返回的 Messages 末尾，不会提前落盘污染时间线。
+func (m *timelineManager) build(ctx context.Context, in thinkBuildInput) (timelineBuildResult, error) {
 	systemParts := []string{kernelProtocolPrompt}
 	if u := strings.TrimSpace(m.cfg.systemPrompt); u != "" {
 		systemParts = append(systemParts, u)
 	}
-	if m.cfg.memory != nil {
-		if snap := strings.TrimSpace(m.cfg.memory.ContextSnapshot(ctx)); snap != "" {
-			systemParts = append(systemParts, snap)
-		}
+	if snap := strings.TrimSpace(in.memorySnapshot); snap != "" {
+		systemParts = append(systemParts, snap)
 	}
 	system := strings.Join(systemParts, "\n\n---\n\n")
 
-	var msgs []llmcontract.Message
+	var msgs []storecontract.TimelineMessage
 	sum, err := m.store.LoadSummary(ctx)
 	if err != nil {
-		return llmcontract.ThinkRequest{}, fmt.Errorf("engine: load summary: %w", err)
+		return timelineBuildResult{}, fmt.Errorf("engine: load summary: %w", err)
 	}
 	if sum != nil && strings.TrimSpace(sum.Summary) != "" {
-		msgs = append(msgs, llmcontract.Message{
-			Role:    llmcontract.RoleAssistant,
+		msgs = append(msgs, storecontract.TimelineMessage{
+			Role:    string(llmcontract.RoleAssistant),
 			Content: "[Recent timeline summary]\n" + sum.Summary,
 		})
 	}
 	active, err := m.store.ListActiveTimeline(ctx, m.cfg.timelineLimit)
 	if err != nil {
-		return llmcontract.ThinkRequest{}, fmt.Errorf("engine: list active timeline: %w", err)
+		return timelineBuildResult{}, fmt.Errorf("engine: list active timeline: %w", err)
 	}
-	msgs = append(msgs, storeMessagesToLLM(active)...)
+	msgs = append(msgs, active...)
 	if len(in.pending) > 0 {
-		msgs = append(msgs, llmcontract.Message{
-			Role:      llmcontract.RoleUser,
+		msgs = append(msgs, storecontract.TimelineMessage{
+			Role:      string(llmcontract.RoleUser),
 			Content:   formatPendingTodos(time.Now().Format(time.RFC3339), in.pending, in.reminded),
 			CreatedAt: time.Now().UTC(),
 		})
 	}
-	return llmcontract.ThinkRequest{System: system, Messages: msgs, Tools: in.tools}, nil
+	return timelineBuildResult{system: system, messages: msgs}, nil
 }
 
 // commitThink 在思考成功后依次落盘本次看到的待办视图与助手消息。
@@ -148,19 +152,20 @@ func (m *timelineManager) build(ctx context.Context, in thinkBuildInput) (llmcon
 // 工具结果写入失败或进程中断时，事件内容会从后续上下文中消失。因此这里先把视图写入时间线，
 // 与上一次已落盘的视图相同时跳过。视图落盘失败时直接返回，调用方不会执行对应工具。
 // 助手内容与工具调用均为空时不写入空助手消息。
-func (m *timelineManager) commitThink(ctx context.Context, pending []storecontract.TodoItem, thought string, calls []llmcontract.ToolCall) error {
+func (m *timelineManager) commitThink(ctx context.Context, pending []storecontract.TodoItem, assistant storecontract.TimelineMessage) error {
 	if err := m.persistPendingSnapshot(ctx, pending); err != nil {
 		return err
 	}
-	if strings.TrimSpace(thought) == "" && len(calls) == 0 {
+	if strings.TrimSpace(assistant.Content) == "" && len(assistant.ToolCalls) == 0 {
 		return nil
 	}
-	_, err := m.store.AppendTimeline(ctx, llmMessageToStore(llmcontract.Message{
-		Role:      llmcontract.RoleAssistant,
-		Content:   thought,
-		ToolCalls: calls,
-		CreatedAt: time.Now().UTC(),
-	}))
+	if assistant.Role == "" {
+		assistant.Role = string(llmcontract.RoleAssistant)
+	}
+	if assistant.CreatedAt.IsZero() {
+		assistant.CreatedAt = time.Now().UTC()
+	}
+	_, err := m.store.AppendTimeline(ctx, assistant)
 	return err
 }
 
@@ -173,11 +178,11 @@ func (m *timelineManager) persistPendingSnapshot(ctx context.Context, pending []
 	if key == m.lastPendingKey {
 		return nil
 	}
-	if _, err := m.store.AppendTimeline(ctx, llmMessageToStore(llmcontract.Message{
-		Role:      llmcontract.RoleUser,
+	if _, err := m.store.AppendTimeline(ctx, storecontract.TimelineMessage{
+		Role:      string(llmcontract.RoleUser),
 		Content:   formatPendingTodos(time.Now().Format(time.RFC3339), pending, nil),
 		CreatedAt: time.Now().UTC(),
-	})); err != nil {
+	}); err != nil {
 		return fmt.Errorf("engine: persist pending todo snapshot: %w", err)
 	}
 	m.lastPendingKey = key
@@ -195,13 +200,19 @@ func pendingSnapshotKey(pending []storecontract.TodoItem) string {
 }
 
 // appendToolResult 按字节上限截断工具输出并写入时间线。
-func (m *timelineManager) appendToolResult(ctx context.Context, tr llmcontract.ToolResult) error {
-	tr.Content = TruncateUTF8(tr.Content, m.cfg.maxToolOutputBytes)
-	_, err := m.store.AppendTimeline(ctx, llmMessageToStore(llmcontract.Message{
-		Role:       llmcontract.RoleTool,
-		ToolResult: &tr,
-		CreatedAt:  time.Now().UTC(),
-	}))
+func (m *timelineManager) appendToolResult(ctx context.Context, msg storecontract.TimelineMessage) error {
+	if msg.ToolResult != nil {
+		tr := *msg.ToolResult
+		tr.Content = TruncateUTF8(tr.Content, m.cfg.maxToolOutputBytes)
+		msg.ToolResult = &tr
+	}
+	if msg.Role == "" {
+		msg.Role = string(llmcontract.RoleTool)
+	}
+	if msg.CreatedAt.IsZero() {
+		msg.CreatedAt = time.Now().UTC()
+	}
+	_, err := m.store.AppendTimeline(ctx, msg)
 	return err
 }
 
@@ -226,14 +237,14 @@ func (m *timelineManager) compact(ctx context.Context, model llmcontract.Model) 
 		if cut <= 0 {
 			return
 		}
-		if !m.compactOlder(ctx, model, storeMessagesToLLM(active[:cut])) {
+		if !m.compactOlder(ctx, model, active[:cut]) {
 			return
 		}
 	}
 }
 
 // compactOlder 用 model 摘要 older 并把其中最晚一条及更早的记录标记为已压缩；失败返回 false。
-func (m *timelineManager) compactOlder(ctx context.Context, model llmcontract.Model, older []llmcontract.Message) bool {
+func (m *timelineManager) compactOlder(ctx context.Context, model llmcontract.Model, older []storecontract.TimelineMessage) bool {
 	cutID := older[len(older)-1].ID
 	prevSum, _ := m.store.LoadSummary(ctx)
 	prompt := buildCompactPrompt(prevSum, older)
@@ -268,7 +279,7 @@ func (m *timelineManager) compactOlder(ctx context.Context, model llmcontract.Mo
 }
 
 // buildCompactPrompt 构造合并旧摘要与待压缩时间线的提示词。
-func buildCompactPrompt(prevSum *storecontract.TimelineSummary, older []llmcontract.Message) string {
+func buildCompactPrompt(prevSum *storecontract.TimelineSummary, older []storecontract.TimelineMessage) string {
 	var b strings.Builder
 	if prevSum != nil && strings.TrimSpace(prevSum.Summary) != "" {
 		b.WriteString("Previous summary:\n")
@@ -277,7 +288,7 @@ func buildCompactPrompt(prevSum *storecontract.TimelineSummary, older []llmcontr
 	}
 	b.WriteString("Earlier entries to merge:\n")
 	for _, msg := range older {
-		b.WriteString(string(msg.Role))
+		b.WriteString(msg.Role)
 		b.WriteString(": ")
 		if msg.ToolResult != nil {
 			b.WriteString(msg.ToolResult.Name)
@@ -317,8 +328,7 @@ func formatPendingTodos(nowStr string, pending []storecontract.TodoItem, reminde
 		}
 		b.WriteString("]\n")
 		if _, ok := reminded[item.ID]; ok {
-			fmt.Fprintf(&b, "[提醒] %s（可使用 %s / %s 清掉，或使用 %s / %s 挂 cron 延后并清掉当前待办）。\n",
-				unhandledTodoReminder, ToolTodoComplete, ToolTodoAbandon, ToolTodoDefer, ToolCronSchedule)
+			b.WriteString("[提醒] " + unhandledTodoReminder + "（可使用 todo__complete / todo__abandon 清掉，或使用 todo__defer / cron__schedule 挂 cron 延后并清掉当前待办）。\n")
 		}
 		if title := strings.TrimSpace(item.Title); title != "" {
 			b.WriteString(title)
@@ -330,7 +340,7 @@ func formatPendingTodos(nowStr string, pending []storecontract.TodoItem, reminde
 		}
 	}
 	if len(pending) > limit {
-		fmt.Fprintf(&b, "\n... (%d more pending todos; use %s to inspect)\n", len(pending)-limit, ToolTodoList)
+		fmt.Fprintf(&b, "\n... (%d more pending todos; use todo__list to inspect)\n", len(pending)-limit)
 	}
 	return strings.TrimSpace(b.String())
 }

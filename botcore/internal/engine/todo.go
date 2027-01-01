@@ -12,14 +12,12 @@ import (
 	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
 )
 
-// todoService 封装 [storecontract.TodoStore]，管理外部事件入队、待办查询与内置 todo__* 工具集。
+// todoService 封装 [storecontract.TodoStore]，管理外部事件入队、待办查询与单领域 todo__* 工具集。
 type todoService struct {
 	// store 是统一待办队列持久化端口。
 	store storecontract.TodoStore
 	// fgTimeout 是内置待办工具的前台超时时长。
 	fgTimeout time.Duration
-	// cron 是引擎内置定时调度器，用于推迟待办与在办完/放弃时清理关联定时。
-	cron *cronManager
 	// logger 用于记录非致命日志。
 	logger *slog.Logger
 	// events 是可选的结构化运行事件槽。
@@ -34,11 +32,6 @@ func newTodoService(store storecontract.TodoStore, logger *slog.Logger) *todoSer
 		logger = slog.Default()
 	}
 	return &todoService{store: store, fgTimeout: defaultActionTimeout, logger: logger}
-}
-
-// setCron 绑定引擎内置定时调度器。
-func (s *todoService) setCron(c *cronManager) {
-	s.cron = c
 }
 
 // enqueueObservation 将外部观察幂等写入统一待办队列。
@@ -87,12 +80,6 @@ func (s *todoService) ListTools() []llmcontract.ToolSpec {
 			Timeout:     fg,
 		},
 		{
-			Name:        ToolTodoDefer,
-			Description: "Defer a pending todo item to a future cron wakeup (provide after duration or at RFC3339). The item stays pending if scheduling fails.",
-			InputSchema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string","description":"Todo ID to defer"},"after":{"type":"string","description":"Relative Go duration (e.g. 30m, 2h)"},"at":{"type":"string","description":"Absolute RFC3339 timestamp"},"reason":{"type":"string","description":"Reminder reason surfaced when woken up"}},"required":["id"]}`),
-			Timeout:     fg,
-		},
-		{
 			Name:        ToolTodoList,
 			Description: "List todo items without removing them from the queue (default status: pending).",
 			InputSchema: json.RawMessage(`{"type":"object","properties":{"status":{"type":"string","description":"Filter: pending (default), done, abandoned, deferred, or all"}}}`),
@@ -101,7 +88,7 @@ func (s *todoService) ListTools() []llmcontract.ToolSpec {
 	}
 }
 
-// Call 执行内置待办工具调用；读取不会自动移出队列。
+// Call 执行内置单领域待办工具调用；读取不会自动移出队列。
 func (s *todoService) Call(ctx context.Context, call llmcontract.ToolCall) (llmcontract.ToolResult, error) {
 	switch call.Name {
 	case ToolTodoCreate:
@@ -112,8 +99,6 @@ func (s *todoService) Call(ctx context.Context, call llmcontract.ToolCall) (llmc
 		return s.callComplete(ctx, call), nil
 	case ToolTodoAbandon:
 		return s.callAbandon(ctx, call), nil
-	case ToolTodoDefer:
-		return s.callDefer(ctx, call), nil
 	case ToolTodoList:
 		return s.callList(ctx, call), nil
 	default:
@@ -170,7 +155,6 @@ func (s *todoService) callComplete(ctx context.Context, call llmcontract.ToolCal
 	if s.engine != nil {
 		s.engine.emitTodo(eventTodoOut, item)
 	}
-	s.cancelLinkedCrons(ctx, item.ID)
 	return toolJSONResult(call, item)
 }
 
@@ -194,80 +178,32 @@ func (s *todoService) callAbandon(ctx context.Context, call llmcontract.ToolCall
 	if s.engine != nil {
 		s.engine.emitTodo(eventTodoOut, item)
 	}
-	s.cancelLinkedCrons(ctx, item.ID)
 	return toolJSONResult(call, item)
 }
 
-// cancelLinkedCrons 在待办办完或放弃后尽力清理绑定到该待办的未触发定时，不影响独立调度的定时。
-func (s *todoService) cancelLinkedCrons(ctx context.Context, todoID string) {
-	if s.cron == nil {
-		return
+// prepareDefer 校验待推迟的待办存在且处于 pending 状态，返回其完整记录供协调层安排定时唤醒。
+func (s *todoService) prepareDefer(ctx context.Context, id string) (storecontract.TodoItem, error) {
+	if strings.TrimSpace(id) == "" {
+		return storecontract.TodoItem{}, fmt.Errorf("id is required")
 	}
-	// 待办状态已经提交，清理不受本次工具调用的超时或突发中断影响。
-	cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.fgTimeout)
-	defer cancel()
-	if _, err := s.cron.cancelByTodo(cleanCtx, todoID); err != nil {
-		s.logger.Warn("engine: cancel linked crons failed", "todo_id", todoID, "err", err)
-	}
-}
-
-// callDefer 处理 todo__defer 调用，先成功调度定时唤醒，再把待办标记为 deferred。
-//
-// 调度失败时直接返回工具错误，待办保持 [storecontract.TodoPending]，确保不会丢失。
-func (s *todoService) callDefer(ctx context.Context, call llmcontract.ToolCall) llmcontract.ToolResult {
-	var args struct {
-		ID     string `json:"id"`
-		After  string `json:"after"`
-		At     string `json:"at"`
-		Reason string `json:"reason"`
-	}
-	if err := json.Unmarshal(call.Arguments, &args); err != nil {
-		return toolErrResult(call, fmt.Sprintf("invalid arguments JSON: %v", err))
-	}
-	if strings.TrimSpace(args.ID) == "" {
-		return toolErrResult(call, "id is required")
-	}
-	if strings.TrimSpace(args.After) == "" && strings.TrimSpace(args.At) == "" {
-		return toolErrResult(call, "either after or at is required")
-	}
-	item, err := s.store.GetTodo(ctx, args.ID)
+	item, err := s.store.GetTodo(ctx, id)
 	if err != nil {
-		return toolErrResult(call, err.Error())
+		return storecontract.TodoItem{}, err
 	}
 	if item.Status != storecontract.TodoPending {
-		return toolErrResult(call, fmt.Sprintf("todo %q is not pending (status=%s)", item.ID, item.Status))
+		return storecontract.TodoItem{}, fmt.Errorf("todo %q is not pending (status=%s)", item.ID, item.Status)
 	}
-	if s.cron == nil {
-		return toolErrResult(call, "defer scheduler unavailable; todo remains pending")
-	}
-	entry, err := s.cron.deferTodo(ctx, deferTodoInput{
-		Todo:   item,
-		After:  strings.TrimSpace(args.After),
-		At:     strings.TrimSpace(args.At),
-		Reason: strings.TrimSpace(args.Reason),
-	})
-	if err != nil {
-		return toolErrResult(call, fmt.Sprintf("defer schedule failed (todo remains pending): %v", err))
-	}
-	schedRaw, _ := json.Marshal(entry)
-	resolution := formatDeferResolution(args.Reason, string(schedRaw))
-	resolved, err := s.store.ResolveTodo(ctx, storecontract.TodoResolveInput{
-		ID:         item.ID,
+	return item, nil
+}
+
+// markDeferred 将已安排定时唤醒的待办标记为 deferred，返回更新后的记录。
+func (s *todoService) markDeferred(ctx context.Context, id, reason, schedOut string) (storecontract.TodoItem, error) {
+	resolution := formatDeferResolution(reason, schedOut)
+	return s.store.ResolveTodo(ctx, storecontract.TodoResolveInput{
+		ID:         id,
 		Status:     storecontract.TodoDeferred,
 		Resolution: resolution,
 	})
-	if err != nil {
-		// 定时已安排但待办仍为 pending，撤回定时，避免到点后又生成一条重复待办。
-		cancelled := s.cron.cancelDeferredTodo(ctx, item.ID)
-		if cancelled {
-			return toolErrResult(call, fmt.Sprintf("defer mark failed (todo remains pending, scheduled wakeup cancelled): %v", err))
-		}
-		return toolErrResult(call, fmt.Sprintf("defer mark failed (todo remains pending; scheduled wakeup could not be confirmed cancelled and may still fire, do not schedule another wakeup for this todo): %v", err))
-	}
-	if s.engine != nil {
-		s.engine.emitTodo(eventTodoOut, resolved)
-	}
-	return toolJSONResult(call, resolved)
 }
 
 // callList 处理 todo__list 调用；传入 all 或空值按规则过滤。
