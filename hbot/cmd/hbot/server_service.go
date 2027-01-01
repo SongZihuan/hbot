@@ -7,6 +7,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
+// newServerServiceCmd 创建 `hbot server service` 命令组，管理用户级系统服务。
 func newServerServiceCmd(flags *serverFlags) *cobra.Command {
 	svcCmd := &cobra.Command{
 		Use:   "service",
@@ -20,6 +21,7 @@ func newServerServiceCmd(flags *serverFlags) *cobra.Command {
 	return svcCmd
 }
 
+// newServerServiceActionCmd 创建单个系统服务动作子命令（如 install、start、status）。
 func newServerServiceActionCmd(flags *serverFlags, action string) *cobra.Command {
 	return &cobra.Command{
 		Use:   action,

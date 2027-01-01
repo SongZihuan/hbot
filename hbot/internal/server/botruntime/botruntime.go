@@ -13,32 +13,48 @@ import (
 	"github.com/SongZihuan/hbot/secret"
 )
 
-// Options configures a botruntime Runtime.
+// Options 配置 [Runtime] 的宿主目录、配置文件路径与日志输出目标。
 type Options struct {
-	HomeDir    string
+	// HomeDir 是宿主根目录覆写；为空时按 [config.ResolvePaths] 解析。
+	HomeDir string
+	// ConfigPath 是 `config.yaml` 路径覆写；为空时按 [config.ResolvePaths] 解析。
 	ConfigPath string
-	LogWriter  io.Writer
+	// LogWriter 是运行日志写入目标；为 nil 时输出到标准错误。
+	LogWriter io.Writer
 }
 
-// Runtime manages config, secret store, and 0..N botcore instances with per-bot locks.
+// Runtime 管理服务端配置、加密密钥库与 0..N 个带文件锁的 botcore 实例。
 type Runtime struct {
-	cfg     *config.Config
+	// cfg 是启动时加载的服务端底座配置与已成功解析的 Bot 定义列表。
+	cfg *config.Config
+	// secrets 是已打开的加密 SQLite 凭据库。
 	secrets *secret.Service
-	logger  *slog.Logger
+	// logger 是运行时共用的结构化日志器。
+	logger *slog.Logger
 
-	mu      sync.Mutex
-	lifeMu  sync.RWMutex           // Close 独占；单 Bot 操作共享，避免停机与启停交错
-	botMuMu sync.Mutex             // 保护 botMu
-	botMu   map[string]*sync.Mutex // 每个 bot_id 一把锁，避免状态包传输堵住其他 Bot 启动
-	active  map[string]*activeBot
+	// mu 保护 active、botCfgs、failed、runCtx、started 与 closed 字段。
+	mu sync.Mutex
+	// lifeMu 由 [Runtime.Close] 独占，单 Bot 操作共享读锁，防止停机与启停交错。
+	lifeMu sync.RWMutex
+	// botMuMu 保护 botMu 映射的惰性创建。
+	botMuMu sync.Mutex
+	// botMu 为每个 bot_id 提供独立操作锁，避免单 Bot 状态包传输阻塞其他 Bot。
+	botMu map[string]*sync.Mutex
+	// active 保存当前已启动且持有 `.lock` 文件锁的 Bot 实例。
+	active map[string]*activeBot
+	// botCfgs 保存当前内存生效的 Bot 定义，键为 bot_id。
 	botCfgs map[string]config.BotConfig
-	failed  map[string]string // 启动失败的 bot_id -> 原因；成功启动后删除
-	runCtx  context.Context
+	// failed 记录加载或启动失败的 bot_id 及其原因，成功启动后移除。
+	failed map[string]string
+	// runCtx 是 [Runtime.Start] 传入的运行期上下文，供后续单 Bot 启动复用。
+	runCtx context.Context
+	// started 标记 [Runtime.Start] 是否已被调用。
 	started bool
-	closed  bool
+	// closed 标记 [Runtime.Close] 是否已开始执行。
+	closed bool
 }
 
-// OpenSecretStore loads or initializes keys and opens <homeDir>/data/secret.db.
+// OpenSecretStore 加载或生成密钥文件并打开 `<homeDir>/data/secret.db`。
 func OpenSecretStore(homeDir string) (*secret.Service, error) {
 	masterKey, privKey, err := config.EnsureSecretKeys(homeDir)
 	if err != nil {
@@ -51,7 +67,7 @@ func OpenSecretStore(homeDir string) (*secret.Service, error) {
 	})
 }
 
-// New creates a Runtime without starting any bot instances yet.
+// New 加载配置并打开密钥库，返回一个尚未启动任何 Bot 实例的 [Runtime]。
 func New(opts Options) (*Runtime, error) {
 	cfg, err := config.Load(opts.HomeDir, opts.ConfigPath)
 	if err != nil {
@@ -89,7 +105,7 @@ func New(opts Options) (*Runtime, error) {
 // Start 逐个初始化并启动配置中的 Bot。
 //
 // 单个 Bot 失败时只标记该 Bot 为 failed 并记录原因，Start 仍返回 nil，
-// 以便 Server 与 Ops 继续运行。bots 为空时直接成功。
+// 以便服务端与 Ops 控制面继续运行。配置列表为空时直接成功。
 func (r *Runtime) Start(ctx context.Context) error {
 	r.mu.Lock()
 	if r.started || r.closed {
@@ -124,7 +140,9 @@ func (r *Runtime) Start(ctx context.Context) error {
 	return nil
 }
 
-// Close closes all running bots concurrently, releases file locks, and closes the secret store.
+// Close 并发关闭全部运行中的 Bot、释放单实例文件锁并关闭密钥库。
+//
+// 重复调用是安全的；若多个关闭步骤出错，返回 Bot 关闭错误或密钥库关闭错误。
 func (r *Runtime) Close() error {
 	r.mu.Lock()
 	if r.closed {
@@ -145,10 +163,10 @@ func (r *Runtime) Close() error {
 	return secErr
 }
 
-// Config returns the resolved server configuration.
+// Config 返回已解析的服务端配置。
 func (r *Runtime) Config() *config.Config { return r.cfg }
 
-// Secrets returns the opened encrypted SQLite secret store.
+// Secrets 返回已打开的加密 SQLite 密钥库服务。
 func (r *Runtime) Secrets() *secret.Service { return r.secrets }
 
 // lockBotOp 取得指定 Bot 的操作锁，并阻止与 [Runtime.Close] 交错。

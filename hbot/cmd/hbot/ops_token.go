@@ -7,6 +7,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
+// newOpsTokenCmd 组装 `ops token` 管理员令牌管理子命令组。
 func newOpsTokenCmd(requireRemote opsClientFactory) *cobra.Command {
 	tokenCmd := &cobra.Command{Use: "token", Short: "Manage remote Ops admin tokens"}
 	tokenCmd.AddCommand(
@@ -17,6 +18,7 @@ func newOpsTokenCmd(requireRemote opsClientFactory) *cobra.Command {
 	return tokenCmd
 }
 
+// newOpsTokenListCmd 创建 `ops token list` 子命令，列出全部管理员令牌元数据。
 func newOpsTokenListCmd(requireRemote opsClientFactory) *cobra.Command {
 	return &cobra.Command{
 		Use:   "list",
@@ -39,6 +41,7 @@ func newOpsTokenListCmd(requireRemote opsClientFactory) *cobra.Command {
 	}
 }
 
+// newOpsTokenIssueCmd 创建 `ops token issue` 子命令，签发新的管理员令牌。
 func newOpsTokenIssueCmd(requireRemote opsClientFactory) *cobra.Command {
 	return &cobra.Command{
 		Use:   "issue [label]",
@@ -62,6 +65,7 @@ func newOpsTokenIssueCmd(requireRemote opsClientFactory) *cobra.Command {
 	}
 }
 
+// newOpsTokenRevokeCmd 创建 `ops token revoke` 子命令，按令牌 ID 吊销管理员令牌。
 func newOpsTokenRevokeCmd(requireRemote opsClientFactory) *cobra.Command {
 	return &cobra.Command{
 		Use:   "revoke <token_id>",

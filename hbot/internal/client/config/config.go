@@ -11,18 +11,33 @@ import (
 )
 
 const (
+	// DefaultFileName 是客户端配置文件的默认文件名。
 	DefaultFileName = "client.yaml"
-	EnvOpsURL       = "HBOT_OPS_URL"
-	EnvOpsToken     = "HBOT_OPS_TOKEN"
+	// EnvOpsURL 指定远程 Ops 服务地址的环境变量名。
+	EnvOpsURL = "HBOT_OPS_URL"
+	// EnvOpsToken 指定远程 Ops 管理员令牌的环境变量名。
+	EnvOpsToken = "HBOT_OPS_TOKEN"
 )
 
-// Config holds remote Ops connection settings for the local CLI.
+// Config 保存本地 CLI 连接远程 Ops 控制面所需的配置项。
 type Config struct {
-	OpsURL   string `yaml:"ops_url,omitempty"`
+	// OpsURL 是远程 Ops HTTP 控制面的基础 URL。
+	OpsURL string `yaml:"ops_url,omitempty"`
+	// OpsToken 是远程 Ops 管理员 Bearer 令牌。
 	OpsToken string `yaml:"ops_token,omitempty"`
 }
 
-// ResolvePath returns explicit when set, otherwise ~/.hbot/client.yaml.
+// ResolvedOps 保存按优先级合并后的客户端配置文件路径、Ops 地址与令牌。
+type ResolvedOps struct {
+	// Path 是解析后的 client.yaml 绝对路径。
+	Path string
+	// URL 是去除末尾斜杠后的有效远程 Ops 地址。
+	URL string
+	// Token 是有效的远程 Ops 管理员令牌。
+	Token string
+}
+
+// ResolvePath 返回客户端配置文件路径：explicit 非空时返回其绝对路径，否则返回 `~/.hbot/client.yaml`。
 func ResolvePath(explicit string) (string, error) {
 	if trimmed := strings.TrimSpace(explicit); trimmed != "" {
 		return filepath.Abs(trimmed)
@@ -34,7 +49,7 @@ func ResolvePath(explicit string) (string, error) {
 	return filepath.Join(home, ".hbot", DefaultFileName), nil
 }
 
-// Load reads config from path, returning an empty Config if the file does not exist.
+// Load 读取 path 指向的客户端配置；文件不存在时返回空的 [Config]。
 func Load(path string) (Config, error) {
 	raw, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -53,7 +68,7 @@ func Load(path string) (Config, error) {
 	return cfg, nil
 }
 
-// Save atomically writes cfg to path with 0600 permissions.
+// Save 以 0600 权限将 cfg 原子写入 path。
 func Save(path string, cfg Config) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("client/config: create dir: %w", err)
@@ -73,21 +88,22 @@ func Save(path string, cfg Config) error {
 	return nil
 }
 
-// ResolveOps resolves (configPath, opsURL, opsToken) with priority: flag > env > client.yaml.
-func ResolveOps(configFlag, urlFlag, tokenFlag string) (path, opsURL, opsToken string, err error) {
-	path, err = ResolvePath(configFlag)
+// ResolveOps 按“命令行标志 > 环境变量 > client.yaml”优先级解析远程 Ops 连接参数。
+func ResolveOps(configFlag, urlFlag, tokenFlag string) (ResolvedOps, error) {
+	path, err := ResolvePath(configFlag)
 	if err != nil {
-		return "", "", "", err
+		return ResolvedOps{}, err
 	}
 	cfg, err := Load(path)
 	if err != nil {
-		return "", "", "", err
+		return ResolvedOps{}, err
 	}
-	opsURL = strings.TrimRight(firstNonEmpty(urlFlag, os.Getenv(EnvOpsURL), cfg.OpsURL), "/")
-	opsToken = firstNonEmpty(tokenFlag, os.Getenv(EnvOpsToken), cfg.OpsToken)
-	return path, opsURL, opsToken, nil
+	opsURL := strings.TrimRight(firstNonEmpty(urlFlag, os.Getenv(EnvOpsURL), cfg.OpsURL), "/")
+	opsToken := firstNonEmpty(tokenFlag, os.Getenv(EnvOpsToken), cfg.OpsToken)
+	return ResolvedOps{Path: path, URL: opsURL, Token: opsToken}, nil
 }
 
+// firstNonEmpty 返回首个去除首尾空白后非空的字符串；全部为空时返回空串。
 func firstNonEmpty(vals ...string) string {
 	for _, v := range vals {
 		if t := strings.TrimSpace(v); t != "" {

@@ -11,14 +11,19 @@ import (
 	"github.com/gofrs/flock"
 )
 
+// activeBot 保存单个正在运行的 botcore 实例及其单实例文件锁。
 type activeBot struct {
-	id        string
-	instance  *botcore.Instance
-	lock      *flock.Flock
+	// id 是 Bot 标识符。
+	id string
+	// instance 是底层 botcore 运行时实例。
+	instance *botcore.Instance
+	// lock 是 `<bot_dir>/.lock` 单实例文件锁。
+	lock *flock.Flock
+	// startedAt 是该实例最近一次成功启动的 UTC 时间。
 	startedAt time.Time
 }
 
-// secretValues collects decrypted credential values for botID so event logs can redact them.
+// secretValues 收集指定 Bot 的全部明文凭据值，供事件日志做脱敏替换。
 func secretValues(s *secret.Service, botID string) []string {
 	names := s.ListNames(botID)
 	out := make([]string, 0, len(names))
@@ -32,6 +37,7 @@ func secretValues(s *secret.Service, botID string) []string {
 	return out
 }
 
+// buildLLMConfig 按 LLM 配置组装 [botcore.LLMConfig] 并绑定请求边界鉴权注入器。
 func buildLLMConfig(s *secret.Service, botID string, lc config.LLMConfig) (botcore.LLMConfig, error) {
 	provider := strings.ToLower(strings.TrimSpace(lc.Provider))
 	inj, err := s.BearerInjector(botID, lc.SecretScope)
@@ -51,7 +57,7 @@ func buildLLMConfig(s *secret.Service, botID string, lc config.LLMConfig) (botco
 	}, nil
 }
 
-// buildBotInstance 按当前密钥装配单个 botcore 实例。
+// buildBotInstance 按当前密钥装配单个 [botcore.Instance]。
 //
 // 缺 LLM / Telegram / 端点密钥，或 Telegram 客户端初始化（含 getMe）失败时返回错误。
 func (r *Runtime) buildBotInstance(bc config.BotConfig) (*botcore.Instance, error) {

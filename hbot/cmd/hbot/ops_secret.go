@@ -9,6 +9,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
+// newOpsSecretCmd 组装 `ops secret` 凭据管理子命令组。
 func newOpsSecretCmd(requireRemote opsClientFactory) *cobra.Command {
 	secretCmd := &cobra.Command{Use: "secret", Short: "Manage isolated credentials in remote secret store"}
 	secretCmd.AddCommand(
@@ -19,6 +20,7 @@ func newOpsSecretCmd(requireRemote opsClientFactory) *cobra.Command {
 	return secretCmd
 }
 
+// newOpsSecretSetCmd 创建 `ops secret set` 子命令，从标准输入读取密钥并经 X25519 信封加密写入远端。
 func newOpsSecretSetCmd(requireRemote opsClientFactory) *cobra.Command {
 	var secretRestart bool
 	cmd := &cobra.Command{
@@ -58,6 +60,7 @@ func newOpsSecretSetCmd(requireRemote opsClientFactory) *cobra.Command {
 	return cmd
 }
 
+// newOpsSecretListCmd 创建 `ops secret list` 子命令，仅列出已存储凭据的 scope 名称。
 func newOpsSecretListCmd(requireRemote opsClientFactory) *cobra.Command {
 	return &cobra.Command{
 		Use:   "list <bot_id>",
@@ -80,6 +83,7 @@ func newOpsSecretListCmd(requireRemote opsClientFactory) *cobra.Command {
 	}
 }
 
+// newOpsSecretDeleteCmd 创建 `ops secret delete` 子命令，删除远端指定凭据条目。
 func newOpsSecretDeleteCmd(requireRemote opsClientFactory) *cobra.Command {
 	return &cobra.Command{
 		Use:   "delete <bot_id> <scope>",

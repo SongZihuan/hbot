@@ -9,6 +9,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
+// newServerPairCmd 创建 `hbot server pair` 子命令，经本机控制套接字签发一次性配对码。
 func newServerPairCmd(flags *serverFlags) *cobra.Command {
 	var pairLabel string
 	var pairRevokeOld bool

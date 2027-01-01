@@ -16,7 +16,7 @@ func TestSaveDefaultAndLoad(t *testing.T) {
 	home := t.TempDir()
 	cfgPath := filepath.Join(home, servercfg.DefaultConfigFileName)
 
-	if err := servercfg.SaveDefault(home, cfgPath, false); err != nil {
+	if err := servercfg.SaveDefault(home, cfgPath, servercfg.SaveCreateOnly); err != nil {
 		t.Fatalf("SaveDefault: %v", err)
 	}
 	for _, p := range []string{
@@ -34,7 +34,7 @@ func TestSaveDefaultAndLoad(t *testing.T) {
 	}
 
 	// Refuse overwrite without force.
-	if err := servercfg.SaveDefault(home, cfgPath, false); err == nil {
+	if err := servercfg.SaveDefault(home, cfgPath, servercfg.SaveCreateOnly); err == nil {
 		t.Fatal("expected error overwriting existing config without force")
 	}
 

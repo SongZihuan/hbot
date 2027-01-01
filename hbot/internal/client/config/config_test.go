@@ -30,20 +30,20 @@ func TestSaveLoadAndResolvePriority(t *testing.T) {
 		t.Fatalf("expected no irc section in client.yaml, got:\n%s", content)
 	}
 
-	_, gotURL, gotTok, err := clientcfg.ResolveOps(path, "", "")
-	if err != nil || gotURL != "https://file.example" || gotTok != "tok-file" {
-		t.Fatalf("file priority mismatch: url=%q tok=%q err=%v", gotURL, gotTok, err)
+	resolved, err := clientcfg.ResolveOps(path, "", "")
+	if err != nil || resolved.URL != "https://file.example" || resolved.Token != "tok-file" {
+		t.Fatalf("file priority mismatch: url=%q tok=%q err=%v", resolved.URL, resolved.Token, err)
 	}
 
 	t.Setenv(clientcfg.EnvOpsURL, "https://env.example/")
 	t.Setenv(clientcfg.EnvOpsToken, "tok-env")
-	_, gotURL, gotTok, err = clientcfg.ResolveOps(path, "", "")
-	if err != nil || gotURL != "https://env.example" || gotTok != "tok-env" {
-		t.Fatalf("env priority mismatch: url=%q tok=%q err=%v", gotURL, gotTok, err)
+	resolved, err = clientcfg.ResolveOps(path, "", "")
+	if err != nil || resolved.URL != "https://env.example" || resolved.Token != "tok-env" {
+		t.Fatalf("env priority mismatch: url=%q tok=%q err=%v", resolved.URL, resolved.Token, err)
 	}
 
-	_, gotURL, gotTok, err = clientcfg.ResolveOps(path, "https://flag.example/", "tok-flag")
-	if err != nil || gotURL != "https://flag.example" || gotTok != "tok-flag" {
-		t.Fatalf("flag priority mismatch: url=%q tok=%q err=%v", gotURL, gotTok, err)
+	resolved, err = clientcfg.ResolveOps(path, "https://flag.example/", "tok-flag")
+	if err != nil || resolved.URL != "https://flag.example" || resolved.Token != "tok-flag" {
+		t.Fatalf("flag priority mismatch: url=%q tok=%q err=%v", resolved.URL, resolved.Token, err)
 	}
 }

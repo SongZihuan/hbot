@@ -5,6 +5,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
+// newServerStartCmd 创建 `hbot server start` 子命令，在前台启动宿主服务。
 func newServerStartCmd(flags *serverFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "start",

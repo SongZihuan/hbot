@@ -12,14 +12,18 @@ import (
 )
 
 const (
-	EnvSecretMasterKey  = "HBOT_SECRET_MASTER_KEY"
+	// EnvSecretMasterKey 是以十六进制提供 32 字节密钥库主密钥的环境变量名。
+	EnvSecretMasterKey = "HBOT_SECRET_MASTER_KEY"
+	// EnvSecretPrivateKey 是以十六进制提供 32 字节 X25519 私钥的环境变量名。
 	EnvSecretPrivateKey = "HBOT_SECRET_PRIVATE_KEY"
-	secretKeySize       = 32
+	// secretKeySize 是主密钥与 X25519 私钥的固定字节长度。
+	secretKeySize = 32
 )
 
-// EnsureSecretKeys loads the 32-byte master and X25519 private keys from
-// HBOT_SECRET_MASTER_KEY / HBOT_SECRET_PRIVATE_KEY (hex) when set, or loads/creates
-// them under <homeDir>/keys/{secret.master,secret.private} with 0600 permissions.
+// EnsureSecretKeys 加载 32 字节主密钥与 X25519 私钥。
+//
+// 当 [EnvSecretMasterKey] 或 [EnvSecretPrivateKey] 已设置时优先使用环境变量（十六进制）；
+// 否则从 `<homeDir>/keys/{secret.master,secret.private}` 读取或首次随机生成（0600 权限）。
 func EnsureSecretKeys(homeDir string) (masterKey, privateKey []byte, err error) {
 	keysDir := filepath.Join(homeDir, "keys")
 	if err := os.MkdirAll(keysDir, 0o700); err != nil {
@@ -36,6 +40,7 @@ func EnsureSecretKeys(homeDir string) (masterKey, privateKey []byte, err error) 
 	return masterKey, privateKey, nil
 }
 
+// loadOrCreateKey 优先从环境变量 envName 解析密钥，否则从 path 读取或在缺失时随机创建。
 func loadOrCreateKey(envName, path string) ([]byte, error) {
 	if raw := strings.TrimSpace(os.Getenv(envName)); raw != "" {
 		decoded, err := hex.DecodeString(raw)

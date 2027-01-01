@@ -2,6 +2,7 @@ package main
 
 import "github.com/spf13/cobra"
 
+// newOpsMigrateCmd 组装 `ops migrate` 轻状态包迁移子命令组。
 func newOpsMigrateCmd(requireRemote opsClientFactory) *cobra.Command {
 	migrateCmd := &cobra.Command{Use: "migrate", Short: "Export or import bot light state bundles"}
 	migrateCmd.AddCommand(
@@ -11,6 +12,7 @@ func newOpsMigrateCmd(requireRemote opsClientFactory) *cobra.Command {
 	return migrateCmd
 }
 
+// newOpsMigrateExportCmd 创建 `ops migrate export` 子命令，导出指定 Bot 的轻状态包。
 func newOpsMigrateExportCmd(requireRemote opsClientFactory) *cobra.Command {
 	return &cobra.Command{
 		Use:   "export <bot_id> <out.tar.gz>",
@@ -26,6 +28,7 @@ func newOpsMigrateExportCmd(requireRemote opsClientFactory) *cobra.Command {
 	}
 }
 
+// newOpsMigrateImportCmd 创建 `ops migrate import` 子命令，导入指定 Bot 的轻状态包。
 func newOpsMigrateImportCmd(requireRemote opsClientFactory) *cobra.Command {
 	return &cobra.Command{
 		Use:   "import <bot_id> <in.tar.gz>",

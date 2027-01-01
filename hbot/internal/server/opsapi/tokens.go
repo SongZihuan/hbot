@@ -20,24 +20,34 @@ import (
 	"github.com/SongZihuan/hbot/hbot/internal/common/opsproto"
 )
 
+// tokenPrefix 是所有签发的 Ops 管理员令牌明文统一前缀。
 const tokenPrefix = "hbot_ops_"
 
+// storedToken 是持久化在 `ops_tokens.json` 中的单条令牌记录（仅存 SHA-256 哈希）。
 type storedToken struct {
-	ID        string    `json:"id"`
-	Label     string    `json:"label,omitempty"`
-	Hash      string    `json:"hash"`
+	// ID 是令牌的稳定标识符。
+	ID string `json:"id"`
+	// Label 是可选备注标签。
+	Label string `json:"label,omitempty"`
+	// Hash 是令牌明文的 SHA-256 十六进制摘要。
+	Hash string `json:"hash"`
+	// CreatedAt 是令牌创建的 UTC 时间。
 	CreatedAt time.Time `json:"created_at"`
-	Revoked   bool      `json:"revoked"`
+	// Revoked 指示该令牌是否已被吊销。
+	Revoked bool `json:"revoked"`
 }
 
-// TokenStore persists SHA-256 hashes of Ops admin tokens in a 0600 JSON file.
+// TokenStore 将 Ops 管理员令牌的 SHA-256 哈希持久化在权限为 0600 的 JSON 文件中。
 type TokenStore struct {
-	mu     sync.Mutex
-	path   string
+	// mu 保护内存中的 tokens 列表与落盘写入。
+	mu sync.Mutex
+	// path 是令牌存储文件的绝对路径。
+	path string
+	// tokens 保存当前加载的全部令牌记录（含已吊销记录）。
 	tokens []storedToken
 }
 
-// OpenTokenStore loads or initializes a TokenStore at path.
+// OpenTokenStore 加载或初始化位于 path 的 [TokenStore]。
 func OpenTokenStore(path string) (*TokenStore, error) {
 	if strings.TrimSpace(path) == "" {
 		return nil, errors.New("opsapi: token store path is required")
@@ -49,6 +59,7 @@ func OpenTokenStore(path string) (*TokenStore, error) {
 	return ts, nil
 }
 
+// loadLocked 从磁盘读取令牌记录；文件不存在时视为空列表。
 func (ts *TokenStore) loadLocked() error {
 	raw, err := os.ReadFile(ts.path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -68,6 +79,7 @@ func (ts *TokenStore) loadLocked() error {
 	return nil
 }
 
+// saveLocked 以临时文件加 rename 方式将令牌列表原子写入磁盘（0600 权限）。
 func (ts *TokenStore) saveLocked() error {
 	if err := os.MkdirAll(filepath.Dir(ts.path), 0o700); err != nil {
 		return fmt.Errorf("opsapi: create token dir: %w", err)
@@ -87,7 +99,7 @@ func (ts *TokenStore) saveLocked() error {
 	return nil
 }
 
-// Issue creates and persists a new Ops admin token, returning its plaintext once.
+// Issue 创建并持久化一条新的 Ops 管理员令牌，仅这一次在返回值中包含明文令牌。
 func (ts *TokenStore) Issue(label string) (opsproto.IssuedToken, error) {
 	idBytes := make([]byte, 8)
 	if _, err := io.ReadFull(rand.Reader, idBytes); err != nil {
@@ -125,7 +137,7 @@ func (ts *TokenStore) Issue(label string) (opsproto.IssuedToken, error) {
 	}, nil
 }
 
-// Verify checks whether plain matches an active (non-revoked) token in constant time.
+// Verify 以常量时间比较校验 plain 是否匹配任意未吊销的管理员令牌。
 func (ts *TokenStore) Verify(plain string) bool {
 	plain = strings.TrimSpace(plain)
 	if plain == "" {
@@ -148,7 +160,7 @@ func (ts *TokenStore) Verify(plain string) bool {
 	return matched
 }
 
-// List returns metadata for all tokens sorted by creation time ascending.
+// List 返回全部令牌的元数据，按创建时间升序（同时间按 ID 升序）排列。
 func (ts *TokenStore) List() []opsproto.TokenInfo {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
@@ -170,14 +182,14 @@ func (ts *TokenStore) List() []opsproto.TokenInfo {
 	return out
 }
 
-// HasActive reports whether at least one non-revoked token exists.
+// HasActive 报告当前是否至少存在一条未吊销的管理员令牌。
 func (ts *TokenStore) HasActive() bool {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
 	return slices.ContainsFunc(ts.tokens, func(rec storedToken) bool { return !rec.Revoked })
 }
 
-// Revoke marks the specified token ID as revoked.
+// Revoke 将指定 ID 的令牌标记为已吊销并落盘。
 func (ts *TokenStore) Revoke(id string) error {
 	id = strings.TrimSpace(id)
 	ts.mu.Lock()
@@ -191,7 +203,7 @@ func (ts *TokenStore) Revoke(id string) error {
 	return fmt.Errorf("opsapi: token %q not found", id)
 }
 
-// RevokeAll marks all existing tokens as revoked and returns how many were active.
+// RevokeAll 将全部现有令牌标记为已吊销，返回本次实际吊销的活动令牌数量。
 func (ts *TokenStore) RevokeAll() (int, error) {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()

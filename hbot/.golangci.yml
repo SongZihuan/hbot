@@ -3,8 +3,47 @@ version: "2"
 linters:
   enable:
     - depguard
+    - revive
+    - funlen
+    - gocognit
+    - nestif
+    - staticcheck
+    - errcheck
+    - govet
+    - unused
+    - godoclint
     - testpackage
   settings:
+    godoclint:
+      default: none
+      enable:
+        - require-pkg-doc
+        - require-doc
+        - start-with-name
+      options:
+        require-doc:
+          ignore-exported: false
+          ignore-unexported: false
+    revive:
+      rules:
+        - name: file-length-limit
+          arguments:
+            - max: 400
+              skip-comments: false
+              skip-blank-lines: false
+        - name: flag-parameter
+        - name: argument-limit
+          arguments: [4]
+        - name: function-result-limit
+          arguments: [3]
+    funlen:
+      lines: 100
+      statements: 60
+      ignore-comments: true
+    gocognit:
+      min-complexity: 25
+    nestif:
+      min-complexity: 4
     depguard:
       rules:
         # 规则 1：cmd 仅作为薄 CLI 外壳，禁止直接导入内核、契约、凭据或起步模块
@@ -36,3 +75,11 @@ linters:
               desc: "client 禁止导入起步模块 irc"
   exclusions:
     generated: disable
+    rules:
+      - path: _test\.go
+        linters:
+          - revive
+          - funlen
+          - gocognit
+          - nestif
+          - godoclint

@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 )
 
-// ExportBundle downloads a bot's light state bundle to outPath.
+// ExportBundle 下载指定 Bot 的轻状态包并保存到 outPath（权限 0600）。
 func (c *Client) ExportBundle(ctx context.Context, botID, outPath string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/v1/ops/bots/"+url.PathEscape(botID)+"/bundle", nil)
 	if err != nil {
@@ -39,7 +39,7 @@ func (c *Client) ExportBundle(ctx context.Context, botID, outPath string) error 
 	return closeErr
 }
 
-// ImportBundle uploads a bot's light state bundle from inPath.
+// ImportBundle 读取本地轻状态包 inPath 并上传到远端指定 Bot。
 func (c *Client) ImportBundle(ctx context.Context, botID, inPath string) error {
 	f, err := os.Open(inPath)
 	if err != nil {

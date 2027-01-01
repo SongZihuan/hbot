@@ -11,6 +11,7 @@ import (
 	"github.com/SongZihuan/hbot/hbot/internal/common/opsproto"
 )
 
+// registerPublicRoutes 注册无需 Bearer 鉴权的公开健康检查与配对兑换路由。
 func registerPublicRoutes(mux *http.ServeMux, opts Options) {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
@@ -40,6 +41,7 @@ func registerPublicRoutes(mux *http.ServeMux, opts Options) {
 	})
 }
 
+// registerStatusRoutes 注册服务端状态查询与日志尾读路由。
 func registerStatusRoutes(mux *http.ServeMux, opts Options, version string, startedAt time.Time) {
 	mux.HandleFunc("GET /v1/ops/status", func(w http.ResponseWriter, _ *http.Request) {
 		resp := opsproto.Status{

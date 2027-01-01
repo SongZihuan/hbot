@@ -2,9 +2,11 @@ package main
 
 import "github.com/spf13/cobra"
 
-// serverFlags 保存 server 命令树的持久标志。
+// serverFlags 保存 `server` 命令树的持久标志。
 type serverFlags struct {
-	homeDir    string
+	// homeDir 是宿主根目录覆写路径（默认 `~/.hbot`）。
+	homeDir string
+	// configPath 是宿主 `config.yaml` 文件路径覆写。
 	configPath string
 }
 
