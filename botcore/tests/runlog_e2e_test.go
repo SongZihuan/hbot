@@ -23,7 +23,7 @@ func TestRunLogE2ERoundLinksModelAndToolEvents(t *testing.T) {
 	startBotInstance(t, botcore.Config{
 		BotID:        "event-bot",
 		DataDir:      dir,
-		SystemPrompt: "event-log-e2e",
+		SystemPrompt: "runlog-e2e",
 		PollInterval: 30 * time.Millisecond,
 		PollWaitSec:  1,
 		LLM:          newTestLLMConfig(model),
@@ -79,7 +79,7 @@ func TestRunLogE2ERoundLinksModelAndToolEvents(t *testing.T) {
 	}
 	prompt := firstEvent(events, "system_prompt")
 	content, _ := prompt["content"].(string)
-	if !strings.Contains(content, "event-log-e2e") {
+	if !strings.Contains(content, "runlog-e2e") {
 		t.Fatalf("system_prompt missing host prompt: %q", content)
 	}
 	if firstField(events, "todo_in", "todo_id") == "" {

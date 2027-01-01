@@ -291,8 +291,8 @@ poll_interval: null
 max_tokens: ~
 timeline_limit:
 compact_threshold: null
-event_log_disabled:
-event_log_retain_days: null
+runlog_disabled:
+runlog_retain_days: null
 llm:
   provider: openai
   model: gpt-4o-mini
