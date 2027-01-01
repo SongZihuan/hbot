@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SongZihuan/hbot/hbot/internal/common/opsproto"
+	"github.com/SongZihuan/hbot/hbot/internal/common/opsapi"
 	"github.com/SongZihuan/hbot/hbot/internal/server/botruntime"
 )
 
@@ -174,8 +174,8 @@ func writeTestBot(t *testing.T, home, id, body string) {
 	}
 }
 
-func botsByID(list []opsproto.BotInfo) map[string]opsproto.BotInfo {
-	out := make(map[string]opsproto.BotInfo, len(list))
+func botsByID(list []opsapi.BotInfo) map[string]opsapi.BotInfo {
+	out := make(map[string]opsapi.BotInfo, len(list))
 	for _, b := range list {
 		out[b.ID] = b
 	}

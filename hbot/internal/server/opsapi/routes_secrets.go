@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/SongZihuan/hbot/hbot/internal/common/opsproto"
+	commonopsapi "github.com/SongZihuan/hbot/hbot/internal/common/opsapi"
 	"github.com/SongZihuan/hbot/secret"
 )
 
@@ -16,7 +16,7 @@ func registerSecretRoutes(mux *http.ServeMux, opts Options) {
 			writeError(w, http.StatusServiceUnavailable, "secret store unavailable")
 			return
 		}
-		writeJSON(w, http.StatusOK, opsproto.SealPublicKeyResponse{
+		writeJSON(w, http.StatusOK, commonopsapi.SealPublicKeyResponse{
 			Algorithm: secret.SealAlgorithm,
 			PublicKey: base64.StdEncoding.EncodeToString(opts.Secrets.PublicKey()),
 		})
@@ -26,14 +26,14 @@ func registerSecretRoutes(mux *http.ServeMux, opts Options) {
 			writeError(w, http.StatusServiceUnavailable, "secret store unavailable")
 			return
 		}
-		writeJSON(w, http.StatusOK, opsproto.SecretListResponse{Secrets: opts.Secrets.ListNames(r.PathValue("id"))})
+		writeJSON(w, http.StatusOK, commonopsapi.SecretListResponse{Secrets: opts.Secrets.ListNames(r.PathValue("id"))})
 	})
 	mux.HandleFunc("PUT /v1/ops/bots/{id}/secrets/{scope}", func(w http.ResponseWriter, r *http.Request) {
 		if opts.Secrets == nil {
 			writeError(w, http.StatusServiceUnavailable, "secret store unavailable")
 			return
 		}
-		var req opsproto.SetSecretRequest
+		var req commonopsapi.SetSecretRequest
 		if err := decodeJSON(r, &req); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return

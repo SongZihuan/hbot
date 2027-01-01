@@ -1,4 +1,4 @@
-package opsproto
+package opsapi
 
 // SealPublicKeyResponse 描述 GET /v1/ops/secrets/public-key 返回的信封加密公钥。
 type SealPublicKeyResponse struct {

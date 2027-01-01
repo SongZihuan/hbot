@@ -10,8 +10,8 @@ excludeFiles:
 components:
   cmd:
     in: cmd/hbot
-  server-host:
-    in: internal/server/serverhost
+  server-app:
+    in: internal/server/app
   server-botruntime:
     in: internal/server/botruntime
   server-opsapi:
@@ -28,13 +28,13 @@ components:
 deps:
   cmd:
     mayDependOn:
-      - server-host
+      - server-app
       - server-botruntime
       - server-opsapi
       - server-config
       - client
       - common
-  server-host:
+  server-app:
     mayDependOn:
       - server-botruntime
       - server-opsapi

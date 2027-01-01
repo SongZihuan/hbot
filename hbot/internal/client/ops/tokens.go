@@ -6,12 +6,12 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/SongZihuan/hbot/hbot/internal/common/opsproto"
+	"github.com/SongZihuan/hbot/hbot/internal/common/opsapi"
 )
 
 // ListTokens 获取全部 Ops 管理员令牌的元数据列表。
-func (c *Client) ListTokens(ctx context.Context) ([]opsproto.TokenInfo, error) {
-	var resp opsproto.TokenListResponse
+func (c *Client) ListTokens(ctx context.Context) ([]opsapi.TokenInfo, error) {
+	var resp opsapi.TokenListResponse
 	err := c.doJSON(ctx, jsonRequest{
 		method: http.MethodGet,
 		path:   "/v1/ops/tokens",
@@ -22,13 +22,13 @@ func (c *Client) ListTokens(ctx context.Context) ([]opsproto.TokenInfo, error) {
 }
 
 // IssueToken 签发新的 Ops 管理员令牌，返回的明文令牌仅出现这一次。
-func (c *Client) IssueToken(ctx context.Context, label string) (opsproto.IssuedToken, error) {
-	var resp opsproto.IssuedToken
+func (c *Client) IssueToken(ctx context.Context, label string) (opsapi.IssuedToken, error) {
+	var resp opsapi.IssuedToken
 	err := c.doJSON(ctx, jsonRequest{
 		method: http.MethodPost,
 		path:   "/v1/ops/tokens",
 		auth:   authRequired,
-		in:     opsproto.IssueTokenRequest{Label: strings.TrimSpace(label)},
+		in:     opsapi.IssueTokenRequest{Label: strings.TrimSpace(label)},
 		out:    &resp,
 	})
 	return resp, err

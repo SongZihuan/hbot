@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SongZihuan/hbot/hbot/internal/common/opsproto"
+	commonopsapi "github.com/SongZihuan/hbot/hbot/internal/common/opsapi"
 	"github.com/SongZihuan/hbot/hbot/internal/server/config"
 	"github.com/SongZihuan/hbot/hbot/internal/server/opsapi"
 	"github.com/SongZihuan/hbot/secret"
@@ -25,14 +25,14 @@ const (
 )
 
 type fakeBackend struct {
-	bots   []opsproto.BotInfo
+	bots   []commonopsapi.BotInfo
 	bundle []byte
 }
 
-func (f *fakeBackend) ListBots() []opsproto.BotInfo { return f.bots }
-func (f *fakeBackend) StartBot(string) error        { return nil }
-func (f *fakeBackend) StopBot(string) error         { return nil }
-func (f *fakeBackend) RestartBot(string) error      { return nil }
+func (f *fakeBackend) ListBots() []commonopsapi.BotInfo { return f.bots }
+func (f *fakeBackend) StartBot(string) error            { return nil }
+func (f *fakeBackend) StopBot(string) error             { return nil }
+func (f *fakeBackend) RestartBot(string) error          { return nil }
 func (f *fakeBackend) GetBot(string) (config.BotConfig, error) {
 	return config.BotConfig{}, nil
 }
@@ -74,7 +74,7 @@ func TestOpsAPIPairSealedSecretBundleAndRevoke(t *testing.T) {
 	}
 	pair := opsapi.NewPairManager(tokStore)
 	backend := &fakeBackend{
-		bots:   []opsproto.BotInfo{{ID: "b1", Provider: "openai", Model: "gpt-4o-mini", State: "running"}},
+		bots:   []commonopsapi.BotInfo{{ID: "b1", Provider: "openai", Model: "gpt-4o-mini", State: "running"}},
 		bundle: []byte("gz-bytes"),
 	}
 
@@ -103,16 +103,16 @@ func TestOpsAPIPairSealedSecretBundleAndRevoke(t *testing.T) {
 	}
 
 	// Issue one-time pairing code and redeem.
-	issuedPair, err := pair.Issue(opsproto.PairIssueRequest{Label: "laptop"})
+	issuedPair, err := pair.Issue(commonopsapi.PairIssueRequest{Label: "laptop"})
 	if err != nil {
 		t.Fatalf("pair.Issue: %v", err)
 	}
-	body, _ := json.Marshal(opsproto.PairRedeemRequest{Code: issuedPair.Code})
+	body, _ := json.Marshal(commonopsapi.PairRedeemRequest{Code: issuedPair.Code})
 	resp, err = http.Post(srv.URL+"/v1/ops/pair/exchange", "application/json", bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var redeemed opsproto.PairRedeemResponse
+	var redeemed commonopsapi.PairRedeemResponse
 	_ = json.NewDecoder(resp.Body).Decode(&redeemed)
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || !strings.HasPrefix(redeemed.Token, testTokenPrefix) {
@@ -141,7 +141,7 @@ func TestOpsAPIPairSealedSecretBundleAndRevoke(t *testing.T) {
 
 	// Status includes seal_public_key and bots.
 	resp = authReq(http.MethodGet, "/v1/ops/status", nil)
-	var st opsproto.Status
+	var st commonopsapi.Status
 	_ = json.NewDecoder(resp.Body).Decode(&st)
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || len(st.Bots) != 1 || st.SealPublicKey == "" {
@@ -161,7 +161,7 @@ func TestOpsAPIPairSealedSecretBundleAndRevoke(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	payload, _ := json.Marshal(opsproto.SetSecretRequest{
+	payload, _ := json.Marshal(commonopsapi.SetSecretRequest{
 		Algorithm:  secret.SealAlgorithm,
 		Ciphertext: base64.StdEncoding.EncodeToString(sealed),
 	})

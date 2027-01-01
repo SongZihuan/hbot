@@ -1,4 +1,4 @@
-package opsproto
+package opsapi
 
 import "time"
 

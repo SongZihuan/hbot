@@ -8,13 +8,13 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/SongZihuan/hbot/hbot/internal/common/opsproto"
+	"github.com/SongZihuan/hbot/hbot/internal/common/opsapi"
 	"github.com/SongZihuan/hbot/secret"
 )
 
 // SealPublicKey 获取服务端的 X25519 信封加密公钥。
 func (c *Client) SealPublicKey(ctx context.Context) ([]byte, error) {
-	var resp opsproto.SealPublicKeyResponse
+	var resp opsapi.SealPublicKeyResponse
 	err := c.doJSON(ctx, jsonRequest{
 		method: http.MethodGet,
 		path:   "/v1/ops/secrets/public-key",
@@ -45,7 +45,7 @@ func (c *Client) SetSecret(ctx context.Context, botID, scope, value string) erro
 		method: http.MethodPut,
 		path:   path,
 		auth:   authRequired,
-		in: opsproto.SetSecretRequest{
+		in: opsapi.SetSecretRequest{
 			Algorithm:  secret.SealAlgorithm,
 			Ciphertext: base64.StdEncoding.EncodeToString(sealed),
 		},
@@ -54,7 +54,7 @@ func (c *Client) SetSecret(ctx context.Context, botID, scope, value string) erro
 
 // ListSecrets 列出指定 botID 已存储的凭据 scope 名称（不含明文值）。
 func (c *Client) ListSecrets(ctx context.Context, botID string) ([]string, error) {
-	var resp opsproto.SecretListResponse
+	var resp opsapi.SecretListResponse
 	path := "/v1/ops/bots/" + url.PathEscape(botID) + "/secrets"
 	err := c.doJSON(ctx, jsonRequest{
 		method: http.MethodGet,

@@ -7,17 +7,17 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/SongZihuan/hbot/hbot/internal/common/opsproto"
+	"github.com/SongZihuan/hbot/hbot/internal/common/opsapi"
 )
 
 // RedeemPair 使用一次性配对码向服务端兑换持久化管理员令牌。
-func (c *Client) RedeemPair(ctx context.Context, code, label string) (opsproto.PairRedeemResponse, error) {
-	var res opsproto.PairRedeemResponse
+func (c *Client) RedeemPair(ctx context.Context, code, label string) (opsapi.PairRedeemResponse, error) {
+	var res opsapi.PairRedeemResponse
 	err := c.doJSON(ctx, jsonRequest{
 		method: http.MethodPost,
 		path:   "/v1/ops/pair/exchange",
 		auth:   authNone,
-		in: opsproto.PairRedeemRequest{
+		in: opsapi.PairRedeemRequest{
 			Code:  strings.TrimSpace(code),
 			Label: strings.TrimSpace(label),
 		},
@@ -27,8 +27,8 @@ func (c *Client) RedeemPair(ctx context.Context, code, label string) (opsproto.P
 }
 
 // Status 查询 GET /v1/ops/status 获取服务端整体状态。
-func (c *Client) Status(ctx context.Context) (opsproto.Status, error) {
-	var st opsproto.Status
+func (c *Client) Status(ctx context.Context) (opsapi.Status, error) {
+	var st opsapi.Status
 	err := c.doJSON(ctx, jsonRequest{
 		method: http.MethodGet,
 		path:   "/v1/ops/status",

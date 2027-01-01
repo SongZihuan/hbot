@@ -5,12 +5,12 @@ import (
 	"net/http"
 	"net/url"
 
-	"github.com/SongZihuan/hbot/hbot/internal/common/opsproto"
+	"github.com/SongZihuan/hbot/hbot/internal/common/opsapi"
 )
 
 // ListBots 查询 GET /v1/ops/bots 返回全部 Bot 的配置摘要与运行状态。
-func (c *Client) ListBots(ctx context.Context) ([]opsproto.BotInfo, error) {
-	var resp opsproto.BotListResponse
+func (c *Client) ListBots(ctx context.Context) ([]opsapi.BotInfo, error) {
+	var resp opsapi.BotListResponse
 	err := c.doJSON(ctx, jsonRequest{
 		method: http.MethodGet,
 		path:   "/v1/ops/bots",

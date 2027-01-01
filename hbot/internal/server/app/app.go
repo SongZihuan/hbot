@@ -1,4 +1,4 @@
-package serverhost
+package app
 
 import (
 	"context"
@@ -11,7 +11,7 @@ import (
 	"sync/atomic"
 
 	"github.com/SongZihuan/hbot/hbot/internal/common/localipc"
-	"github.com/SongZihuan/hbot/hbot/internal/common/opsproto"
+	commonopsapi "github.com/SongZihuan/hbot/hbot/internal/common/opsapi"
 	"github.com/SongZihuan/hbot/hbot/internal/server/config"
 	"github.com/SongZihuan/hbot/hbot/internal/server/opsapi"
 	"github.com/kardianos/service"
@@ -38,8 +38,8 @@ func ipcClient(home string) *localipc.Client {
 }
 
 // Pair 通过本机 `control.sock` 向运行中的服务端申请一次性内存配对码。
-func Pair(ctx context.Context, home string, req opsproto.PairIssueRequest) (opsproto.PairIssueResponse, error) {
-	var res opsproto.PairIssueResponse
+func Pair(ctx context.Context, home string, req commonopsapi.PairIssueRequest) (commonopsapi.PairIssueResponse, error) {
+	var res commonopsapi.PairIssueResponse
 	err := ipcClient(home).DoJSON(ctx, localipc.JSONRequest{
 		Method: http.MethodPost,
 		Path:   "/pair",
@@ -55,7 +55,7 @@ func Run(ctx context.Context, home, configPath string, logWriter io.Writer) erro
 		ctx = context.Background()
 	}
 	if err := os.MkdirAll(home, 0o700); err != nil {
-		return fmt.Errorf("serverhost: create home dir: %w", err)
+		return fmt.Errorf("app: create home dir: %w", err)
 	}
 	if logWriter == nil {
 		logWriter = os.Stderr

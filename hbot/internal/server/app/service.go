@@ -1,4 +1,4 @@
-package serverhost
+package app
 
 import (
 	"context"
@@ -76,7 +76,7 @@ func (p *svcProgram) Stop(service.Service) error {
 	case err := <-p.done:
 		return err
 	case <-time.After(20 * time.Second):
-		return fmt.Errorf("serverhost: service stop timeout")
+		return fmt.Errorf("app: service stop timeout")
 	}
 }
 

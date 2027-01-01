@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/SongZihuan/hbot/hbot/internal/common/opsproto"
+	commonopsapi "github.com/SongZihuan/hbot/hbot/internal/common/opsapi"
 )
 
 // DefaultPairTTL 是一次性配对码签发后的默认有效时长。
@@ -82,17 +82,17 @@ func (p *PairManager) BindTokens(tokens *TokenStore) {
 }
 
 // Issue 生成一个一次性配对码，仅在内存中保留其 SHA-256 摘要。
-func (p *PairManager) Issue(req opsproto.PairIssueRequest) (opsproto.PairIssueResponse, error) {
+func (p *PairManager) Issue(req commonopsapi.PairIssueRequest) (commonopsapi.PairIssueResponse, error) {
 	raw := make([]byte, 32)
 	if _, err := io.ReadFull(rand.Reader, raw); err != nil {
-		return opsproto.PairIssueResponse{}, err
+		return commonopsapi.PairIssueResponse{}, err
 	}
 	code := hex.EncodeToString(raw)
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.tokens == nil {
-		return opsproto.PairIssueResponse{}, ErrPairNotReady
+		return commonopsapi.PairIssueResponse{}, ErrPairNotReady
 	}
 	now := p.now()
 	exp := now.Add(p.ttl)
@@ -106,7 +106,7 @@ func (p *PairManager) Issue(req opsproto.PairIssueRequest) (opsproto.PairIssueRe
 		revokeOld: req.RevokeOld,
 		expiresAt: exp,
 	})
-	return opsproto.PairIssueResponse{
+	return commonopsapi.PairIssueResponse{
 		Code:      code,
 		Label:     strings.TrimSpace(req.Label),
 		ExpiresAt: exp,
@@ -115,22 +115,22 @@ func (p *PairManager) Issue(req opsproto.PairIssueRequest) (opsproto.PairIssueRe
 }
 
 // Redeem 核销一个有效的一次性配对码，并签发新的持久化 Ops 管理员令牌。
-func (p *PairManager) Redeem(req opsproto.PairRedeemRequest) (opsproto.PairRedeemResponse, error) {
+func (p *PairManager) Redeem(req commonopsapi.PairRedeemRequest) (commonopsapi.PairRedeemResponse, error) {
 	code := strings.TrimSpace(req.Code)
 	if code == "" {
-		return opsproto.PairRedeemResponse{}, ErrPairInvalidCode
+		return commonopsapi.PairRedeemResponse{}, ErrPairInvalidCode
 	}
 	digest := sha256.Sum256([]byte(code))
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.tokens == nil {
-		return opsproto.PairRedeemResponse{}, ErrPairNotReady
+		return commonopsapi.PairRedeemResponse{}, ErrPairNotReady
 	}
 	now := p.now()
 	idx := p.findValidEntryLocked(digest, now)
 	if idx < 0 {
-		return opsproto.PairRedeemResponse{}, ErrPairInvalidCode
+		return commonopsapi.PairRedeemResponse{}, ErrPairInvalidCode
 	}
 	entry := p.entries[idx]
 	p.entries = append(p.entries[:idx], p.entries[idx+1:]...)
@@ -139,7 +139,7 @@ func (p *PairManager) Redeem(req opsproto.PairRedeemRequest) (opsproto.PairRedee
 	if entry.revokeOld {
 		n, err := p.tokens.RevokeAll()
 		if err != nil {
-			return opsproto.PairRedeemResponse{}, err
+			return commonopsapi.PairRedeemResponse{}, err
 		}
 		revoked = n
 	}
@@ -149,9 +149,9 @@ func (p *PairManager) Redeem(req opsproto.PairRedeemRequest) (opsproto.PairRedee
 	}
 	issued, err := p.tokens.Issue(label)
 	if err != nil {
-		return opsproto.PairRedeemResponse{}, err
+		return commonopsapi.PairRedeemResponse{}, err
 	}
-	return opsproto.PairRedeemResponse{
+	return commonopsapi.PairRedeemResponse{
 		Token:            issued.Token,
 		TokenID:          issued.ID,
 		Label:            issued.Label,
@@ -173,7 +173,7 @@ func (p *PairManager) findValidEntryLocked(digest [sha256.Size]byte, now time.Ti
 
 // HandleControlIssue 处理经本机 `control.sock` 发来的 `POST /pair` 请求。
 func (p *PairManager) HandleControlIssue(w http.ResponseWriter, r *http.Request) {
-	var req opsproto.PairIssueRequest
+	var req commonopsapi.PairIssueRequest
 	if err := decodePairIssueBody(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
@@ -192,7 +192,7 @@ func (p *PairManager) HandleControlIssue(w http.ResponseWriter, r *http.Request)
 }
 
 // decodePairIssueBody 读取可选的配对签发请求体；空体时保持 req 零值并返回 nil。
-func decodePairIssueBody(r *http.Request, req *opsproto.PairIssueRequest) error {
+func decodePairIssueBody(r *http.Request, req *commonopsapi.PairIssueRequest) error {
 	if r.Body == nil {
 		return nil
 	}

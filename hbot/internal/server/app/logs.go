@@ -1,4 +1,4 @@
-package serverhost
+package app
 
 import (
 	"bytes"
@@ -21,7 +21,7 @@ func readLogTail(home string, lines int, out io.Writer) error {
 	path := LogPath(home)
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("serverhost: log file not found: %s", path)
+		return fmt.Errorf("app: log file not found: %s", path)
 	}
 	if err != nil {
 		return err

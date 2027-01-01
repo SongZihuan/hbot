@@ -1,4 +1,4 @@
-package serverhost
+package app
 
 import (
 	"context"
@@ -72,7 +72,7 @@ func startOpsServer(
 	opsAddr := rt.Config().Server.OpsAddr
 	opsLn, err := net.Listen("tcp", opsAddr)
 	if err != nil {
-		return nil, nil, fmt.Errorf("serverhost: listen ops %s: %w", opsAddr, err)
+		return nil, nil, fmt.Errorf("app: listen ops %s: %w", opsAddr, err)
 	}
 	srv := &http.Server{
 		Addr: opsAddr,
