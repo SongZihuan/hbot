@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/SongZihuan/hbot/hbot/internal/common/opsproto"
 )
 
 func registerPublicRoutes(mux *http.ServeMux, opts Options) {
@@ -19,7 +21,7 @@ func registerPublicRoutes(mux *http.ServeMux, opts Options) {
 			writeError(w, http.StatusServiceUnavailable, "pairing disabled")
 			return
 		}
-		var req PairRedeemRequest
+		var req opsproto.PairRedeemRequest
 		if err := decodeJSON(r, &req); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
@@ -40,17 +42,17 @@ func registerPublicRoutes(mux *http.ServeMux, opts Options) {
 
 func registerStatusRoutes(mux *http.ServeMux, opts Options, version string, startedAt time.Time) {
 	mux.HandleFunc("GET /v1/ops/status", func(w http.ResponseWriter, _ *http.Request) {
-		resp := StatusResponse{
+		resp := opsproto.Status{
 			Status:    "running",
 			Version:   version,
 			StartedAt: startedAt,
 			OpsAddr:   opts.OpsAddr,
 		}
-		if opts.Controller != nil {
-			resp.Bots = opts.Controller.ListBots()
-			if s := opts.Controller.Secrets(); s != nil {
-				resp.SealPublicKey = base64.StdEncoding.EncodeToString(s.PublicKey())
-			}
+		if opts.Bots != nil {
+			resp.Bots = opts.Bots.ListBots()
+		}
+		if opts.Secrets != nil {
+			resp.SealPublicKey = base64.StdEncoding.EncodeToString(opts.Secrets.PublicKey())
 		}
 		writeJSON(w, http.StatusOK, resp)
 	})

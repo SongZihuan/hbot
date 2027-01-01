@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/SongZihuan/hbot/hbot/internal/common/opsproto"
 )
 
 // DefaultPairTTL is how long an issued one-time pairing code remains valid.
@@ -31,35 +33,6 @@ var (
 	// ErrPairInvalidCode indicates an unknown, expired, or already-used pairing code.
 	ErrPairInvalidCode = &pairError{http.StatusUnauthorized, "invalid or expired pairing code"}
 )
-
-// PairIssueRequest is sent over control.sock POST /pair.
-type PairIssueRequest struct {
-	Label     string `json:"label,omitempty"`
-	RevokeOld bool   `json:"revoke_old,omitempty"`
-}
-
-// PairIssueResponse returns the one-time pairing code (kept strictly in memory).
-type PairIssueResponse struct {
-	Code      string    `json:"code"`
-	Label     string    `json:"label,omitempty"`
-	ExpiresAt time.Time `json:"expires_at"`
-	RevokeOld bool      `json:"revoke_old,omitempty"`
-}
-
-// PairRedeemRequest is sent to POST /v1/ops/pair/exchange.
-type PairRedeemRequest struct {
-	Code  string `json:"code"`
-	Label string `json:"label,omitempty"`
-}
-
-// PairRedeemResponse returns the newly issued admin token.
-type PairRedeemResponse struct {
-	Token            string    `json:"token"`
-	TokenID          string    `json:"token_id"`
-	Label            string    `json:"label,omitempty"`
-	CreatedAt        time.Time `json:"created_at"`
-	RevokedOldTokens int       `json:"revoked_old_tokens,omitempty"`
-}
 
 type pairEntry struct {
 	hash      [sha256.Size]byte
@@ -95,17 +68,17 @@ func (p *PairManager) BindTokens(tokens *TokenStore) {
 }
 
 // Issue generates a one-time pairing code and keeps only its SHA-256 digest in memory.
-func (p *PairManager) Issue(req PairIssueRequest) (PairIssueResponse, error) {
+func (p *PairManager) Issue(req opsproto.PairIssueRequest) (opsproto.PairIssueResponse, error) {
 	raw := make([]byte, 32)
 	if _, err := io.ReadFull(rand.Reader, raw); err != nil {
-		return PairIssueResponse{}, err
+		return opsproto.PairIssueResponse{}, err
 	}
 	code := hex.EncodeToString(raw)
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.tokens == nil {
-		return PairIssueResponse{}, ErrPairNotReady
+		return opsproto.PairIssueResponse{}, ErrPairNotReady
 	}
 	now := p.now()
 	exp := now.Add(p.ttl)
@@ -119,7 +92,7 @@ func (p *PairManager) Issue(req PairIssueRequest) (PairIssueResponse, error) {
 		revokeOld: req.RevokeOld,
 		expiresAt: exp,
 	})
-	return PairIssueResponse{
+	return opsproto.PairIssueResponse{
 		Code:      code,
 		Label:     strings.TrimSpace(req.Label),
 		ExpiresAt: exp,
@@ -128,17 +101,17 @@ func (p *PairManager) Issue(req PairIssueRequest) (PairIssueResponse, error) {
 }
 
 // Redeem consumes a valid pairing code and issues a new Ops admin token.
-func (p *PairManager) Redeem(req PairRedeemRequest) (PairRedeemResponse, error) {
+func (p *PairManager) Redeem(req opsproto.PairRedeemRequest) (opsproto.PairRedeemResponse, error) {
 	code := strings.TrimSpace(req.Code)
 	if code == "" {
-		return PairRedeemResponse{}, ErrPairInvalidCode
+		return opsproto.PairRedeemResponse{}, ErrPairInvalidCode
 	}
 	digest := sha256.Sum256([]byte(code))
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.tokens == nil {
-		return PairRedeemResponse{}, ErrPairNotReady
+		return opsproto.PairRedeemResponse{}, ErrPairNotReady
 	}
 	now := p.now()
 	idx := -1
@@ -148,7 +121,7 @@ func (p *PairManager) Redeem(req PairRedeemRequest) (PairRedeemResponse, error) 
 		}
 	}
 	if idx < 0 {
-		return PairRedeemResponse{}, ErrPairInvalidCode
+		return opsproto.PairRedeemResponse{}, ErrPairInvalidCode
 	}
 	entry := p.entries[idx]
 	p.entries = append(p.entries[:idx], p.entries[idx+1:]...)
@@ -157,7 +130,7 @@ func (p *PairManager) Redeem(req PairRedeemRequest) (PairRedeemResponse, error) 
 	if entry.revokeOld {
 		n, err := p.tokens.RevokeAll()
 		if err != nil {
-			return PairRedeemResponse{}, err
+			return opsproto.PairRedeemResponse{}, err
 		}
 		revoked = n
 	}
@@ -167,9 +140,9 @@ func (p *PairManager) Redeem(req PairRedeemRequest) (PairRedeemResponse, error) 
 	}
 	issued, err := p.tokens.Issue(label)
 	if err != nil {
-		return PairRedeemResponse{}, err
+		return opsproto.PairRedeemResponse{}, err
 	}
-	return PairRedeemResponse{
+	return opsproto.PairRedeemResponse{
 		Token:            issued.Token,
 		TokenID:          issued.ID,
 		Label:            issued.Label,
@@ -180,15 +153,10 @@ func (p *PairManager) Redeem(req PairRedeemRequest) (PairRedeemResponse, error) 
 
 // HandleControlIssue handles POST /pair over localipc control.sock.
 func (p *PairManager) HandleControlIssue(w http.ResponseWriter, r *http.Request) {
-	var req PairIssueRequest
-	if r.Body != nil {
-		raw, err := io.ReadAll(io.LimitReader(r.Body, 16<<10))
-		if err == nil && len(strings.TrimSpace(string(raw))) > 0 {
-			if err := json.Unmarshal(raw, &req); err != nil {
-				writeError(w, http.StatusBadRequest, "invalid request body")
-				return
-			}
-		}
+	var req opsproto.PairIssueRequest
+	if err := decodePairIssueBody(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
 	}
 	res, err := p.Issue(req)
 	if err != nil {
@@ -201,4 +169,15 @@ func (p *PairManager) HandleControlIssue(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func decodePairIssueBody(r *http.Request, req *opsproto.PairIssueRequest) error {
+	if r.Body == nil {
+		return nil
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 16<<10))
+	if err != nil || len(strings.TrimSpace(string(raw))) == 0 {
+		return nil
+	}
+	return json.Unmarshal(raw, req)
 }

@@ -6,21 +6,23 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+
+	"github.com/SongZihuan/hbot/hbot/internal/common/opsproto"
 )
 
 // RedeemPair exchanges a one-time pairing code for a persistent admin token.
-func (c *Client) RedeemPair(ctx context.Context, code, label string) (PairResult, error) {
-	var res PairResult
-	err := c.doJSON(ctx, http.MethodPost, "/v1/ops/pair/exchange", false, map[string]string{
-		"code":  strings.TrimSpace(code),
-		"label": strings.TrimSpace(label),
+func (c *Client) RedeemPair(ctx context.Context, code, label string) (opsproto.PairRedeemResponse, error) {
+	var res opsproto.PairRedeemResponse
+	err := c.doJSON(ctx, http.MethodPost, "/v1/ops/pair/exchange", false, opsproto.PairRedeemRequest{
+		Code:  strings.TrimSpace(code),
+		Label: strings.TrimSpace(label),
 	}, &res)
 	return res, err
 }
 
 // Status queries GET /v1/ops/status.
-func (c *Client) Status(ctx context.Context) (Status, error) {
-	var st Status
+func (c *Client) Status(ctx context.Context) (opsproto.Status, error) {
+	var st opsproto.Status
 	err := c.doJSON(ctx, http.MethodGet, "/v1/ops/status", true, nil, &st)
 	return st, err
 }

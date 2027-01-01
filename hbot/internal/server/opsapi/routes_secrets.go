@@ -5,39 +5,34 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/SongZihuan/hbot/hbot/internal/common/opsproto"
 	"github.com/SongZihuan/hbot/secret"
 )
 
 func registerSecretRoutes(mux *http.ServeMux, opts Options) {
 	mux.HandleFunc("GET /v1/ops/secrets/public-key", func(w http.ResponseWriter, _ *http.Request) {
-		s := opts.Controller.Secrets()
-		if s == nil {
+		if opts.Secrets == nil {
 			writeError(w, http.StatusServiceUnavailable, "secret store unavailable")
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]string{
-			"algorithm":  secret.SealAlgorithm,
-			"public_key": base64.StdEncoding.EncodeToString(s.PublicKey()),
+		writeJSON(w, http.StatusOK, opsproto.SealPublicKeyResponse{
+			Algorithm: secret.SealAlgorithm,
+			PublicKey: base64.StdEncoding.EncodeToString(opts.Secrets.PublicKey()),
 		})
 	})
 	mux.HandleFunc("GET /v1/ops/bots/{id}/secrets", func(w http.ResponseWriter, r *http.Request) {
-		s := opts.Controller.Secrets()
-		if s == nil {
+		if opts.Secrets == nil {
 			writeError(w, http.StatusServiceUnavailable, "secret store unavailable")
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"secrets": s.ListNames(r.PathValue("id"))})
+		writeJSON(w, http.StatusOK, opsproto.SecretListResponse{Secrets: opts.Secrets.ListNames(r.PathValue("id"))})
 	})
 	mux.HandleFunc("PUT /v1/ops/bots/{id}/secrets/{scope}", func(w http.ResponseWriter, r *http.Request) {
-		s := opts.Controller.Secrets()
-		if s == nil {
+		if opts.Secrets == nil {
 			writeError(w, http.StatusServiceUnavailable, "secret store unavailable")
 			return
 		}
-		var req struct {
-			Algorithm  string `json:"algorithm"`
-			Ciphertext string `json:"ciphertext"`
-		}
+		var req opsproto.SetSecretRequest
 		if err := decodeJSON(r, &req); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
@@ -53,21 +48,20 @@ func registerSecretRoutes(mux *http.ServeMux, opts Options) {
 		}
 		botID := r.PathValue("id")
 		scope := r.PathValue("scope")
-		if err := s.SetSealed(botID, scope, sealed); err != nil {
+		if err := opts.Secrets.SetSealed(botID, scope, sealed); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"bot_id": botID, "scope": scope, "stored": true})
 	})
 	mux.HandleFunc("DELETE /v1/ops/bots/{id}/secrets/{scope}", func(w http.ResponseWriter, r *http.Request) {
-		s := opts.Controller.Secrets()
-		if s == nil {
+		if opts.Secrets == nil {
 			writeError(w, http.StatusServiceUnavailable, "secret store unavailable")
 			return
 		}
 		botID := r.PathValue("id")
 		scope := r.PathValue("scope")
-		if err := s.Delete(botID, scope); err != nil {
+		if err := opts.Secrets.Delete(botID, scope); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}

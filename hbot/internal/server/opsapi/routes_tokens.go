@@ -1,15 +1,17 @@
 package opsapi
 
-import "net/http"
+import (
+	"net/http"
+
+	"github.com/SongZihuan/hbot/hbot/internal/common/opsproto"
+)
 
 func registerTokenRoutes(mux *http.ServeMux, opts Options) {
 	mux.HandleFunc("GET /v1/ops/tokens", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"tokens": opts.Tokens.List()})
+		writeJSON(w, http.StatusOK, opsproto.TokenListResponse{Tokens: opts.Tokens.List()})
 	})
 	mux.HandleFunc("POST /v1/ops/tokens", func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			Label string `json:"label"`
-		}
+		var req opsproto.IssueTokenRequest
 		_ = decodeJSONOptional(r, &req)
 		issued, err := opts.Tokens.Issue(req.Label)
 		if err != nil {

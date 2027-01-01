@@ -17,49 +17,6 @@ const (
 	maxRespBytes   = 4 << 20
 )
 
-// BotInfo mirrors the server's /v1/ops/bots item payload.
-type BotInfo struct {
-	ID        string    `json:"id"`
-	Provider  string    `json:"provider"`
-	Model     string    `json:"model"`
-	State     string    `json:"state"`
-	StartedAt time.Time `json:"started_at,omitzero"`
-	LastError string    `json:"last_error,omitempty"`
-}
-
-// Status mirrors GET /v1/ops/status.
-type Status struct {
-	Status        string    `json:"status"`
-	Version       string    `json:"version"`
-	StartedAt     time.Time `json:"started_at"`
-	OpsAddr       string    `json:"ops_addr,omitempty"`
-	Bots          []BotInfo `json:"bots"`
-	SealPublicKey string    `json:"seal_public_key,omitempty"`
-}
-
-// TokenInfo mirrors persisted admin token metadata.
-type TokenInfo struct {
-	ID        string    `json:"id"`
-	Label     string    `json:"label,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
-	Revoked   bool      `json:"revoked"`
-}
-
-// IssuedToken is returned once when issuing a new token.
-type IssuedToken struct {
-	TokenInfo
-	Token string `json:"token"`
-}
-
-// PairResult mirrors POST /v1/ops/pair/exchange.
-type PairResult struct {
-	Token            string    `json:"token"`
-	TokenID          string    `json:"token_id"`
-	Label            string    `json:"label,omitempty"`
-	CreatedAt        time.Time `json:"created_at"`
-	RevokedOldTokens int       `json:"revoked_old_tokens,omitempty"`
-}
-
 // Client talks to a remote HBot /v1/ops/* control plane.
 type Client struct {
 	baseURL string

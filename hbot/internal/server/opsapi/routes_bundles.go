@@ -4,18 +4,26 @@ import "net/http"
 
 func registerBundleRoutes(mux *http.ServeMux, opts Options) {
 	mux.HandleFunc("GET /v1/ops/bots/{id}/bundle", func(w http.ResponseWriter, r *http.Request) {
+		if opts.Bundles == nil {
+			writeError(w, http.StatusServiceUnavailable, "bundle store unavailable")
+			return
+		}
 		botID := r.PathValue("id")
 		w.Header().Set("Content-Type", "application/gzip")
 		w.Header().Set("Content-Disposition", `attachment; filename="`+botID+`.tar.gz"`)
-		if err := opts.Controller.ExportBotBundle(botID, w); err != nil {
+		if err := opts.Bundles.ExportBotBundle(botID, w); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
 	})
 	mux.HandleFunc("POST /v1/ops/bots/{id}/bundle", func(w http.ResponseWriter, r *http.Request) {
+		if opts.Bundles == nil {
+			writeError(w, http.StatusServiceUnavailable, "bundle store unavailable")
+			return
+		}
 		botID := r.PathValue("id")
 		body := http.MaxBytesReader(w, r.Body, maxBundleBodyBytes)
-		if err := opts.Controller.ImportBotBundle(botID, body); err != nil {
+		if err := opts.Bundles.ImportBotBundle(botID, body); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}

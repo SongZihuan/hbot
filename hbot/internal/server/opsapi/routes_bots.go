@@ -4,15 +4,24 @@ import (
 	"io"
 	"net/http"
 
+	"github.com/SongZihuan/hbot/hbot/internal/common/opsproto"
 	"github.com/SongZihuan/hbot/hbot/internal/server/config"
 )
 
 func registerBotRoutes(mux *http.ServeMux, opts Options) {
 	mux.HandleFunc("GET /v1/ops/bots", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"bots": opts.Controller.ListBots()})
+		if opts.Bots == nil {
+			writeError(w, http.StatusServiceUnavailable, "bot manager unavailable")
+			return
+		}
+		writeJSON(w, http.StatusOK, opsproto.BotListResponse{Bots: opts.Bots.ListBots()})
 	})
 	mux.HandleFunc("GET /v1/ops/bots/{id}", func(w http.ResponseWriter, r *http.Request) {
-		bc, err := opts.Controller.GetBot(r.PathValue("id"))
+		if opts.Bots == nil {
+			writeError(w, http.StatusServiceUnavailable, "bot manager unavailable")
+			return
+		}
+		bc, err := opts.Bots.GetBot(r.PathValue("id"))
 		if err != nil {
 			writeError(w, http.StatusNotFound, err.Error())
 			return
@@ -27,6 +36,10 @@ func registerBotRoutes(mux *http.ServeMux, opts Options) {
 		_, _ = w.Write(raw)
 	})
 	mux.HandleFunc("PUT /v1/ops/bots/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if opts.Bots == nil {
+			writeError(w, http.StatusServiceUnavailable, "bot manager unavailable")
+			return
+		}
 		r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
 		raw, err := io.ReadAll(r.Body)
 		_ = r.Body.Close()
@@ -35,42 +48,40 @@ func registerBotRoutes(mux *http.ServeMux, opts Options) {
 			return
 		}
 		id := r.PathValue("id")
-		if err := opts.Controller.PushBot(id, raw); err != nil {
+		if err := opts.Bots.PushBot(id, raw); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"id": id, "action": "push", "ok": true})
 	})
 	mux.HandleFunc("DELETE /v1/ops/bots/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if opts.Bots == nil {
+			writeError(w, http.StatusServiceUnavailable, "bot manager unavailable")
+			return
+		}
 		id := r.PathValue("id")
-		if err := opts.Controller.DeleteBot(id); err != nil {
+		if err := opts.Bots.DeleteBot(id); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"id": id, "action": "delete", "ok": true})
 	})
-	mux.HandleFunc("POST /v1/ops/bots/{id}/start", func(w http.ResponseWriter, r *http.Request) {
+	registerBotActionRoute(mux, opts, "start", func(b BotManager, id string) error { return b.StartBot(id) })
+	registerBotActionRoute(mux, opts, "stop", func(b BotManager, id string) error { return b.StopBot(id) })
+	registerBotActionRoute(mux, opts, "restart", func(b BotManager, id string) error { return b.RestartBot(id) })
+}
+
+func registerBotActionRoute(mux *http.ServeMux, opts Options, action string, run func(BotManager, string) error) {
+	mux.HandleFunc("POST /v1/ops/bots/{id}/"+action, func(w http.ResponseWriter, r *http.Request) {
+		if opts.Bots == nil {
+			writeError(w, http.StatusServiceUnavailable, "bot manager unavailable")
+			return
+		}
 		id := r.PathValue("id")
-		if err := opts.Controller.StartBot(id); err != nil {
+		if err := run(opts.Bots, id); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"id": id, "action": "start", "ok": true})
-	})
-	mux.HandleFunc("POST /v1/ops/bots/{id}/stop", func(w http.ResponseWriter, r *http.Request) {
-		id := r.PathValue("id")
-		if err := opts.Controller.StopBot(id); err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"id": id, "action": "stop", "ok": true})
-	})
-	mux.HandleFunc("POST /v1/ops/bots/{id}/restart", func(w http.ResponseWriter, r *http.Request) {
-		id := r.PathValue("id")
-		if err := opts.Controller.RestartBot(id); err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"id": id, "action": "restart", "ok": true})
+		writeJSON(w, http.StatusOK, map[string]any{"id": id, "action": action, "ok": true})
 	})
 }

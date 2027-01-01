@@ -10,39 +10,38 @@ excludeFiles:
 components:
   cmd:
     in: cmd/hbot
-  client-config:
-    in: internal/client/config
-  client-ops:
-    in: internal/client/ops
-  localipc:
-    in: internal/common/localipc
-  server-botruntime:
-    in: internal/server/botruntime
+  server-host:
+    in: internal/server/serverhost
+  server-middle:
+    in:
+      - internal/server/botruntime
+      - internal/server/opsapi
   server-config:
     in: internal/server/config
-  server-host:
-    in: internal/server/host
-  server-opsapi:
-    in: internal/server/opsapi
+  client:
+    in:
+      - internal/client/config
+      - internal/client/ops
+  common:
+    in: internal/common/**
 
 deps:
   cmd:
     mayDependOn:
-      - client-config
-      - client-ops
-      - server-config
       - server-host
-  # 以下为当前真实结构中的兄弟包与跨子树依赖，待阶段 4 拆包整理后收紧。
-  server-botruntime:
-    mayDependOn:
+      - server-middle
       - server-config
+      - client
+      - common
   server-host:
     mayDependOn:
-      - localipc
-      - server-botruntime
+      - server-middle
       - server-config
-      - server-opsapi
-  server-opsapi:
+      - common
+  server-middle:
     mayDependOn:
-      - server-botruntime
       - server-config
+      - common
+  client:
+    mayDependOn:
+      - common
