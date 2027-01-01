@@ -5,4 +5,7 @@
 // Server、Ops 控制面或其他正常 Bot。bots 列表为空时 Start 仍成功。
 //
 // [App.RestartBot] 只重建指定 Bot：先停止旧实例，再按当前配置和最新密钥启动。
+//
+// [App.PushBot] 校验后原子写入 bot.d 并只热重启该 Bot。[App.GetBot] 返回
+// 当前定义，不含密钥值。[App.DeleteBot] 停止 Bot 并删除定义，保留运行时状态目录。
 package app

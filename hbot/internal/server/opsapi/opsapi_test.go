@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/SongZihuan/hbot/hbot/internal/server/app"
+	"github.com/SongZihuan/hbot/hbot/internal/server/config"
 	"github.com/SongZihuan/hbot/secret"
 )
 
@@ -30,6 +31,11 @@ func (f *fakeController) ListBots() []app.BotInfo {
 func (f *fakeController) StartBot(string) error   { return nil }
 func (f *fakeController) StopBot(string) error    { return nil }
 func (f *fakeController) RestartBot(string) error { return nil }
+func (f *fakeController) GetBot(string) (config.BotConfig, error) {
+	return config.BotConfig{}, nil
+}
+func (f *fakeController) PushBot(string, []byte) error { return nil }
+func (f *fakeController) DeleteBot(string) error       { return nil }
 func (f *fakeController) ExportBotBundle(_ string, w io.Writer) error {
 	_, err := w.Write(f.bundle)
 	return err

@@ -132,6 +132,22 @@ func (c *Client) RestartBot(ctx context.Context, id string) error {
 	return c.doJSON(ctx, http.MethodPost, "/v1/ops/bots/"+url.PathEscape(id)+"/restart", true, nil, nil)
 }
 
+// GetBot 读取 GET /v1/ops/bots/{id} 返回的 YAML 定义。响应不含密钥值。
+func (c *Client) GetBot(ctx context.Context, id string) ([]byte, error) {
+	return c.doRaw(ctx, http.MethodGet, "/v1/ops/bots/"+url.PathEscape(id), nil)
+}
+
+// PushBot 把 YAML 定义 PUT 到 /v1/ops/bots/{id}。服务端先校验再原子落盘并热重启该 Bot。
+func (c *Client) PushBot(ctx context.Context, id string, raw []byte) error {
+	_, err := c.doRaw(ctx, http.MethodPut, "/v1/ops/bots/"+url.PathEscape(id), raw)
+	return err
+}
+
+// DeleteBot 触发 DELETE /v1/ops/bots/{id}，停止 Bot 并删除定义文件。
+func (c *Client) DeleteBot(ctx context.Context, id string) error {
+	return c.doJSON(ctx, http.MethodDelete, "/v1/ops/bots/"+url.PathEscape(id), true, nil, nil)
+}
+
 // SealPublicKey fetches the server's X25519 envelope encryption public key.
 func (c *Client) SealPublicKey(ctx context.Context) ([]byte, error) {
 	var resp struct {
@@ -281,6 +297,35 @@ func (c *Client) attachAuth(req *http.Request) {
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
 	}
+}
+
+// doRaw 发送带鉴权的原始请求并返回响应体。PUT Bot 定义时 body 为 YAML。
+func (c *Client) doRaw(ctx context.Context, method, path string, in []byte) ([]byte, error) {
+	var body io.Reader
+	if in != nil {
+		body = bytes.NewReader(in)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, body)
+	if err != nil {
+		return nil, err
+	}
+	if in != nil {
+		req.Header.Set("Content-Type", "application/yaml")
+	}
+	c.attachAuth(req)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, decodeError(resp)
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxRespBytes))
+	if err != nil {
+		return nil, err
+	}
+	return raw, nil
 }
 
 func (c *Client) doJSON(ctx context.Context, method, path string, auth bool, in, out any) error {
