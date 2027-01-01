@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-viper/mapstructure/v2"
 	"github.com/knadh/koanf/parsers/yaml"
 	"github.com/knadh/koanf/providers/file"
 	"github.com/knadh/koanf/v2"
@@ -24,7 +25,6 @@ const BotConfigDirName = "bot.d"
 type BotConfig struct {
 	ID               string           `koanf:"id" yaml:"id"`
 	SystemPrompt     string           `koanf:"system_prompt" yaml:"system_prompt,omitempty"`
-	MaxSteps         int              `koanf:"max_steps" yaml:"max_steps,omitempty"`
 	MaxTokens        int              `koanf:"max_tokens" yaml:"max_tokens,omitempty"`
 	TimelineLimit    int              `koanf:"timeline_limit" yaml:"timeline_limit,omitempty"`
 	CompactThreshold int              `koanf:"compact_threshold" yaml:"compact_threshold,omitempty"`
@@ -164,7 +164,14 @@ func loadBotFile(path, expectID string) (BotConfig, error) {
 		return BotConfig{}, fmt.Errorf("config: parse bot file %s: %w", path, err)
 	}
 	var bc BotConfig
-	if err := k.Unmarshal("", &bc); err != nil {
+	// 禁用弱类型转换并要求所有键都映射到字段：字符串数字和未知字段（如已删除的
+	// max_steps）都必须报错，不能静默接受或忽略。
+	if err := k.UnmarshalWithConf("", &bc, koanf.UnmarshalConf{
+		DecoderConfig: &mapstructure.DecoderConfig{
+			WeaklyTypedInput: false,
+			ErrorUnused:      true,
+		},
+	}); err != nil {
 		return BotConfig{}, fmt.Errorf("config: unmarshal bot file %s: %w", path, err)
 	}
 	if strings.TrimSpace(bc.ID) == "" {
@@ -216,9 +223,6 @@ func ValidateBot(b *BotConfig) error {
 	if err := validBotID(b.ID); err != nil {
 		return err
 	}
-	if b.MaxSteps <= 0 {
-		b.MaxSteps = 32
-	}
 	if b.PollInterval != "" {
 		if _, err := time.ParseDuration(b.PollInterval); err != nil {
 			return fmt.Errorf("config: bots[%s].poll_interval: %w", b.ID, err)
@@ -265,7 +269,7 @@ func ValidateBot(b *BotConfig) error {
 
 // ParseBotYAML 解析一份 Bot 定义并校验。expectID 非空时必须与定义中的 id 一致。
 //
-// 解析复用 bot.d 文件加载，接受带引号的数字等宽松写法。校验失败不会写入 bot.d。
+// 解析复用 bot.d 文件加载，数字字段必须是 YAML 数字类型，未知字段会报错。校验失败不会写入 bot.d。
 func ParseBotYAML(raw []byte, expectID string) (BotConfig, error) {
 	f, err := os.CreateTemp("", "hbot-bot-*.yaml")
 	if err != nil {

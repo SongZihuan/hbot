@@ -103,6 +103,8 @@ hbot server pair
 
 配置布局：`~/.hbot/config.yaml` 只保留底座项（`home_dir`、`server.ops_addr`，默认监听 `127.0.0.1:8788`，可改为其他地址）。每个 Bot 的定义放在 `~/.hbot/bot.d/<bot_id>.yaml`。运行时状态仍在 `~/.hbot/bots/<bot_id>/`。
 
+Bot 定义中的数字字段必须使用 YAML 数字类型（不能写成带引号的字符串），未知字段会被拒绝。
+
 某个 `bot.d` 文件损坏时，只把该 Bot 标为 failed，Server 与其他 Bot 继续运行。
 
 远程管理（需已配对的 Ops Token，走 `/v1/ops/*` 鉴权；客户端配置 `~/.hbot/client.yaml` 仅保存 `ops_url` 与 `ops_token`）：
