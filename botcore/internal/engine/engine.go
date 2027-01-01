@@ -13,6 +13,7 @@ import (
 	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
 	mcpcontract "github.com/SongZihuan/hbot/botcore/common/mcp"
 	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
+	"github.com/SongZihuan/hbot/botcore/memory"
 )
 
 const (
@@ -87,7 +88,7 @@ type Engine struct {
 	// toolsets 是按名称注册的全部工具集（含自动挂载的内置工具集）。
 	toolsets map[string]Toolset
 	// memory 是可选的内聚记忆服务，同时实现内置 memory__* 工具集。
-	memory *memoryService
+	memory *memory.Service
 	// todo 是内聚的统一待办队列服务，同时实现内置 todo__* 工具集。
 	todo *todoService
 	// jobs 是内聚的后台任务管理器，同时实现内置 job__* 工具集。
@@ -139,9 +140,9 @@ func New(deps Deps) (*Engine, error) {
 		logger = slog.Default()
 	}
 
-	var memSvc *memoryService
+	var memSvc *memory.Service
 	if deps.Memory != nil {
-		memSvc = newMemoryService(deps.Memory, logger)
+		memSvc = memory.New(deps.Memory, logger)
 	}
 	todoSvc := newTodoService(deps.Todo, logger)
 	tlMgr := newTimelineManager(timelineConfig{
