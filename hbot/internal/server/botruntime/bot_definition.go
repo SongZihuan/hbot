@@ -24,12 +24,15 @@ func (r *Runtime) GetBot(id string) (config.BotConfig, error) {
 	return rec.cfg, nil
 }
 
-// PushBot 校验 Bot 定义与所有 `${secret.名称}` 引用后写入 `state.db`；若该 Bot 正在运行则热重启它。
+// PushBot 校验 Bot 定义与所有 `${secret.名称}` 引用后先写入 `state.db`；写库成功后若该 Bot 正在运行再用新定义重启。
 //
-// 校验失败、存在非法位置的 `${secret.`、包含已删除旧字段（如 `secret_scope`/`auth_header`）
-// 或所引用密钥缺失时直接报错，不写入数据库也不中断正在运行的 Bot。
+// 校验失败、存在非法位置的 `${secret.`、包含已删除旧字段（如 `secret_scope`/`auth_header`）、
+// 所引用密钥缺失或写库失败时直接报错，不中断正在运行的 Bot。
 // 若该 Bot 此前未运行，保存后保持 stopped，等待显式 `bot start`。
 func (r *Runtime) PushBot(id string, raw []byte) error {
+	if err := config.ValidateBotID(id); err != nil {
+		return err
+	}
 	bc, err := config.ParseBotYAML(raw, id)
 	if err != nil {
 		return err
@@ -44,22 +47,16 @@ func (r *Runtime) PushBot(id string, raw []byte) error {
 
 	unlock := r.lockBotOp(bc.ID)
 	defer unlock()
-	wasRunning := r.isBotRunning(bc.ID)
-	if wasRunning {
-		if stopErr := r.stopActiveBot(bc.ID); stopErr != nil {
-			r.logger.Warn("botruntime: bot stop before push rebuild returned error", "bot_id", bc.ID, "err", stopErr)
-		}
-	}
 	if err := saveBotDefinition(r.cfg.HomeDir, bc); err != nil {
-		if wasRunning {
-			r.recordBotFailure(bc.ID, err)
-		}
 		return err
 	}
 	r.upsertBotConfig(bc)
-	if !wasRunning {
+	if !r.isBotRunning(bc.ID) {
 		r.clearBotFailure(bc.ID)
 		return nil
+	}
+	if stopErr := r.stopActiveBot(bc.ID); stopErr != nil {
+		r.logger.Warn("botruntime: bot stop before push rebuild returned error", "bot_id", bc.ID, "err", stopErr)
 	}
 	return r.startBotLocked(bc)
 }

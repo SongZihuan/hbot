@@ -3,12 +3,14 @@ package botruntime_test
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/SongZihuan/hbot/hbot/internal/server/botruntime"
+	_ "modernc.org/sqlite"
 )
 
 func TestPushBotValidationAndMissingSecretsDoNotWriteDB(t *testing.T) {
@@ -172,14 +174,70 @@ func TestDeleteBotRejectsTraversalID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := rt.DeleteBot("../config"); err == nil {
-		t.Fatal("expected traversal bot id to be rejected")
+	for _, badID := range []string{"../config", "a.b", ".", ".."} {
+		if err := rt.DeleteBot(badID); err == nil {
+			t.Fatalf("DeleteBot(%q) should fail", badID)
+		}
+		if _, err := rt.GetBot(badID); err == nil {
+			t.Fatalf("GetBot(%q) should fail", badID)
+		}
+		if err := rt.PushBot(badID, []byte("llm:\n  provider: openai\n  model: gpt-4o-mini\n")); err == nil {
+			t.Fatalf("PushBot(%q) should fail", badID)
+		}
+		if err := rt.ExportBotBundle(badID, &bytes.Buffer{}); err == nil {
+			t.Fatalf("ExportBotBundle(%q) should fail", badID)
+		}
+		if err := rt.ImportBotBundle(badID, &bytes.Buffer{}); err == nil {
+			t.Fatalf("ImportBotBundle(%q) should fail", badID)
+		}
 	}
 	after, err := os.ReadFile(cfgPath)
 	if err != nil {
 		t.Fatalf("config.yaml should remain: %v", err)
 	}
 	if string(after) != string(before) {
-		t.Fatal("traversal delete must not change config.yaml")
+		t.Fatal("invalid bot id operations must not change config.yaml")
+	}
+}
+
+func TestPushBotDBWriteFailureKeepsRunningBot(t *testing.T) {
+	rt := startTwoHealthyBots(t)
+	defer func() { _ = rt.Close() }()
+
+	before := botsByID(rt.ListBots())["alpha"]
+	if before.State != "running" {
+		t.Fatalf("expected alpha running before push, got %+v", before)
+	}
+	oldYAML, ok := readBotDefYAMLFromDB(t, rt.Config().HomeDir, "alpha")
+	if !ok {
+		t.Fatal("expected alpha definition in state.db")
+	}
+
+	// 通过 SQLite 触发器稳定模拟写库失败，验证失败时不会停止正在运行的 Bot。
+	dbPath := filepath.Join(rt.Config().HomeDir, "bots", "alpha", "state.db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`CREATE TRIGGER fail_bot_def_update BEFORE UPDATE ON bot_definitions BEGIN SELECT RAISE(ABORT, 'simulated write failure'); END`)
+	_ = db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	newRaw := []byte("id: alpha\nsystem_prompt: should-fail\nllm:\n  provider: openai\n  model: gpt-4o-mini\n  api_key: ${secret.openai_key}\n")
+	if err := rt.PushBot("alpha", newRaw); err == nil || !strings.Contains(err.Error(), "simulated write failure") {
+		t.Fatalf("expected simulated write failure, got %v", err)
+	}
+	after := botsByID(rt.ListBots())["alpha"]
+	if after.State != "running" {
+		t.Fatalf("expected alpha to remain running after db write failure, got %+v", after)
+	}
+	if !after.StartedAt.Equal(before.StartedAt) {
+		t.Fatalf("alpha StartedAt changed after failed push: before=%s after=%s", before.StartedAt, after.StartedAt)
+	}
+	gotYAML, ok := readBotDefYAMLFromDB(t, rt.Config().HomeDir, "alpha")
+	if !ok || gotYAML != oldYAML {
+		t.Fatalf("expected state.db definition unchanged, got ok=%v yaml=%q", ok, gotYAML)
 	}
 }

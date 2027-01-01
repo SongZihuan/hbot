@@ -22,7 +22,12 @@ func registerBotRoutes(mux *http.ServeMux, opts Options) {
 			writeError(w, http.StatusServiceUnavailable, "bot manager unavailable")
 			return
 		}
-		bc, err := opts.Bots.GetBot(r.PathValue("id"))
+		id := r.PathValue("id")
+		if err := config.ValidateBotID(id); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		bc, err := opts.Bots.GetBot(id)
 		if err != nil {
 			writeError(w, http.StatusNotFound, err.Error())
 			return
@@ -41,6 +46,11 @@ func registerBotRoutes(mux *http.ServeMux, opts Options) {
 			writeError(w, http.StatusServiceUnavailable, "bot manager unavailable")
 			return
 		}
+		id := r.PathValue("id")
+		if err := config.ValidateBotID(id); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
 		raw, err := io.ReadAll(r.Body)
 		_ = r.Body.Close()
@@ -48,7 +58,6 @@ func registerBotRoutes(mux *http.ServeMux, opts Options) {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		id := r.PathValue("id")
 		if err := opts.Bots.PushBot(id, raw); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
@@ -61,6 +70,10 @@ func registerBotRoutes(mux *http.ServeMux, opts Options) {
 			return
 		}
 		id := r.PathValue("id")
+		if err := config.ValidateBotID(id); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		if err := opts.Bots.DeleteBot(id); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return

@@ -197,6 +197,11 @@ func (c *Config) KeysDir() string { return filepath.Join(c.HomeDir, "keys") }
 // DataDir 返回存放宿主运行时数据库与令牌文件的目录路径。
 func (c *Config) DataDir() string { return filepath.Join(c.HomeDir, "data") }
 
+// ImportStagingDir 返回轻状态包导入专用的暂存与备份目录路径。
+//
+// 放在 `data/` 下而非 `bots/` 下，避免启动扫描 Bot 时误将暂存目录或备份目录当作 Bot。
+func (c *Config) ImportStagingDir() string { return filepath.Join(c.DataDir(), "import-staging") }
+
 // SecretDBPath 返回加密 SQLite 密钥库 `secret.db` 的完整路径。
 func (c *Config) SecretDBPath() string { return filepath.Join(c.DataDir(), "secret.db") }
 

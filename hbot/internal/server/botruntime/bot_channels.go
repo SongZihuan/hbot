@@ -13,9 +13,10 @@ import (
 
 // buildEndpoints 将配置中的外部 MCP 端点转换为 [botcore.Option] 切片。
 //
-// HTTP 端点的 headers 与 stdio 端点的 env 均仅在发请求或启动子进程瞬间替换 `${secret.名称}`。
-func (r *Runtime) buildEndpoints(bc config.BotConfig) ([]botcore.Option, error) {
-	resolve := newSecretResolver(r.secrets, bc.ID)
+// HTTP 端点的 headers 与 stdio 端点的 env 均仅在发请求或启动子进程瞬间替换 `${secret.名称}`，
+// 并把解析到的密钥值记入 tracker 供事件日志脱敏。
+func (r *Runtime) buildEndpoints(bc config.BotConfig, tracker *secretTracker) ([]botcore.Option, error) {
+	resolve := newSecretResolver(r.secrets, bc.ID, tracker)
 	opts := make([]botcore.Option, 0, len(bc.Endpoints))
 	for _, ep := range bc.Endpoints {
 		epCfg := botcore.EndpointConfig{
@@ -45,8 +46,8 @@ func (r *Runtime) buildEndpoints(bc config.BotConfig) ([]botcore.Option, error) 
 }
 
 // buildTelegramOption 按 Bot 配置装配内嵌 Telegram MCP 通道，不回退到默认密钥名。
-func (r *Runtime) buildTelegramOption(bc config.BotConfig) (botcore.Option, error) {
-	resolve := newSecretResolver(r.secrets, bc.ID)
+func (r *Runtime) buildTelegramOption(bc config.BotConfig, tracker *secretTracker) (botcore.Option, error) {
+	resolve := newSecretResolver(r.secrets, bc.ID, tracker)
 	tgToken, err := resolve(bc.Telegram.Token)
 	if err != nil {
 		return nil, fmt.Errorf("botruntime: bot %q telegram token: %w", bc.ID, err)
@@ -68,10 +69,10 @@ func (r *Runtime) buildTelegramOption(bc config.BotConfig) (botcore.Option, erro
 }
 
 // buildIRCOption 按 Bot 配置装配内嵌 IRC MCP。`irc.token` 为空时按无密码连接，不回退到默认密钥名。
-func (r *Runtime) buildIRCOption(bc config.BotConfig) (botcore.Option, error) {
+func (r *Runtime) buildIRCOption(bc config.BotConfig, tracker *secretTracker) (botcore.Option, error) {
 	password := ""
 	if strings.TrimSpace(bc.IRC.Token) != "" {
-		resolve := newSecretResolver(r.secrets, bc.ID)
+		resolve := newSecretResolver(r.secrets, bc.ID, tracker)
 		var err error
 		password, err = resolve(bc.IRC.Token)
 		if err != nil {

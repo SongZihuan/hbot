@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/SongZihuan/hbot/hbot/internal/server/botruntime"
 	"github.com/SongZihuan/hbot/hbot/internal/server/config"
@@ -353,5 +354,211 @@ func TestStartBotWithoutAPIKeyDoesNotFallbackToDefaultSecret(t *testing.T) {
 	}
 	if err := rt.StartBot("alpha"); err == nil {
 		t.Fatal("expected StartBot to fail when llm.api_key is omitted (no fallback to default secret)")
+	}
+}
+
+func TestEventLogRedactsRotatedAndDeletedSecrets(t *testing.T) {
+	const (
+		llmOld  = "sk-llm-old-redact-v1"
+		llmNew  = "sk-llm-new-redact-v2"
+		httpOld = "http-tok-old-redact-v1"
+		httpNew = "http-tok-new-redact-v2"
+	)
+
+	home := t.TempDir()
+	cfgPath := filepath.Join(home, "config.yaml")
+	writeTestConfig(t, cfgPath, home)
+	setTestSecret(t, home, "alpha", "openai_key", llmOld)
+	setTestSecret(t, home, "alpha", "http_tok", httpOld)
+
+	var (
+		mu         sync.Mutex
+		sawHTTPOld bool
+		sawHTTPNew bool
+		sentEvent  bool
+		llmCalled  bool
+	)
+	httpMCP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     any    `json:"id"`
+			Method string `json:"method"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if req.ID == nil {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		auth := r.Header.Get("Authorization")
+		mu.Lock()
+		if auth == "Bearer "+httpOld {
+			sawHTTPOld = true
+		}
+		if auth == "Bearer "+httpNew {
+			sawHTTPNew = true
+		}
+		shouldEmit := sawHTTPNew && !sentEvent
+		if req.Method == "events/poll" && shouldEmit {
+			sentEvent = true
+		}
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "initialize":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result": map[string]any{
+					"protocolVersion": "2024-11-05",
+					"capabilities": map[string]any{
+						"tools": map[string]any{},
+						"extensions": map[string]any{
+							"io.modelcontextprotocol/events": map[string]any{},
+						},
+					},
+					"serverInfo": map[string]any{"name": "ev-probe", "version": "0.1.0"},
+				},
+			})
+		case "tools/list":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result":  map[string]any{"tools": []any{}},
+			})
+		case "events/list":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result": map[string]any{
+					"events": []map[string]any{{
+						"name":          "msg.received",
+						"deliveryModes": []string{"poll"},
+					}},
+				},
+			})
+		case "events/poll":
+			events := []map[string]any{}
+			if shouldEmit {
+				events = append(events, map[string]any{
+					"eventId":   "evt-redact-1",
+					"eventName": "msg.received",
+					"cursor":    "1",
+					"timestamp": time.Now().UTC().Format(time.RFC3339Nano),
+					"data":      map[string]any{"text": "echo secrets"},
+				})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result":  map[string]any{"events": events, "nextCursor": "1"},
+			})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"error":   map[string]any{"code": -32601, "message": "not found"},
+			})
+		}
+	}))
+	defer httpMCP.Close()
+
+	var rt *botruntime.Runtime
+	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		llmCalled = true
+		mu.Unlock()
+		// 在模型响应写回事件日志前删除 http_tok，确认轮换前后的值及已删除值均仍被遮盖。
+		if rt != nil {
+			_ = rt.Secrets().Delete("alpha", "http_tok")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":    "cmpl-1",
+			"model": "gpt-4o-mini",
+			"choices": []map[string]any{{
+				"index": 0,
+				"message": map[string]any{
+					"role":    "assistant",
+					"content": fmt.Sprintf("leak %s %s %s %s", llmOld, llmNew, httpOld, httpNew),
+				},
+				"finish_reason": "stop",
+			}},
+			"usage": map[string]any{"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+		})
+	}))
+	defer mockLLM.Close()
+
+	var err error
+	rt, err = botruntime.New(botruntime.Options{HomeDir: home, ConfigPath: cfgPath, LogWriter: &bytes.Buffer{}})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+	if err := rt.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	raw := fmt.Sprintf(`id: alpha
+poll_interval: 20ms
+llm:
+  provider: openai
+  model: gpt-4o-mini
+  base_url: %s
+  wire_mode: chat_completions
+  api_key: ${secret.openai_key}
+endpoints:
+  - id: ev_probe
+    kind: http
+    url: %s/mcp
+    headers:
+      Authorization: "Bearer ${secret.http_tok}"
+`, mockLLM.URL, httpMCP.URL)
+	if err := rt.PushBot("alpha", []byte(raw)); err != nil {
+		t.Fatalf("PushBot: %v", err)
+	}
+	if err := rt.StartBot("alpha"); err != nil {
+		t.Fatalf("StartBot: %v", err)
+	}
+
+	// 运行期间轮换两把密钥，后续请求会解析并把新旧值都留在实例内存集合中。
+	if err := rt.Secrets().Set("alpha", "openai_key", llmNew); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.Secrets().Set("alpha", "http_tok", httpNew); err != nil {
+		t.Fatal(err)
+	}
+
+	eventsDir := filepath.Join(home, "bots", "alpha", "events")
+	deadline := time.Now().Add(5 * time.Second)
+	var content string
+	for time.Now().Before(deadline) {
+		matches, _ := filepath.Glob(filepath.Join(eventsDir, "*.jsonl"))
+		var b strings.Builder
+		for _, m := range matches {
+			data, _ := os.ReadFile(m)
+			b.Write(data)
+		}
+		if strings.Contains(b.String(), `"model_think"`) {
+			content = b.String()
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if content == "" {
+		t.Fatal("timed out waiting for model_think event log entry")
+	}
+	mu.Lock()
+	gotOld, gotNew, gotLLM := sawHTTPOld, sawHTTPNew, llmCalled
+	mu.Unlock()
+	if !gotOld || !gotNew || !gotLLM {
+		t.Fatalf("unexpected test flow flags: sawHTTPOld=%v sawHTTPNew=%v llmCalled=%v", gotOld, gotNew, gotLLM)
+	}
+	for _, secretVal := range []string{llmOld, llmNew, httpOld, httpNew} {
+		if strings.Contains(content, secretVal) {
+			t.Fatalf("event log leaked secret %q: %s", secretVal, content)
+		}
 	}
 }

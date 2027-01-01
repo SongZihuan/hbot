@@ -6,19 +6,70 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/SongZihuan/hbot/hbot/internal/server/config"
 	"github.com/SongZihuan/hbot/secret"
 )
 
+// secretTracker 在单个 Bot 实例生命周期内于内存中记录曾解析过的全部密钥明文值。
+//
+// 仅驻留内存、不落盘；密钥随后被轮换或删除时，历史值仍会参与事件日志脱敏。
+type secretTracker struct {
+	// mu 保护 seen 集合的并发读写。
+	mu sync.Mutex
+	// seen 保存本实例生命周期内曾解析或观察到的非空密钥值。
+	seen map[string]struct{}
+}
+
+// newSecretTracker 创建空的实例级密钥值内存集合。
+func newSecretTracker() *secretTracker {
+	return &secretTracker{seen: make(map[string]struct{})}
+}
+
+// record 将单个非空密钥明文值记入内存集合。
+func (t *secretTracker) record(val string) {
+	if t == nil || strings.TrimSpace(val) == "" {
+		return
+	}
+	t.mu.Lock()
+	t.seen[val] = struct{}{}
+	t.mu.Unlock()
+}
+
+// snapshot 并入当前密钥库值，并返回本实例生命周期内所有已知密钥值的去重快照。
+func (t *secretTracker) snapshot(current []string) []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, val := range current {
+		if strings.TrimSpace(val) == "" {
+			continue
+		}
+		t.seen[val] = struct{}{}
+	}
+	if len(t.seen) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(t.seen))
+	for val := range t.seen {
+		out = append(out, val)
+	}
+	return out
+}
+
 // secretResolver 按 botID 在发送请求或启动子进程时解析 `${secret.名称}` 模板。
 type secretResolver func(tmpl string) (string, error)
 
-// newSecretResolver 构造绑定到指定 botID 密钥空间的模板解析函数。
-func newSecretResolver(s *secret.Service, botID string) secretResolver {
+// newSecretResolver 构造绑定到指定 botID 密钥空间的模板解析函数，并把解析到的每个原始密钥值记入 tracker。
+func newSecretResolver(s *secret.Service, botID string, tracker *secretTracker) secretResolver {
 	return func(tmpl string) (string, error) {
 		return config.ResolveSecretTemplate(tmpl, func(name string) (string, error) {
-			return s.Get(botID, name)
+			val, err := s.Get(botID, name)
+			if err != nil {
+				return "", err
+			}
+			tracker.record(val)
+			return val, nil
 		})
 	}
 }
