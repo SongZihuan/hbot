@@ -2,6 +2,7 @@ package botcore
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -13,6 +14,9 @@ import (
 	mcpclient "github.com/SongZihuan/hbot/botcore/mcp"
 	"github.com/SongZihuan/hbot/botcore/store"
 )
+
+// ErrClosed 表示实例已关闭。
+var ErrClosed = errors.New("botcore: closed")
 
 // Instance 是单个自包含的单一主体 Bot 微内核运行时。
 //
@@ -85,7 +89,7 @@ func New(cfg Config, opts ...Option) (*Instance, error) {
 	eng, err := engine.New(engine.Deps{
 		Config: engine.Config{
 			BotID: cfg.BotID, SystemPrompt: cfg.SystemPrompt, ActionTimeout: cfg.ActionTimeout,
-			MaxBackgroundJobs: cfg.MaxBackgroundJobs, DefaultToolTimeout: cfg.DefaultToolTimeout,
+			MaxBackgroundJobs: cfg.MaxBackgroundJobs, DefaultToolTimeout: toLLMTimeoutPolicy(cfg.DefaultToolTimeout),
 			TimelineLimit: cfg.TimelineLimit, CompactThreshold: cfg.CompactThreshold,
 			MaxToolOutputBytes: cfg.MaxToolOutputBytes,
 		},
@@ -154,7 +158,7 @@ func toMCPEndpoints(endpoints []EndpointConfig) []mcpclient.EndpointConfig {
 	out := make([]mcpclient.EndpointConfig, 0, len(endpoints))
 	for _, ep := range endpoints {
 		out = append(out, mcpclient.EndpointConfig{
-			ID: ep.ID, Kind: ep.Kind, URL: ep.URL, Command: ep.Command, Args: ep.Args,
+			ID: ep.ID, Kind: mcpclient.EndpointKind(ep.Kind), URL: ep.URL, Command: ep.Command, Args: ep.Args,
 			HTTPClient: ep.HTTPClient, AuthInjector: ep.AuthInjector, Embedded: ep.Embedded,
 		})
 	}
