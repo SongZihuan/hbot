@@ -15,7 +15,7 @@ func TestCronToolsValidationAndLifecycle(t *testing.T) {
 	ctx := context.Background()
 	st := newMemStore()
 	cronStore := newMemCronStore(st)
-	mgr := newCronManager(cronStore, time.Minute, 5*time.Millisecond, nil)
+	mgr := newCronManager(cronStore, cronOptions{cancelTimeout: time.Minute, retryBackoff: 5 * time.Millisecond})
 
 	// cron__now 返回合法 RFC3339 与星期。
 	nowRes, err := mgr.Call(ctx, llmcontract.ToolCall{ID: "n1", Name: ToolCronNow})

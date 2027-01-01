@@ -83,8 +83,10 @@ const (
 type toolExecInput struct {
 	// call 是待执行的工具调用。
 	call llmcontract.ToolCall
-	// toolset 是解析后的目标工具集。
-	toolset Toolset
+	// spec 是目标工具定义，用于判断工具自身是否已声明超时同名参数。
+	spec llmcontract.ToolSpec
+	// invoke 是底层工具的实际调用函数。
+	invoke func(ctx context.Context, call llmcontract.ToolCall) (llmcontract.ToolResult, error)
 	// policy 是该工具生效的前后台超时策略。
 	policy llmcontract.ToolTimeoutPolicy
 	// urgentCh 为前台工具执行期间的突发思考广播通道；非前台批量执行或单测直调时可为 nil。

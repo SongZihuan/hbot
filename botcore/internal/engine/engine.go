@@ -104,11 +104,21 @@ type Engine struct {
 	roundSeq uint64
 	// roundID 保存当前轮次编号，供同轮事件串联。
 	roundID atomic.Value
+	// lastSystem 是最近一次已写入事件日志的系统提示词全文。
+	lastSystem string
+	// lastLoggedMsgID 是最近一次成功落盘的 round_messages 已覆盖的最大时间线消息编号。
+	lastLoggedMsgID int64
+	// lastSummary 是最近一次成功落盘时写入 round_messages 的滚动摘要。
+	lastSummary string
+	// lastPendingView 是最近一次成功落盘时待办临时视图的指纹，不含时钟行。
+	lastPendingView string
 	// todoSeenMu 保护 todoSeen。
 	todoSeenMu sync.Mutex
 	// todoSeen 记录已经写过 todo_in 的待办 ID，避免重复入队事件。
 	todoSeen map[string]struct{}
-	// wakeCh 是容量为 1 的唤醒通道，由后台事件源与后台任务在持久化入队后非阻塞发信号。
+	// domainWakeCh 是容量为 1 的领域通知通道，供 cron 与 job 后台协程唤醒主循环。
+	domainWakeCh chan struct{}
+	// wakeCh 是容量为 1 的唤醒通道，由后台事件源与领域后台协程在持久化入队后非阻塞发信号。
 	wakeCh chan struct{}
 	// urgentMu 保护前台工具执行期间的突发思考通知通道 urgentCh；持锁期间不得调用外部回调或获取其他锁。
 	urgentMu sync.Mutex
@@ -132,14 +142,8 @@ func New(deps Deps) (*Engine, error) {
 	var memSvc *memoryService
 	if deps.Memory != nil {
 		memSvc = newMemoryService(deps.Memory, logger)
-		memSvc.fgTimeout = cfg.ActionTimeout
 	}
 	todoSvc := newTodoService(deps.Todo, logger)
-	todoSvc.fgTimeout = cfg.ActionTimeout
-	jobStore := resolveJobStore(deps)
-	jobMgr := newJobManager(jobStore, cfg.MaxBackgroundJobs, cfg.ActionTimeout, logger)
-	cronStore := resolveCronStore(deps)
-	cronMgr := newCronManager(cronStore, cfg.ActionTimeout, cfg.RetryBackoff, logger)
 	tlMgr := newTimelineManager(timelineConfig{
 		systemPrompt:       cfg.SystemPrompt,
 		timelineLimit:      cfg.TimelineLimit,
@@ -151,6 +155,7 @@ func New(deps Deps) (*Engine, error) {
 	if len(deps.Sources) > 0 {
 		sources = maps.Clone(deps.Sources)
 	}
+	domainWakeCh := make(chan struct{}, 1)
 	eng := &Engine{
 		cfg:               cfg,
 		defaultToolPolicy: defaultPolicy,
@@ -158,32 +163,52 @@ func New(deps Deps) (*Engine, error) {
 		model:             deps.Model,
 		memory:            memSvc,
 		todo:              todoSvc,
-		jobs:              jobMgr,
-		cron:              cronMgr,
 		timeline:          tlMgr,
 		logger:            logger,
 		events:            deps.Events,
+		domainWakeCh:      domainWakeCh,
 		wakeCh:            make(chan struct{}, 1),
 	}
-	todoCoord := &todoCoordinatorToolset{
-		todo:            todoSvc,
-		cron:            cronMgr,
-		fgTimeout:       cfg.ActionTimeout,
-		logger:          logger,
-		onDeferResolved: func(item storecontract.TodoItem) { eng.emitTodo(eventTodoOut, item) },
-	}
-	eng.toolsets = registerDefaultToolsets(deps.Toolsets, builtinToolsets{
-		memory: memSvc,
-		todo:   todoCoord,
-		jobs:   jobMgr,
-		cron:   cronMgr,
+	sink := roundEventSink{eng: eng}
+	jobMgr := newJobManager(resolveJobStore(deps), jobOptions{
+		maxJobs: cfg.MaxBackgroundJobs,
+		wakeCh:  domainWakeCh,
+		events:  sink,
+		logger:  logger,
 	})
-	eng.attachEvents(deps.Events)
+	cronMgr := newCronManager(resolveCronStore(deps), cronOptions{
+		cancelTimeout: cfg.ActionTimeout,
+		retryBackoff:  cfg.RetryBackoff,
+		wakeCh:        domainWakeCh,
+		events:        sink,
+		logger:        logger,
+	})
+	eng.jobs = jobMgr
+	eng.cron = cronMgr
+	eng.toolsets = registerDefaultToolsets(deps.Toolsets, builtinToolsets{
+		fgTimeout: cfg.ActionTimeout,
+		memory:    memSvc,
+		todo: &todoCoordinatorToolset{
+			todo:            todoSvc,
+			cron:            cronMgr,
+			fgTimeout:       cfg.ActionTimeout,
+			logger:          logger,
+			onTodoCreated:   func(item storecontract.TodoItem) { eng.notePendingTodos([]storecontract.TodoItem{item}) },
+			onTodoOut:       func(item storecontract.TodoItem) { eng.emitTodo(eventTodoOut, item) },
+			onCronScheduled: func(entry storecontract.CronEntry) { eng.emitCron(eventCronSchedule, entry) },
+		},
+		jobs: &jobCoordinatorToolset{
+			jobs:        jobMgr,
+			onJobStatus: eng.emitJob,
+		},
+		cron: &cronCoordinatorToolset{
+			cron:        cronMgr,
+			onScheduled: func(entry storecontract.CronEntry) { eng.emitCron(eventCronSchedule, entry) },
+		},
+	})
 	if err := eng.validateRegisteredTools(); err != nil {
 		return nil, err
 	}
-	jobMgr.setWakeCallback(eng.signalWake)
-	cronMgr.setWakeCallback(eng.signalWake)
 	return eng, nil
 }
 
@@ -241,37 +266,6 @@ func resolveCronStore(deps Deps) storecontract.CronStore {
 		return cs
 	}
 	return newMemCronStore(deps.Todo)
-}
-
-// builtinToolsets 汇总引擎自动挂载的内置工具集。
-type builtinToolsets struct {
-	// memory 是可选的长期记忆工具集。
-	memory *memoryService
-	// todo 是统一待办队列工具集（含协调层处理的 todo__defer）。
-	todo Toolset
-	// jobs 是后台任务管理工具集。
-	jobs *jobManager
-	// cron 是定时唤醒工具集。
-	cron *cronManager
-}
-
-// registerDefaultToolsets 复制外部工具集并按需挂载内置 memory、todo、job 与 cron 工具集。
-func registerDefaultToolsets(ext map[string]Toolset, builtins builtinToolsets) map[string]Toolset {
-	out := make(map[string]Toolset, len(ext)+4)
-	maps.Copy(out, ext)
-	if _, exists := out[defaultMemoryToolsetKey]; !exists && builtins.memory != nil {
-		out[defaultMemoryToolsetKey] = builtins.memory
-	}
-	if _, exists := out[defaultTodoToolsetKey]; !exists && builtins.todo != nil {
-		out[defaultTodoToolsetKey] = builtins.todo
-	}
-	if _, exists := out[defaultJobToolsetKey]; !exists && builtins.jobs != nil {
-		out[defaultJobToolsetKey] = builtins.jobs
-	}
-	if _, exists := out[defaultCronToolsetKey]; !exists && builtins.cron != nil {
-		out[defaultCronToolsetKey] = builtins.cron
-	}
-	return out
 }
 
 // validateRegisteredTools 校验全部已注册工具显式声明的超时策略。

@@ -11,21 +11,18 @@ import (
 	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
 )
 
-// ListTools 返回内置 job__* 工具集说明，均设为仅允许前台执行。
+// ListTools 返回内置 job__* 工具集说明；超时策略由上层统一补齐为仅允许前台执行。
 func (m *jobManager) ListTools() []llmcontract.ToolSpec {
-	fg := foregroundOnlyPolicy(m.fgTimeout)
 	return []llmcontract.ToolSpec{
 		{
 			Name:        ToolJobStatus,
 			Description: "Query a background job by job_id or list background jobs filtered by status.",
 			InputSchema: json.RawMessage(`{"type":"object","properties":{"job_id":{"type":"string","description":"Optional background job ID to inspect"},"status":{"type":"string","description":"Optional filter: running, completed, failed, timed_out, cancelled, interrupted, or all"}}}`),
-			Timeout:     fg,
 		},
 		{
 			Name:        ToolJobCancel,
 			Description: "Cancel a running background job. Does not wait for the underlying worker to exit; side effects are uncertain.",
 			InputSchema: json.RawMessage(`{"type":"object","properties":{"job_id":{"type":"string","description":"Running background job ID to cancel"}},"required":["job_id"]}`),
-			Timeout:     fg,
 		},
 	}
 }
@@ -38,7 +35,7 @@ func (m *jobManager) Call(ctx context.Context, call llmcontract.ToolCall) (llmco
 	case ToolJobCancel:
 		return m.callCancel(ctx, call), nil
 	default:
-		return toolErrResult(call, "unknown job tool "+call.Name), nil
+		return jobToolErrResult(call, "unknown job tool "+call.Name), nil
 	}
 }
 
@@ -50,15 +47,15 @@ func (m *jobManager) callStatus(ctx context.Context, call llmcontract.ToolCall) 
 	}
 	if len(call.Arguments) > 0 {
 		if err := json.Unmarshal(call.Arguments, &args); err != nil {
-			return toolErrResult(call, fmt.Sprintf("invalid arguments JSON: %v", err))
+			return jobToolErrResult(call, fmt.Sprintf("invalid arguments JSON: %v", err))
 		}
 	}
 	if id := strings.TrimSpace(args.JobID); id != "" {
 		job, err := m.store.GetJob(ctx, id)
 		if err != nil {
-			return toolErrResult(call, err.Error())
+			return jobToolErrResult(call, err.Error())
 		}
-		return toolJSONResult(call, job)
+		return jobToolJSONResult(call, job)
 	}
 	filter := strings.ToLower(strings.TrimSpace(args.Status))
 	var status storecontract.JobStatus
@@ -67,12 +64,12 @@ func (m *jobManager) callStatus(ctx context.Context, call llmcontract.ToolCall) 
 	}
 	jobs, err := m.store.ListJobs(ctx, status)
 	if err != nil {
-		return toolErrResult(call, err.Error())
+		return jobToolErrResult(call, err.Error())
 	}
 	if len(jobs) == 0 {
 		return llmcontract.ToolResult{ToolCallID: call.ID, Name: call.Name, Content: "[]"}
 	}
-	return toolJSONResult(call, jobs)
+	return jobToolJSONResult(call, jobs)
 }
 
 // callCancel 处理 job__cancel 调用，立即发送取消信号但不等待工作协程退出。
@@ -81,17 +78,17 @@ func (m *jobManager) callCancel(ctx context.Context, call llmcontract.ToolCall) 
 		JobID string `json:"job_id"`
 	}
 	if err := json.Unmarshal(call.Arguments, &args); err != nil {
-		return toolErrResult(call, fmt.Sprintf("invalid arguments JSON: %v", err))
+		return jobToolErrResult(call, fmt.Sprintf("invalid arguments JSON: %v", err))
 	}
 	id := strings.TrimSpace(args.JobID)
 	if id == "" {
-		return toolErrResult(call, "job_id is required")
+		return jobToolErrResult(call, "job_id is required")
 	}
 
 	m.mu.Lock()
 	if m.isStoppingLocked() {
 		m.mu.Unlock()
-		return toolErrResult(call, "engine is shutting down")
+		return jobToolErrResult(call, "engine is shutting down")
 	}
 	// 仍在活跃表但已标记 finalized 的句柄，表示上一次取消已发出信号但终态落盘失败，允许重试落盘。
 	handle, ok := m.active[id]
@@ -99,9 +96,9 @@ func (m *jobManager) callCancel(ctx context.Context, call llmcontract.ToolCall) 
 		m.mu.Unlock()
 		job, err := m.store.GetJob(ctx, id)
 		if err != nil {
-			return toolErrResult(call, err.Error())
+			return jobToolErrResult(call, err.Error())
 		}
-		return toolErrResult(call, fmt.Sprintf("job %s is not running (status=%s)", job.ID, job.Status))
+		return jobToolErrResult(call, fmt.Sprintf("job %s is not running (status=%s)", job.ID, job.Status))
 	}
 	handle.finalized = true
 	if handle.timer != nil {
@@ -129,16 +126,15 @@ func (m *jobManager) callCancel(ctx context.Context, call llmcontract.ToolCall) 
 		m.mu.Lock()
 		m.active[id] = handle
 		m.mu.Unlock()
-		return toolErrResult(call, fmt.Sprintf("cancel job %s persist failed (signal sent, 副作用不确定): %v", id, err))
+		return jobToolErrResult(call, fmt.Sprintf("cancel job %s persist failed (signal sent, 副作用不确定): %v", id, err))
 	}
-	m.noteJobs([]storecontract.Job{job})
-	return toolJSONResult(call, job)
+	return jobToolJSONResult(call, job)
 }
 
 // normalizeToolResult 补齐 ToolCallID 与 Name，并将调用错误转成 IsError 工具结果。
 func normalizeToolResult(call llmcontract.ToolCall, res llmcontract.ToolResult, err error) llmcontract.ToolResult {
 	if err != nil {
-		return toolErrResult(call, err.Error())
+		return jobToolErrResult(call, err.Error())
 	}
 	res.ToolCallID = call.ID
 	if res.Name == "" {
@@ -158,11 +154,11 @@ func runningReceiptForReason(call llmcontract.ToolCall, job storecontract.Job, r
 	if reason == promoteUrgent {
 		msg = "因收到新事件触发突发思考，任务已立即转入后台运行；完成后结果会作为新事件进入待办队列并唤醒主循环。可用 job__status 查询或 job__cancel 取消。"
 	}
-	return toolJSONResult(call, jobReceipt{
+	return jobToolJSONResult(call, jobReceipt{
 		JobID:             job.ID,
 		Status:            storecontract.JobRunning,
 		ToolName:          job.ToolName,
-		BackgroundTimeout: formatTimeoutValue(job.BackgroundTimeout),
+		BackgroundTimeout: jobFormatTimeoutValue(job.BackgroundTimeout),
 		Message:           msg,
 	})
 }
@@ -186,4 +182,18 @@ func jobTodoNotice(job storecontract.Job) storecontract.JobTodoNotice {
 // formatInterruptedResult 生成重启中断任务的统一说明文本。
 func formatInterruptedResult(job storecontract.Job) string {
 	return fmt.Sprintf("后台任务 %s（%s）因进程重启已中断，副作用不确定。", job.ID, job.ToolName)
+}
+
+// jobToolJSONResult 将返回值序列化为成功工具结果。
+func jobToolJSONResult(call llmcontract.ToolCall, v any) llmcontract.ToolResult {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return jobToolErrResult(call, err.Error())
+	}
+	return llmcontract.ToolResult{ToolCallID: call.ID, Name: call.Name, Content: string(raw)}
+}
+
+// jobToolErrResult 构造后台任务工具业务错误结果。
+func jobToolErrResult(call llmcontract.ToolCall, msg string) llmcontract.ToolResult {
+	return llmcontract.ToolResult{ToolCallID: call.ID, Name: call.Name, Content: msg, IsError: true}
 }

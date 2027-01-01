@@ -22,24 +22,34 @@ const (
 // errJobLimitExceeded 表示并发后台任务已达上限。
 var errJobLimitExceeded = errors.New("background job concurrency limit exceeded")
 
+// jobOptions 配置 [jobManager] 的并发上限与外部通知通道。
+type jobOptions struct {
+	// maxJobs 是允许同时运行的后台任务上限；<=0 时默认 8。
+	maxJobs int
+	// wakeCh 可选；后台任务完成或中断事件入队后非阻塞投递唤醒信号。
+	wakeCh chan<- struct{}
+	// events 可选；记录后台任务状态变化事件。
+	events llmcontract.EventSink
+	// logger 是结构化日志器；为空时使用 slog.Default。
+	logger *slog.Logger
+}
+
 // jobManager 负责工具的前后台超时执行、并发上限控制、重启恢复及内置 job__* 工具集。
 type jobManager struct {
 	// store 是后台任务持久化端口。
 	store storecontract.JobStore
 	// maxJobs 是允许同时运行的后台任务上限。
 	maxJobs int
-	// fgTimeout 是内置 job__* 工具的前台超时。
-	fgTimeout time.Duration
-	// onWake 在后台任务结果或中断事件成功入队后唤醒主循环。
-	onWake func()
+	// wakeCh 在后台任务结果或中断事件成功入队后非阻塞通知上层主循环。
+	wakeCh chan<- struct{}
+	// events 是可选的后台事件接收槽。
+	events llmcontract.EventSink
 	// logger 是结构化日志器。
 	logger *slog.Logger
-	// engine 用于记录后台任务状态与因此产生的待办。
-	engine *Engine
 
 	// mu 保护 active、reserved、shuttingDown 与 runCtx。
 	mu sync.Mutex
-	// runCtx 是当前 [Engine.Run] 生命周期上下文，用于区分引擎退出与单任务取消。
+	// runCtx 是当前主循环生命周期上下文，用于区分引擎退出与单任务取消。
 	runCtx context.Context
 	// active 保存当前运行中的后台任务句柄。
 	active map[string]*jobHandle
@@ -54,28 +64,21 @@ type jobManager struct {
 }
 
 // newJobManager 构造 [jobManager]。
-func newJobManager(store storecontract.JobStore, maxJobs int, fgTimeout time.Duration, logger *slog.Logger) *jobManager {
-	if maxJobs <= 0 {
-		maxJobs = defaultMaxBackgroundJobs
+func newJobManager(store storecontract.JobStore, opts jobOptions) *jobManager {
+	if opts.maxJobs <= 0 {
+		opts.maxJobs = defaultMaxBackgroundJobs
 	}
-	if fgTimeout <= 0 {
-		fgTimeout = defaultActionTimeout
-	}
-	if logger == nil {
-		logger = slog.Default()
+	if opts.logger == nil {
+		opts.logger = slog.Default()
 	}
 	return &jobManager{
-		store:     store,
-		maxJobs:   maxJobs,
-		fgTimeout: fgTimeout,
-		logger:    logger,
-		active:    make(map[string]*jobHandle),
+		store:   store,
+		maxJobs: opts.maxJobs,
+		wakeCh:  opts.wakeCh,
+		events:  opts.events,
+		logger:  opts.logger,
+		active:  make(map[string]*jobHandle),
 	}
-}
-
-// setWakeCallback 绑定后台事件入队后的主循环唤醒回调。
-func (m *jobManager) setWakeCallback(fn func()) {
-	m.onWake = fn
 }
 
 // resetForRun 在每次 [Engine.Run] 启动时记录本次运行上下文，并进入恢复阶段。
@@ -103,19 +106,19 @@ func (m *jobManager) isStoppingLocked() bool {
 }
 
 // recoverInterrupted 在启动时将残留 running 后台任务标记为已中断并原子写入待办队列。
-func (m *jobManager) recoverInterrupted(ctx context.Context) error {
+// 返回被中断的任务列表，供上层补记运行事件。
+func (m *jobManager) recoverInterrupted(ctx context.Context) ([]storecontract.Job, error) {
 	interrupted, newly, err := m.store.InterruptRunningJobs(ctx, time.Now().UTC())
-	m.noteJobs(interrupted)
 	if err != nil {
-		return fmt.Errorf("engine: recover interrupted jobs: %w", err)
+		return interrupted, fmt.Errorf("engine: recover interrupted jobs: %w", err)
 	}
 	if len(interrupted) > 0 {
 		m.logger.Warn("engine: recovered interrupted background jobs", "count", len(interrupted), "newly_notified", newly)
 	}
-	if newly > 0 && m.onWake != nil {
-		m.onWake()
+	if newly > 0 {
+		m.signalWake()
 	}
-	return nil
+	return interrupted, nil
 }
 
 // shutdown 取消全部运行中后台任务并等待在途存储事务完成，不等待工具协程退出。
@@ -140,27 +143,18 @@ func (m *jobManager) shutdown() {
 	m.dbWG.Wait()
 }
 
-// execute 按有效超时策略执行单个工具调用并保证返回结果与 tool_call_id 配对。
-func (m *jobManager) execute(ctx context.Context, call llmcontract.ToolCall, ts Toolset, policy llmcontract.ToolTimeoutPolicy) llmcontract.ToolResult {
-	return m.executeTool(ctx, toolExecInput{
-		call:    call,
-		toolset: ts,
-		policy:  policy,
-	}).result
-}
-
 // executeTool 按有效超时策略与突发思考信号执行单个工具调用，并返回配对结果与是否触发突发标记。
 func (m *jobManager) executeTool(ctx context.Context, in toolExecInput) execOutcome {
-	resolved, err := resolveToolCall(in.call, toolSpecByName(in.toolset, in.call.Name), in.policy)
+	resolved, err := resolveToolCall(in.call, in.spec, in.policy)
 	if err != nil {
-		return execOutcome{result: toolErrResult(in.call, err.Error())}
+		return execOutcome{result: jobToolErrResult(in.call, err.Error())}
 	}
 	if resolved.bg == 0 {
 		return m.runForegroundOnly(ctx, resolved, in)
 	}
 	if resolved.fg == 0 {
 		return execOutcome{
-			result: m.startImmediateBackground(ctx, resolved, in.toolset),
+			result: m.startImmediateBackground(ctx, resolved, in.invoke),
 			urgent: hasUrgentSignal(in.urgentCh),
 		}
 	}
@@ -168,7 +162,7 @@ func (m *jobManager) executeTool(ctx context.Context, in toolExecInput) execOutc
 }
 
 // startImmediateBackground 在 fg == 0 时立即占坑落盘并转入后台执行。
-func (m *jobManager) startImmediateBackground(ctx context.Context, resolved resolvedToolCall, ts Toolset) llmcontract.ToolResult {
+func (m *jobManager) startImmediateBackground(ctx context.Context, resolved resolvedToolCall, invoke func(context.Context, llmcontract.ToolCall) (llmcontract.ToolResult, error)) llmcontract.ToolResult {
 	jobCtx, jobCancel := context.WithCancel(ctx)
 	handle, err := m.startBackground(ctx, jobStartInput{
 		call:   resolved.call,
@@ -179,12 +173,12 @@ func (m *jobManager) startImmediateBackground(ctx context.Context, resolved reso
 	if err != nil {
 		jobCancel()
 		if errors.Is(err, errJobLimitExceeded) {
-			return toolErrResult(resolved.call, fmt.Sprintf("无法转入后台：并发后台任务已达上限（%d），任务未执行。", m.maxJobs))
+			return jobToolErrResult(resolved.call, fmt.Sprintf("无法转入后台：并发后台任务已达上限（%d），任务未执行。", m.maxJobs))
 		}
-		return toolErrResult(resolved.call, fmt.Sprintf("无法转入后台：%v", err))
+		return jobToolErrResult(resolved.call, fmt.Sprintf("无法转入后台：%v", err))
 	}
 	go func() {
-		res, callErr := ts.Call(jobCtx, resolved.call)
+		res, callErr := invoke(jobCtx, resolved.call)
 		jobCancel()
 		m.finalizeWorkerResult(handle, normalizeToolResult(resolved.call, res, callErr))
 	}()
@@ -197,7 +191,7 @@ func (m *jobManager) runForegroundThenBackground(ctx context.Context, resolved r
 	attempt := &execAttempt{phase: phaseForeground, doneCh: make(chan struct{})}
 
 	go func() {
-		res, callErr := in.toolset.Call(jobCtx, resolved.call)
+		res, callErr := in.invoke(jobCtx, resolved.call)
 		result := normalizeToolResult(resolved.call, res, callErr)
 		attempt.mu.Lock()
 		if attempt.phase == phaseForeground {
@@ -236,7 +230,7 @@ func (m *jobManager) runForegroundThenBackground(ctx context.Context, resolved r
 		attempt.phase = phaseAbortedForeground
 		attempt.mu.Unlock()
 		jobCancel()
-		return execOutcome{result: toolErrResult(resolved.call, "工具调用因引擎退出已取消，副作用不确定。")}
+		return execOutcome{result: jobToolErrResult(resolved.call, "工具调用因引擎退出已取消，副作用不确定。")}
 	case <-in.urgentCh:
 		res := m.promoteToBackground(ctx, attempt, jobStartInput{
 			call:   resolved.call,
@@ -329,7 +323,7 @@ func (m *jobManager) startBackground(ctx context.Context, in jobStartInput) (*jo
 	}
 	m.active[job.ID] = handle
 	m.mu.Unlock()
-	m.noteJobs([]storecontract.Job{job})
+	m.emitJob(job)
 	return handle, nil
 }
 
@@ -388,8 +382,9 @@ func (m *jobManager) finalizeBackground(in jobFinishInput) {
 		m.recoverFailedFinish(in)
 		return
 	}
-	m.noteJobFinished(finished)
-	if newly && m.onWake != nil {
-		m.onWake()
+	// 后台任务结果入队后的 todo_in 由主循环读取待办时补记。
+	m.emitJob(finished)
+	if newly {
+		m.signalWake()
 	}
 }

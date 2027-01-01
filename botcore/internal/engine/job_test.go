@@ -65,7 +65,7 @@ func TestForegroundCompletionAndTimeoutOverrides(t *testing.T) {
 	ctx := context.Background()
 	st := newMemStore()
 	js := newMemJobStore(st)
-	jm := newJobManager(js, 4, time.Second, nil)
+	jm := newJobManager(js, jobOptions{maxJobs: 4})
 
 	policy := llmcontract.ToolTimeoutPolicy{
 		DefaultForeground: 200 * time.Millisecond,
@@ -84,11 +84,16 @@ func TestForegroundCompletionAndTimeoutOverrides(t *testing.T) {
 	}
 
 	// 模型在上限内覆盖超时，且控制参数必须被剥离。
-	res := jm.execute(ctx, llmcontract.ToolCall{
-		ID:        "c1",
-		Name:      "op__echo",
-		Arguments: json.RawMessage(`{"msg":"hi","foreground_timeout":"300ms","background_timeout":3}`),
-	}, ts, policy)
+	res := jm.executeTool(ctx, toolExecInput{
+		call: llmcontract.ToolCall{
+			ID:        "c1",
+			Name:      "op__echo",
+			Arguments: json.RawMessage(`{"msg":"hi","foreground_timeout":"300ms","background_timeout":3}`),
+		},
+		spec:   ts.specs[0],
+		invoke: ts.Call,
+		policy: policy,
+	}).result
 	if res.IsError || res.ToolCallID != "c1" || res.Content != "fast-ok" {
 		t.Fatalf("unexpected foreground result: %+v", res)
 	}
@@ -110,7 +115,12 @@ func TestForegroundCompletionAndTimeoutOverrides(t *testing.T) {
 		`{"foreground_timeout":"invalid"}`,
 	}
 	for _, raw := range badArgs {
-		r := jm.execute(ctx, llmcontract.ToolCall{ID: "bad", Name: "op__echo", Arguments: json.RawMessage(raw)}, ts, policy)
+		r := jm.executeTool(ctx, toolExecInput{
+			call:   llmcontract.ToolCall{ID: "bad", Name: "op__echo", Arguments: json.RawMessage(raw)},
+			spec:   ts.specs[0],
+			invoke: ts.Call,
+			policy: policy,
+		}).result
 		if !r.IsError || r.ToolCallID != "bad" {
 			t.Fatalf("expected error for args %s, got %+v", raw, r)
 		}
@@ -118,7 +128,11 @@ func TestForegroundCompletionAndTimeoutOverrides(t *testing.T) {
 
 	// 内置仅前台工具不允许设置后台超时。
 	fgOnly := *foregroundOnlyPolicy(200 * time.Millisecond)
-	r := jm.execute(ctx, llmcontract.ToolCall{ID: "fg", Name: ToolTodoList, Arguments: json.RawMessage(`{"background_timeout":"5s"}`)}, ts, fgOnly)
+	r := jm.executeTool(ctx, toolExecInput{
+		call:   llmcontract.ToolCall{ID: "fg", Name: ToolTodoList, Arguments: json.RawMessage(`{"background_timeout":"5s"}`)},
+		invoke: ts.Call,
+		policy: fgOnly,
+	}).result
 	if !r.IsError {
 		t.Fatalf("expected background override rejected on foreground-only tool, got %+v", r)
 	}
@@ -183,7 +197,7 @@ func TestBackgroundTimeoutStartsFromHandoff(t *testing.T) {
 			defer cancel()
 			st := newMemStore()
 			js := newMemJobStore(st)
-			jm := newJobManager(js, 4, time.Second, nil)
+			jm := newJobManager(js, jobOptions{maxJobs: 4})
 
 			var cancelled atomic.Bool
 			p := tc.policy
@@ -205,7 +219,12 @@ func TestBackgroundTimeoutStartsFromHandoff(t *testing.T) {
 				},
 			}
 
-			res := jm.execute(ctx, llmcontract.ToolCall{ID: tc.callID, Name: tc.toolName}, ts, p)
+			res := jm.executeTool(ctx, toolExecInput{
+				call:   llmcontract.ToolCall{ID: tc.callID, Name: tc.toolName},
+				spec:   ts.specs[0],
+				invoke: ts.Call,
+				policy: p,
+			}).result
 			if tc.expectFGError {
 				if !res.IsError || res.ToolCallID != tc.callID || !strings.Contains(res.Content, tc.expectResultText) {
 					t.Fatalf("expected foreground timeout error with uncertain side effects, got %+v", res)
@@ -234,7 +253,7 @@ func TestBackgroundUnlimitedCanBeInspectedAndCancelledWithoutDuplicate(t *testin
 	defer cancel()
 	st := newMemStore()
 	js := newMemJobStore(st)
-	jm := newJobManager(js, 2, time.Second, nil)
+	jm := newJobManager(js, jobOptions{maxJobs: 2})
 
 	policy := llmcontract.ToolTimeoutPolicy{
 		DefaultForeground: 0,
@@ -252,7 +271,12 @@ func TestBackgroundUnlimitedCanBeInspectedAndCancelledWithoutDuplicate(t *testin
 			return llmcontract.ToolResult{Content: "late-exit"}, nil
 		},
 	}
-	res := jm.execute(ctx, llmcontract.ToolCall{ID: "u1", Name: "forever__run"}, ts, policy)
+	res := jm.executeTool(ctx, toolExecInput{
+		call:   llmcontract.ToolCall{ID: "u1", Name: "forever__run"},
+		spec:   ts.specs[0],
+		invoke: ts.Call,
+		policy: policy,
+	}).result
 	if res.IsError || !strings.Contains(res.Content, `"job_id":"J1"`) {
 		t.Fatalf("expected running receipt, got %+v", res)
 	}
@@ -288,7 +312,7 @@ func TestBackgroundConcurrencyLimitAndRaceFreeSlotAccounting(t *testing.T) {
 	defer cancel()
 	st := newMemStore()
 	js := newMemJobStore(st)
-	jm := newJobManager(js, 2, time.Second, nil)
+	jm := newJobManager(js, jobOptions{maxJobs: 2})
 
 	release := make(chan struct{})
 	immPolicy := llmcontract.ToolTimeoutPolicy{
@@ -316,7 +340,12 @@ func TestBackgroundConcurrencyLimitAndRaceFreeSlotAccounting(t *testing.T) {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			r := jm.execute(ctx, llmcontract.ToolCall{ID: fmt.Sprintf("imm-%d", idx), Name: "slot__run"}, ts, immPolicy)
+			r := jm.executeTool(ctx, toolExecInput{
+				call:   llmcontract.ToolCall{ID: fmt.Sprintf("imm-%d", idx), Name: "slot__run"},
+				spec:   ts.specs[0],
+				invoke: ts.Call,
+				policy: immPolicy,
+			}).result
 			if r.IsError {
 				errCount.Add(1)
 			} else {
@@ -336,7 +365,12 @@ func TestBackgroundConcurrencyLimitAndRaceFreeSlotAccounting(t *testing.T) {
 		DefaultBackground: time.Second,
 		MaxBackground:     5 * time.Second,
 	}
-	rOver := jm.execute(ctx, llmcontract.ToolCall{ID: "over-1", Name: "slot__run"}, ts, handoffPolicy)
+	rOver := jm.executeTool(ctx, toolExecInput{
+		call:   llmcontract.ToolCall{ID: "over-1", Name: "slot__run"},
+		spec:   ts.specs[0],
+		invoke: ts.Call,
+		policy: handoffPolicy,
+	}).result
 	if !rOver.IsError || !strings.Contains(rOver.Content, "上限") || !strings.Contains(rOver.Content, "副作用不确定") {
 		t.Fatalf("expected concurrency limit cancellation with uncertain side effects, got %+v", rOver)
 	}
@@ -347,7 +381,12 @@ func TestBackgroundConcurrencyLimitAndRaceFreeSlotAccounting(t *testing.T) {
 		return len(jobs) == 0
 	}, "expected active jobs drained")
 	// 释放名额后可以再次提交。
-	rAfter := jm.execute(ctx, llmcontract.ToolCall{ID: "after-1", Name: "slot__run"}, ts, immPolicy)
+	rAfter := jm.executeTool(ctx, toolExecInput{
+		call:   llmcontract.ToolCall{ID: "after-1", Name: "slot__run"},
+		spec:   ts.specs[0],
+		invoke: ts.Call,
+		policy: immPolicy,
+	}).result
 	if rAfter.IsError || !strings.Contains(rAfter.Content, `"status":"running"`) {
 		t.Fatalf("expected slot available after completion, got %+v", rAfter)
 	}
