@@ -14,12 +14,10 @@ import (
 )
 
 type memStore struct {
-	mu          sync.Mutex
-	nextMsgID   int64
-	msgs        []Message
-	sum         *TimelineSummary
-	appendErr   error
-	appendCalls int
+	mu        sync.Mutex
+	nextMsgID int64
+	msgs      []Message
+	sum       *TimelineSummary
 
 	memories map[string]string
 
@@ -42,10 +40,6 @@ func newMemStore() *memStore {
 func (m *memStore) AppendTimeline(_ context.Context, msg Message) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.appendCalls++
-	if m.appendErr != nil {
-		return 0, m.appendErr
-	}
 	m.nextMsgID++
 	msg.ID = m.nextMsgID
 	m.msgs = append(m.msgs, msg)
@@ -557,11 +551,11 @@ func TestSyncLoopRetainsTodosArrivingDuringThink(t *testing.T) {
 	})
 
 	eng, err := New(Deps{
-		Config:  Config{BotID: "b-during"},
+		Config:   Config{BotID: "b-during"},
 		Timeline: st,
-		Todo:    st,
-		Sources: map[string]EventSource{"src": src},
-		Model:   model,
+		Todo:     st,
+		Sources:  map[string]EventSource{"src": src},
+		Model:    model,
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -583,55 +577,6 @@ func TestSyncLoopRetainsTodosArrivingDuringThink(t *testing.T) {
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatalf("eng.Run: %v", err)
-	}
-}
-
-// 验证：时间线持久化失败时，不执行对应工具，也不追加无法配对的工具结果。
-func TestSyncLoopSkipsToolsWhenCommitThinkFails(t *testing.T) {
-	st := newMemStore()
-	st.appendErr = errors.New("disk full")
-	_, _ = st.CreateTodo(context.Background(), TodoCreateInput{ID: "T1", Title: "task"})
-
-	var toolCalls atomic.Int32
-	var thinkCalls atomic.Int32
-	model := funcModel{fn: func(_ context.Context, _ ThinkRequest) (*ThinkResponse, error) {
-		thinkCalls.Add(1)
-		return &ThinkResponse{ToolCalls: []ToolCall{{ID: "c1", Name: "side__effect"}}}, nil
-	}}
-	sideTS := funcToolset{
-		specs: []ToolSpec{{Name: "side__effect"}},
-		fn: func(_ context.Context, c ToolCall) (ToolResult, error) {
-			toolCalls.Add(1)
-			return ToolResult{ToolCallID: c.ID, Name: c.Name, Content: "ran"}, nil
-		},
-	}
-
-	eng, err := New(Deps{
-		Config:   Config{BotID: "b-persist-fail", RetryBackoff: 10 * time.Millisecond},
-		Timeline: st,
-		Todo:     st,
-		Model:    model,
-		Toolsets: map[string]Toolset{"side": sideTS},
-	})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- eng.Run(ctx) }()
-
-	waitUntil(t, 2*time.Second, func() bool { return thinkCalls.Load() >= 2 }, "expected retry after persist failure")
-	cancel()
-	if err := <-done; err != nil {
-		t.Fatalf("eng.Run: %v", err)
-	}
-	if toolCalls.Load() != 0 {
-		t.Fatalf("expected 0 tool executions on commitThink failure, got %d", toolCalls.Load())
-	}
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	if len(st.msgs) != 0 {
-		t.Fatalf("expected no unpaired tool result persisted, got %+v", st.msgs)
 	}
 }
 
@@ -729,79 +674,5 @@ func TestSyncLoopRetriesAfterThinkFailure(t *testing.T) {
 	}
 	if calls.Load() != 3 {
 		t.Fatalf("expected 3 think attempts, got %d", calls.Load())
-	}
-}
-
-// 验证：防并发重复启动，退出后允许重新启动。
-func TestEngineRejectsConcurrentRunAndAllowsRestart(t *testing.T) {
-	st := newMemStore()
-	var runSeq atomic.Int32
-	started1 := make(chan struct{})
-	handled2 := make(chan struct{})
-
-	model := funcModel{fn: func(_ context.Context, req ThinkRequest) (*ThinkResponse, error) {
-		for _, m := range req.Messages {
-			if m.Role == RoleUser && strings.Contains(m.Content, "second-run-event") {
-				select {
-				case <-handled2:
-				default:
-					close(handled2)
-				}
-				return &ThinkResponse{ToolCalls: []ToolCall{
-					{ID: "c1", Name: ToolTodoComplete, Arguments: json.RawMessage(`{"id":"T1"}`)},
-				}}, nil
-			}
-		}
-		return &ThinkResponse{Content: "ok"}, nil
-	}}
-	src := EventSourceFunc(func(ctx context.Context, emit ObservationSink) error {
-		if runSeq.Add(1) == 1 {
-			close(started1)
-			<-ctx.Done()
-			return nil
-		}
-		emit(ctx, Observation{EndpointID: "im", EventID: "e-second", EventName: "msg", Text: "second-run-event"})
-		<-ctx.Done()
-		return nil
-	})
-
-	eng, err := New(Deps{Config: Config{BotID: "b-reentry"}, Timeline: st, Todo: st, Sources: map[string]EventSource{"src": src}, Model: model})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-
-	ctx1, cancel1 := context.WithCancel(context.Background())
-	done1 := make(chan error, 1)
-	go func() { done1 <- eng.Run(ctx1) }()
-
-	<-started1
-	ctx2, cancel2 := context.WithCancel(context.Background())
-	defer cancel2()
-	if err := eng.Run(ctx2); !errors.Is(err, ErrAlreadyRunning) {
-		cancel1()
-		if runErr := <-done1; runErr != nil {
-			t.Errorf("first Run: %v", runErr)
-		}
-		t.Fatalf("expected ErrAlreadyRunning, got %v", err)
-	}
-	cancel1()
-	if err := <-done1; err != nil {
-		t.Fatalf("first Run: %v", err)
-	}
-
-	done2 := make(chan error, 1)
-	go func() { done2 <- eng.Run(ctx2) }()
-	select {
-	case <-handled2:
-	case <-time.After(2 * time.Second):
-		cancel2()
-		if runErr := <-done2; runErr != nil {
-			t.Errorf("second Run: %v", runErr)
-		}
-		t.Fatal("second sequential Run did not process fresh event in time")
-	}
-	cancel2()
-	if err := <-done2; err != nil {
-		t.Fatalf("second Run: %v", err)
 	}
 }

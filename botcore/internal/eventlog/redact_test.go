@@ -10,59 +10,75 @@ import (
 
 func TestRedactReplacesKnownSecretsAndCommonFormats(t *testing.T) {
 	secret := "super-secret-token-value"
-	in := "auth=" + secret + " short=ab openai=sk-abcdefghijklmnopqrstuvwxyz1234 bearer=Bearer abc.def.ghi telegram=123456789:AAHxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-	got := Redact(in, []string{secret, "ab"})
-	if strings.Contains(got, secret) {
-		t.Fatalf("known secret leaked: %q", got)
-	}
-	if strings.Contains(got, "sk-abcdefghijklmnopqrstuvwxyz1234") {
-		t.Fatalf("openai-like key leaked: %q", got)
-	}
-	if strings.Contains(got, "Bearer abc.def.ghi") {
-		t.Fatalf("bearer token leaked: %q", got)
-	}
-	if strings.Contains(got, "123456789:AAHxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx") {
-		t.Fatalf("telegram-like token leaked: %q", got)
-	}
-	if !strings.Contains(got, Redacted) {
-		t.Fatalf("expected placeholder %q in %q", Redacted, got)
-	}
-	if !strings.Contains(got, "ab") {
-		t.Fatalf("short secret %q should be ignored, got %q", "ab", got)
-	}
-}
-
-func TestRedactReplacesJSONEscapedSecret(t *testing.T) {
-	secret := "tok\"en\\value"
+	escapedSecret := "tok\"en\\value"
 	escaped := `tok\"en\\value`
-	got := Redact(`{"token":"`+escaped+`"}`, []string{secret})
-	if strings.Contains(got, secret) || strings.Contains(got, escaped) {
-		t.Fatalf("escaped secret leaked: %q", got)
-	}
-	if !json.Valid([]byte(got)) {
-		t.Fatalf("redacted JSON became invalid: %q", got)
-	}
-	if !strings.Contains(got, Redacted) {
-		t.Fatalf("expected placeholder in %q", got)
-	}
-}
+	b64Secret := "live-secret-value"
+	b64Encoded := base64.StdEncoding.EncodeToString([]byte(b64Secret))
 
-func TestRedactReplacesBase64SecretFromByteSlice(t *testing.T) {
-	secret := "live-secret-value"
-	encoded := base64.StdEncoding.EncodeToString([]byte(secret))
-	got := Redact(`{"blob":"`+encoded+`"}`, []string{secret})
-	if strings.Contains(got, secret) || strings.Contains(got, encoded) {
-		t.Fatalf("base64 secret leaked: %q", got)
+	cases := []struct {
+		name           string
+		input          string
+		secrets        []string
+		wantExact      string
+		wantContains   []string
+		wantNotContain []string
+		checkValidJSON bool
+	}{
+		{
+			name:    "known_and_common_formats",
+			input:   "auth=" + secret + " short=ab openai=sk-abcdefghijklmnopqrstuvwxyz1234 bearer=Bearer abc.def.ghi telegram=123456789:AAHxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+			secrets: []string{secret, "ab"},
+			wantNotContain: []string{
+				secret,
+				"sk-abcdefghijklmnopqrstuvwxyz1234",
+				"Bearer abc.def.ghi",
+				"123456789:AAHxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+			},
+			wantContains: []string{Redacted, "ab"},
+		},
+		{
+			name:           "json_escaped_secret",
+			input:          `{"token":"` + escaped + `"}`,
+			secrets:        []string{escapedSecret},
+			wantNotContain: []string{escapedSecret, escaped},
+			wantContains:   []string{Redacted},
+			checkValidJSON: true,
+		},
+		{
+			name:           "base64_secret",
+			input:          `{"blob":"` + b64Encoded + `"}`,
+			secrets:        []string{b64Secret},
+			wantNotContain: []string{b64Secret, b64Encoded},
+			checkValidJSON: true,
+		},
+		{
+			name:      "longer_secret_first",
+			input:     "token=secret12XXXX",
+			secrets:   []string{"secret12", "secret12XXXX"},
+			wantExact: "token=" + Redacted,
+		},
 	}
-	if !json.Valid([]byte(got)) {
-		t.Fatalf("redacted JSON became invalid: %q", got)
-	}
-}
 
-func TestRedactPrefersLongerSecretFirst(t *testing.T) {
-	got := Redact("token=secret12XXXX", []string{"secret12", "secret12XXXX"})
-	if got != "token="+Redacted {
-		t.Fatalf("longer secret should be replaced as a whole, got %q", got)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := Redact(tc.input, tc.secrets)
+			if tc.wantExact != "" && got != tc.wantExact {
+				t.Fatalf("got %q, want %q", got, tc.wantExact)
+			}
+			for _, bad := range tc.wantNotContain {
+				if strings.Contains(got, bad) {
+					t.Fatalf("secret %q leaked in %q", bad, got)
+				}
+			}
+			for _, want := range tc.wantContains {
+				if !strings.Contains(got, want) {
+					t.Fatalf("expected %q in %q", want, got)
+				}
+			}
+			if tc.checkValidJSON && !json.Valid([]byte(got)) {
+				t.Fatalf("redacted JSON became invalid: %q", got)
+			}
+		})
 	}
 }
 
