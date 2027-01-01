@@ -11,6 +11,7 @@ import (
 	"time"
 
 	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
+	mcpcontract "github.com/SongZihuan/hbot/botcore/common/mcp"
 )
 
 func TestUrgentThinkPairsAllCallsAndSkipsRemainingInStep(t *testing.T) {
@@ -18,7 +19,7 @@ func TestUrgentThinkPairsAllCallsAndSkipsRemainingInStep(t *testing.T) {
 	_, _ = st.CreateTodo(context.Background(), TodoCreateInput{ID: "T1", Title: "multi calls"})
 
 	started := make(chan struct{})
-	emitUrgent := make(chan Observation, 1)
+	emitUrgent := make(chan mcpcontract.Observation, 1)
 	var executedCalls []string
 	var mu sync.Mutex
 	var sawUrgent atomic.Bool
@@ -43,7 +44,7 @@ func TestUrgentThinkPairsAllCallsAndSkipsRemainingInStep(t *testing.T) {
 		},
 	}
 
-	src := EventSourceFunc(func(ctx context.Context, emit ObservationSink) error {
+	src := mcpcontract.EventSourceFunc(func(ctx context.Context, emit mcpcontract.ObservationSink) error {
 		select {
 		case obs := <-emitUrgent:
 			emit(ctx, obs)
@@ -85,7 +86,7 @@ func TestUrgentThinkPairsAllCallsAndSkipsRemainingInStep(t *testing.T) {
 		Timeline: st,
 		Todo:     st,
 		Model:    model,
-		Sources:  map[string]EventSource{"ext": src},
+		Sources:  map[string]mcpcontract.EventSource{"ext": src},
 		Toolsets: map[string]Toolset{"m": ts},
 	})
 	if err != nil {
@@ -101,7 +102,7 @@ func TestUrgentThinkPairsAllCallsAndSkipsRemainingInStep(t *testing.T) {
 		cancel()
 		t.Fatal("m__one did not start")
 	}
-	emitUrgent <- Observation{EndpointID: "ext", EventID: "e-skip", EventName: "msg", Text: "urgent skip"}
+	emitUrgent <- mcpcontract.Observation{EndpointID: "ext", EventID: "e-skip", EventName: "msg", Text: "urgent skip"}
 	waitUntil(t, 1500*time.Millisecond, sawUrgent.Load, "expected urgent event handled immediately")
 
 	cancel()
@@ -139,12 +140,12 @@ func TestPreExistingTodosAndDuplicatesDoNotInterruptForegroundTool(t *testing.T)
 	st := newMemStore()
 	_, _ = st.CreateTodo(context.Background(), TodoCreateInput{ID: "T1", Title: "pre-existing 1"})
 	_, _ = st.CreateTodo(context.Background(), TodoCreateInput{ID: "T2", Title: "pre-existing 2"})
-	_, _, _ = st.EnqueueObservation(context.Background(), Observation{EndpointID: "ext", EventID: "dup-1", EventName: "msg", Text: "already queued"})
+	_, _, _ = st.EnqueueObservation(context.Background(), mcpcontract.Observation{EndpointID: "ext", EventID: "dup-1", EventName: "msg", Text: "already queued"})
 
 	toolStarted := make(chan struct{})
 	dupSent := make(chan struct{})
-	emitDup := make(chan Observation, 1)
-	emitIdle := make(chan Observation, 1)
+	emitDup := make(chan mcpcontract.Observation, 1)
+	emitIdle := make(chan mcpcontract.Observation, 1)
 	var toolDoneNormal, idleEventDone atomic.Bool
 
 	fgOnly := foregroundOnlyPolicy(2 * time.Second)
@@ -162,7 +163,7 @@ func TestPreExistingTodosAndDuplicatesDoNotInterruptForegroundTool(t *testing.T)
 		},
 	}
 
-	src := EventSourceFunc(func(ctx context.Context, emit ObservationSink) error {
+	src := mcpcontract.EventSourceFunc(func(ctx context.Context, emit mcpcontract.ObservationSink) error {
 		for {
 			select {
 			case obs := <-emitDup:
@@ -204,7 +205,7 @@ func TestPreExistingTodosAndDuplicatesDoNotInterruptForegroundTool(t *testing.T)
 		Timeline: st,
 		Todo:     st,
 		Model:    model,
-		Sources:  map[string]EventSource{"ext": src},
+		Sources:  map[string]mcpcontract.EventSource{"ext": src},
 		Toolsets: map[string]Toolset{"ok": ts},
 	})
 	if err != nil {
@@ -221,7 +222,7 @@ func TestPreExistingTodosAndDuplicatesDoNotInterruptForegroundTool(t *testing.T)
 		t.Fatal("ok__slow did not start")
 	}
 	// 发送重复事件（newly==false），不得打断前台工具。
-	emitDup <- Observation{EndpointID: "ext", EventID: "dup-1", EventName: "msg", Text: "already queued"}
+	emitDup <- mcpcontract.Observation{EndpointID: "ext", EventID: "dup-1", EventName: "msg", Text: "already queued"}
 	<-dupSent
 	waitUntil(t, 2*time.Second, toolDoneNormal.Load, "expected tool to finish normally without interruption")
 
@@ -230,7 +231,7 @@ func TestPreExistingTodosAndDuplicatesDoNotInterruptForegroundTool(t *testing.T)
 		pending, _ := st.ListTodos(context.Background(), TodoPending)
 		return len(pending) == 0
 	}, "expected queue idle")
-	emitIdle <- Observation{EndpointID: "ext", EventID: "idle-1", EventName: "msg", Text: "arrived while idle"}
+	emitIdle <- mcpcontract.Observation{EndpointID: "ext", EventID: "idle-1", EventName: "msg", Text: "arrived while idle"}
 	waitUntil(t, 2*time.Second, idleEventDone.Load, "expected idle event handled normally")
 
 	cancel()

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"sync"
 
+	mcpcontract "github.com/SongZihuan/hbot/botcore/common/mcp"
 	"github.com/SongZihuan/hbot/botcore/eventlog"
 	"github.com/SongZihuan/hbot/botcore/internal/engine"
 	"github.com/SongZihuan/hbot/botcore/llm"
@@ -93,9 +94,9 @@ func New(cfg Config, opts ...Option) (*Instance, error) {
 		Jobs:     st,
 		Cron:     st,
 		Memory:   st,
-		Sources:  map[string]engine.EventSource{"mcp": hub},
+		Sources:  map[string]mcpcontract.EventSource{"mcp": hub},
 		Model:    model,
-		Toolsets: map[string]engine.Toolset{"mcp": hub},
+		Toolsets: map[string]engine.Toolset{"mcp": engine.AdaptMCPToolset(hub)},
 		Logger:   logger,
 		Events:   sink,
 	})

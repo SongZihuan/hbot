@@ -8,6 +8,7 @@ import (
 	"time"
 
 	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
+	mcpcontract "github.com/SongZihuan/hbot/botcore/common/mcp"
 )
 
 func TestTodoServiceLifecycleAndTools(t *testing.T) {
@@ -16,13 +17,13 @@ func TestTodoServiceLifecycleAndTools(t *testing.T) {
 	svc := newTodoService(st, nil)
 
 	// 外部观察入队与幂等去重。
-	item1, newly1, err := svc.enqueueObservation(ctx, Observation{
+	item1, newly1, err := svc.enqueueObservation(ctx, mcpcontract.Observation{
 		EndpointID: "im", EventID: "e1", EventName: "msg.received", Text: "hello",
 	})
 	if err != nil || !newly1 || item1.ID == "" || item1.Status != TodoPending {
 		t.Fatalf("enqueue 1: item=%+v newly=%v err=%v", item1, newly1, err)
 	}
-	if _, newlyDup, err := svc.enqueueObservation(ctx, Observation{
+	if _, newlyDup, err := svc.enqueueObservation(ctx, mcpcontract.Observation{
 		EndpointID: "im", EventID: "e1", EventName: "msg.received", Text: "dup",
 	}); err != nil || newlyDup {
 		t.Fatalf("expected duplicate ignored, newly=%v err=%v", newlyDup, err)

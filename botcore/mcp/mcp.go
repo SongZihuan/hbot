@@ -3,7 +3,6 @@ package mcpclient
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -12,14 +11,10 @@ import (
 	"sync"
 	"time"
 
-	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
-	"github.com/SongZihuan/hbot/botcore/internal/engine"
+	mcpcontract "github.com/SongZihuan/hbot/botcore/common/mcp"
 	"github.com/SongZihuan/hbot/contract"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
-
-// ErrToolNotFound 表示请求的限定工具名不在注册表中。
-var ErrToolNotFound = errors.Join(engine.ErrNotFound, errors.New("mcp: tool not found"))
 
 // ToolBinding 把模型可见的限定工具名映射回端点与原始工具名。
 type ToolBinding struct {
@@ -30,7 +25,7 @@ type ToolBinding struct {
 	// OriginalName 是端点原始工具名。
 	OriginalName string
 	// Spec 是对外暴露的工具说明。
-	Spec llmcontract.ToolSpec
+	Spec mcpcontract.ToolSpec
 }
 
 // EmbeddedServer 是可选进程内 MCP 端点的最小消费端接口。
@@ -81,7 +76,7 @@ type HubOptions struct {
 	// Registry 可选；为空时 Hub 自建工具注册表。
 	Registry *CapabilityRegistry
 	// Cursors 可选，用于在启动 poll 前恢复事件游标。
-	Cursors engine.CursorReader
+	Cursors mcpcontract.CursorReader
 	// PollInterval 是 poll 空结果后的等待间隔；<=0 时默认 2 秒。
 	PollInterval time.Duration
 	// PollWaitSec 是单次 events/poll 的长轮询等待秒数；<=0 时默认 10。
@@ -99,12 +94,12 @@ type endpointHandle struct {
 
 // Hub 管理全部 MCP 端点会话、工具发现、ToolListChanged 热更新，以及 SEP-3415 事件轮询与拦截。
 //
-// 同时实现 [engine.EventSource] 与 [engine.Toolset]。由 [NewHub] 构造，[Hub.Start] 后才建立连接。
+// 同时实现 common/mcp 的 EventSource 与 Toolset。由 [NewHub] 构造，[Hub.Start] 后才建立连接。
 type Hub struct {
 	opts     HubOptions
 	configs  []EndpointConfig
 	registry *CapabilityRegistry
-	events   chan engine.Observation
+	events   chan mcpcontract.Observation
 
 	mu      sync.RWMutex
 	handles map[string]*endpointHandle
@@ -135,7 +130,7 @@ func NewHub(configs []EndpointConfig, opts HubOptions) *Hub {
 		opts:     opts,
 		configs:  slices.Clone(configs),
 		registry: reg,
-		events:   make(chan engine.Observation, 128),
+		events:   make(chan mcpcontract.Observation, 128),
 		handles:  make(map[string]*endpointHandle),
 	}
 }
@@ -156,8 +151,8 @@ func (h *Hub) Start(ctx context.Context) error {
 	return nil
 }
 
-// Run 持续从事件通道读取规范化观察并投递到 emit，实现 [engine.EventSource]。
-func (h *Hub) Run(ctx context.Context, emit engine.ObservationSink) error {
+// Run 持续从事件通道读取规范化观察并投递到 emit，实现 common/mcp 的 EventSource。
+func (h *Hub) Run(ctx context.Context, emit mcpcontract.ObservationSink) error {
 	for {
 		select {
 		case <-ctx.Done():
@@ -186,7 +181,7 @@ func (h *Hub) enqueueEvent(ctx context.Context, endpointID string, env contract.
 	if ts.IsZero() {
 		ts = time.Now().UTC()
 	}
-	obs := engine.Observation{
+	obs := mcpcontract.Observation{
 		EndpointID: endpointID,
 		EventID:    env.EventID,
 		EventName:  env.EventName,
@@ -202,7 +197,7 @@ func (h *Hub) enqueueEvent(ctx context.Context, endpointID string, env contract.
 }
 
 // Events 返回汇聚全部端点的 SEP-3415 入站观察通道。
-func (h *Hub) Events() <-chan engine.Observation {
+func (h *Hub) Events() <-chan mcpcontract.Observation {
 	return h.events
 }
 

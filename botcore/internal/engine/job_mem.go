@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"sync"
 	"time"
+
+	mcpcontract "github.com/SongZihuan/hbot/botcore/common/mcp"
 )
 
 // memJobStore 是基于内存的 [JobStore] 默认回退实现，供未提供 SQLite [JobStore] 的测试或自定义存储使用。
@@ -108,7 +110,7 @@ func (s *memJobStore) CompleteJob(ctx context.Context, in JobCompleteInput) (Job
 	if in.Todo == nil || s.todo == nil {
 		return job, false, nil
 	}
-	_, newly, err := s.todo.EnqueueObservation(ctx, Observation{
+	_, newly, err := s.todo.EnqueueObservation(ctx, mcpcontract.Observation{
 		EndpointID: jobSource,
 		EventID:    job.ID,
 		EventName:  in.Todo.EventName,
@@ -150,7 +152,7 @@ func (s *memJobStore) InterruptRunningJobs(ctx context.Context, now time.Time) (
 			continue
 		}
 		notice := jobTodoNotice(j)
-		_, newly, err := s.todo.EnqueueObservation(ctx, Observation{
+		_, newly, err := s.todo.EnqueueObservation(ctx, mcpcontract.Observation{
 			EndpointID: jobSource,
 			EventID:    j.ID,
 			EventName:  notice.EventName,

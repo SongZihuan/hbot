@@ -13,6 +13,7 @@ import (
 	"time"
 
 	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
+	mcpcontract "github.com/SongZihuan/hbot/botcore/common/mcp"
 )
 
 type memStore struct {
@@ -88,7 +89,7 @@ func (m *memStore) nextIDLocked() string {
 	}
 }
 
-func (m *memStore) EnqueueObservation(_ context.Context, obs Observation) (TodoItem, bool, error) {
+func (m *memStore) EnqueueObservation(_ context.Context, obs mcpcontract.Observation) (TodoItem, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if obs.EventID != "" {
@@ -357,8 +358,8 @@ func TestSyncLoopKeepsWakingBlocksWhenEmptyAndWakesOnEvent(t *testing.T) {
 		}
 	}}
 
-	obsCh := make(chan Observation, 1)
-	src := EventSourceFunc(func(ctx context.Context, emit ObservationSink) error {
+	obsCh := make(chan mcpcontract.Observation, 1)
+	src := mcpcontract.EventSourceFunc(func(ctx context.Context, emit mcpcontract.ObservationSink) error {
 		for {
 			select {
 			case <-ctx.Done():
@@ -374,7 +375,7 @@ func TestSyncLoopKeepsWakingBlocksWhenEmptyAndWakesOnEvent(t *testing.T) {
 		Timeline: st,
 		Todo:     st,
 		Memory:   st,
-		Sources:  map[string]EventSource{"src": src},
+		Sources:  map[string]mcpcontract.EventSource{"src": src},
 		Model:    model,
 	})
 	if err != nil {
@@ -401,7 +402,7 @@ func TestSyncLoopKeepsWakingBlocksWhenEmptyAndWakesOnEvent(t *testing.T) {
 	}
 
 	// 后台投递新事件，主循环应被立即唤醒。
-	obsCh <- Observation{EndpointID: "im", EventID: "e-wake", EventName: "msg", Text: "wake-after-sleep"}
+	obsCh <- mcpcontract.Observation{EndpointID: "im", EventID: "e-wake", EventName: "msg", Text: "wake-after-sleep"}
 	waitUntil(t, 2*time.Second, func() bool { return sawWokenEvent.Load() && calls.Load() >= 4 }, "expected wake on new event")
 
 	cancel()
@@ -540,8 +541,8 @@ func TestSyncLoopRetainsTodosArrivingDuringThink(t *testing.T) {
 		return &llmcontract.ThinkResponse{Content: "missing event"}, nil
 	}}
 
-	emitCh := make(chan Observation, 1)
-	src := EventSourceFunc(func(ctx context.Context, emit ObservationSink) error {
+	emitCh := make(chan mcpcontract.Observation, 1)
+	src := mcpcontract.EventSourceFunc(func(ctx context.Context, emit mcpcontract.ObservationSink) error {
 		for {
 			select {
 			case <-ctx.Done():
@@ -556,7 +557,7 @@ func TestSyncLoopRetainsTodosArrivingDuringThink(t *testing.T) {
 		Config:   Config{BotID: "b-during"},
 		Timeline: st,
 		Todo:     st,
-		Sources:  map[string]EventSource{"src": src},
+		Sources:  map[string]mcpcontract.EventSource{"src": src},
 		Model:    model,
 	})
 	if err != nil {
@@ -567,7 +568,7 @@ func TestSyncLoopRetainsTodosArrivingDuringThink(t *testing.T) {
 	go func() { done <- eng.Run(ctx) }()
 
 	<-think1Entered
-	emitCh <- Observation{EndpointID: "im", EventID: "e-mid", EventName: "msg", Text: "during-think-event"}
+	emitCh <- mcpcontract.Observation{EndpointID: "im", EventID: "e-mid", EventName: "msg", Text: "during-think-event"}
 	waitUntil(t, 2*time.Second, func() bool {
 		st.mu.Lock()
 		defer st.mu.Unlock()

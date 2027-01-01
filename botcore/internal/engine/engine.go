@@ -11,6 +11,7 @@ import (
 	"time"
 
 	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
+	mcpcontract "github.com/SongZihuan/hbot/botcore/common/mcp"
 )
 
 const (
@@ -61,7 +62,7 @@ type Deps struct {
 	// Memory 可选；长期记忆持久化存储，非空时自动注入快照并注册 memory__* 工具集。
 	Memory MemoryStore
 	// Sources 可选；按名称注册 0..N 个独立后台事件源。
-	Sources map[string]EventSource
+	Sources map[string]mcpcontract.EventSource
 	// Model 必填；推理模型端口。
 	Model llmcontract.Model
 	// Toolsets 可选；按名称注册 0..N 个外部工具集。
@@ -79,7 +80,7 @@ type Engine struct {
 	// defaultToolPolicy 是未显式声明超时策略的外部/MCP 工具的默认策略。
 	defaultToolPolicy llmcontract.ToolTimeoutPolicy
 	// sources 是按名称注册的后台事件源集合。
-	sources map[string]EventSource
+	sources map[string]mcpcontract.EventSource
 	// model 是必填推理模型端口。
 	model llmcontract.Model
 	// toolsets 是按名称注册的全部工具集（含自动挂载的内置工具集）。
@@ -185,7 +186,7 @@ func New(deps Deps) (*Engine, error) {
 		memory:             memSvc,
 	}, deps.Timeline, logger)
 
-	var sources map[string]EventSource
+	var sources map[string]mcpcontract.EventSource
 	if len(deps.Sources) > 0 {
 		sources = maps.Clone(deps.Sources)
 	}

@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/SongZihuan/hbot/botcore/internal/engine"
+	mcpcontract "github.com/SongZihuan/hbot/botcore/common/mcp"
 	"github.com/SongZihuan/hbot/contract"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -18,7 +18,7 @@ import (
 // connectEndpoint 连接单个 MCP 端点，完成工具刷新并启动事件监视。
 func (h *Hub) connectEndpoint(ctx context.Context, cfg EndpointConfig) error {
 	if strings.TrimSpace(cfg.ID) == "" {
-		return fmt.Errorf("%w: endpoint ID is required", engine.ErrInvalidConfig)
+		return fmt.Errorf("%w: endpoint ID is required", mcpcontract.ErrInvalidConfig)
 	}
 	epID := cfg.ID
 
@@ -104,7 +104,7 @@ func (h *Hub) buildTransport(ctx context.Context, cfg EndpointConfig) (mcp.Trans
 	switch cfg.Kind {
 	case EndpointEmbedded:
 		if cfg.Embedded == nil {
-			return nil, fmt.Errorf("%w: embedded server is nil", engine.ErrInvalidConfig)
+			return nil, fmt.Errorf("%w: embedded server is nil", mcpcontract.ErrInvalidConfig)
 		}
 		c1, c2 := net.Pipe()
 		h.wg.Add(1)
@@ -118,13 +118,13 @@ func (h *Hub) buildTransport(ctx context.Context, cfg EndpointConfig) (mcp.Trans
 		return &mcp.IOTransport{Reader: c2, Writer: c2}, nil
 	case EndpointStdio:
 		if strings.TrimSpace(cfg.Command) == "" {
-			return nil, fmt.Errorf("%w: stdio command is required", engine.ErrInvalidConfig)
+			return nil, fmt.Errorf("%w: stdio command is required", mcpcontract.ErrInvalidConfig)
 		}
 		cmd := exec.CommandContext(ctx, cfg.Command, cfg.Args...)
 		return &mcp.CommandTransport{Command: cmd}, nil
 	case EndpointHTTP:
 		if strings.TrimSpace(cfg.URL) == "" {
-			return nil, fmt.Errorf("%w: http url is required", engine.ErrInvalidConfig)
+			return nil, fmt.Errorf("%w: http url is required", mcpcontract.ErrInvalidConfig)
 		}
 		hc := cloneHTTPClient(cfg.HTTPClient)
 		if cfg.AuthInjector != nil {
@@ -139,7 +139,7 @@ func (h *Hub) buildTransport(ctx context.Context, cfg EndpointConfig) (mcp.Trans
 			HTTPClient: hc,
 		}, nil
 	default:
-		return nil, fmt.Errorf("%w: unknown endpoint kind %q", engine.ErrInvalidConfig, cfg.Kind)
+		return nil, fmt.Errorf("%w: unknown endpoint kind %q", mcpcontract.ErrInvalidConfig, cfg.Kind)
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
+	mcpcontract "github.com/SongZihuan/hbot/botcore/common/mcp"
 	"github.com/SongZihuan/hbot/botcore/internal/engine"
 )
 
@@ -49,7 +50,7 @@ func TestStorePersistence(t *testing.T) {
 	}
 
 	// 外部观察原子入队、去重并推进 cursor。
-	item1, newly, err := s.EnqueueObservation(ctx, engine.Observation{
+	item1, newly, err := s.EnqueueObservation(ctx, mcpcontract.Observation{
 		EndpointID: "tg",
 		EventID:    "evt-1",
 		EventName:  "telegram.message.received",
@@ -60,7 +61,7 @@ func TestStorePersistence(t *testing.T) {
 	if err != nil || !newly || item1.ID == "" || item1.Status != engine.TodoPending {
 		t.Fatalf("expected new todo item, got item=%+v newly=%v err=%v", item1, newly, err)
 	}
-	itemDup, newlyDup, err := s.EnqueueObservation(ctx, engine.Observation{
+	itemDup, newlyDup, err := s.EnqueueObservation(ctx, mcpcontract.Observation{
 		EndpointID: "tg",
 		EventID:    "evt-1",
 		EventName:  "telegram.message.received",

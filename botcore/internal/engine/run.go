@@ -7,6 +7,7 @@ import (
 	"time"
 
 	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
+	mcpcontract "github.com/SongZihuan/hbot/botcore/common/mcp"
 )
 
 const (
@@ -97,7 +98,7 @@ func (e *Engine) startSources(ctx context.Context) func() {
 			continue
 		}
 		wg.Add(1)
-		go func(sourceID string, source EventSource) {
+		go func(sourceID string, source mcpcontract.EventSource) {
 			defer wg.Done()
 			if err := source.Run(srcCtx, e.observationSink()); err != nil && srcCtx.Err() == nil {
 				e.logger.Warn("engine: event source exited with error", "source", sourceID, "err", err)
@@ -255,8 +256,8 @@ func (e *Engine) executeTool(ctx context.Context, call llmcontract.ToolCall, urg
 // observationSink 返回供后台事件源使用的写入回调。
 //
 // 仅在持久化入队成功后才向容量为 1 的 wakeCh 非阻塞发信号，避免丢失新待办。
-func (e *Engine) observationSink() ObservationSink {
-	return func(ctx context.Context, obs Observation) bool {
+func (e *Engine) observationSink() mcpcontract.ObservationSink {
+	return func(ctx context.Context, obs mcpcontract.Observation) bool {
 		if ctx.Err() != nil {
 			return false
 		}

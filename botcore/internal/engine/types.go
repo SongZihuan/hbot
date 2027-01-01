@@ -1,9 +1,6 @@
 package engine
 
-import (
-	"encoding/json"
-	"time"
-)
+import "time"
 
 // 跨内核与内置工具集共享的协议常量，消除隐式魔术字符串。
 const (
@@ -57,26 +54,6 @@ type TimelineSummary struct {
 	StepCount int `json:"step_count"`
 	// UpdatedAt 是摘要更新时间。
 	UpdatedAt time.Time `json:"updated_at"`
-}
-
-// Observation 是进入微内核的规范化外部观察事件。
-type Observation struct {
-	// ID 是持久化主键；未落盘时为 0。
-	ID int64 `json:"id,omitempty"`
-	// EndpointID 是产生该事件的端点 ID。
-	EndpointID string `json:"endpoint_id"`
-	// EventID 是上游事件唯一标识，用于幂等去重。
-	EventID string `json:"event_id,omitempty"`
-	// EventName 是事件类型名。
-	EventName string `json:"event_name"`
-	// Cursor 是上游事件游标。
-	Cursor string `json:"cursor,omitempty"`
-	// Text 是可读事件文本。
-	Text string `json:"text"`
-	// RawData 是原始 JSON 载荷。
-	RawData json.RawMessage `json:"raw_data,omitempty"`
-	// Timestamp 是事件产生时间。
-	Timestamp time.Time `json:"timestamp"`
 }
 
 // CursorRecord 对应上游事件消费游标记录。
