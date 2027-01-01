@@ -16,6 +16,7 @@ linters:
     - govet
     - unused
     - godoclint
+    - testpackage
   settings:
     revive:
       rules:
@@ -57,3 +58,6 @@ linters:
           - gocognit
           - nestif
           - godoclint
+      - path: ^(hbot|secret|telegram|irc)/
+        linters:
+          - testpackage

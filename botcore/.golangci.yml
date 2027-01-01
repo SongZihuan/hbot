@@ -13,6 +13,7 @@ linters:
     - govet
     - unused
     - godoclint
+    - testpackage
   settings:
     godoclint:
       default: none
