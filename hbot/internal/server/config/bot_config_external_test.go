@@ -265,3 +265,98 @@ irc:
 		t.Fatalf("expected irc.addr error, got %v", err)
 	}
 }
+
+func TestValidateBotID(t *testing.T) {
+	valid := []string{"a", "0", "alpha", "bot_01-x", strings.Repeat("a", 64)}
+	for _, id := range valid {
+		if err := config.ValidateBotID(id); err != nil {
+			t.Fatalf("expected valid bot id %q, got %v", id, err)
+		}
+	}
+	invalid := []string{
+		"", ".", "..", "a.b", "a..b", "a/b", `a\b`, "../config",
+		"Alpha", "-a", "_a", " a", "a ", "a b", "a\n", strings.Repeat("a", 65),
+	}
+	for _, id := range invalid {
+		if err := config.ValidateBotID(id); err == nil {
+			t.Fatalf("expected invalid bot id %q to be rejected", id)
+		}
+	}
+}
+
+func TestParseBotYAMLOptionalNullsAndRequiredNulls(t *testing.T) {
+	optionalNulls := `id: demo
+system_prompt:
+poll_interval: null
+max_tokens: ~
+timeline_limit:
+compact_threshold: null
+event_log_disabled:
+event_log_retain_days: null
+llm:
+  provider: openai
+  model: gpt-4o-mini
+  base_url:
+  wire_mode: null
+  max_tokens: ~
+  api_key:
+telegram:
+  enabled:
+  api_base_url: null
+  token:
+irc:
+  enabled: false
+  addr:
+  nick: null
+  tls:
+  token: ~
+`
+	bc, err := config.ParseBotYAML([]byte(optionalNulls), "demo")
+	if err != nil {
+		t.Fatalf("expected optional YAML nulls to be accepted as unset, got %v", err)
+	}
+	if bc.SystemPrompt != "" || bc.MaxTokens != 0 || bc.PollInterval != "" || bc.LLM.APIKey != "" || bc.EventLogDisabled {
+		t.Fatalf("expected zero values for optional null fields, got %+v", bc)
+	}
+
+	requiredNulls := []struct {
+		name string
+		yaml string
+	}{
+		{
+			name: "null id with expectID",
+			yaml: "id:\nllm:\n  provider: openai\n  model: gpt-4o-mini\n",
+		},
+		{
+			name: "null llm",
+			yaml: "id: demo\nllm:\n",
+		},
+		{
+			name: "null llm.provider",
+			yaml: "id: demo\nllm:\n  provider:\n  model: gpt-4o-mini\n",
+		},
+		{
+			name: "null llm.model",
+			yaml: "id: demo\nllm:\n  provider: openai\n  model: null\n",
+		},
+		{
+			name: "null endpoint id",
+			yaml: "id: demo\nllm:\n  provider: openai\n  model: gpt-4o-mini\nendpoints:\n  - id:\n    kind: http\n    url: http://127.0.0.1:9000\n",
+		},
+		{
+			name: "null endpoint url",
+			yaml: "id: demo\nllm:\n  provider: openai\n  model: gpt-4o-mini\nendpoints:\n  - id: h\n    kind: http\n    url:\n",
+		},
+		{
+			name: "null endpoint command",
+			yaml: "id: demo\nllm:\n  provider: openai\n  model: gpt-4o-mini\nendpoints:\n  - id: s\n    kind: stdio\n    command: null\n",
+		},
+	}
+	for _, tc := range requiredNulls {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := config.ParseBotYAML([]byte(tc.yaml), "demo"); err == nil {
+				t.Fatalf("expected %s to be rejected", tc.name)
+			}
+		})
+	}
+}

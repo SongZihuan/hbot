@@ -39,13 +39,13 @@ func secretValues(s *secret.Service, botID string) []string {
 
 // buildLLMConfig 按 LLM 配置组装 [botcore.LLMConfig] 并绑定发请求时替换密钥的注入器。
 //
-// 不对缺失的 `llm.api_key` 回退到默认密钥名。
-func buildLLMConfig(s *secret.Service, botID string, lc config.LLMConfig) (botcore.LLMConfig, error) {
+// 不对缺失的 `llm.api_key` 回退到默认密钥名；解析到的密钥值会记入 tracker 供事件日志脱敏。
+func buildLLMConfig(s *secret.Service, botID string, lc config.LLMConfig, tracker *secretTracker) (botcore.LLMConfig, error) {
 	provider := strings.ToLower(strings.TrimSpace(lc.Provider))
 	if strings.TrimSpace(lc.APIKey) == "" {
 		return botcore.LLMConfig{}, fmt.Errorf("llm.api_key is required")
 	}
-	resolve := newSecretResolver(s, botID)
+	resolve := newSecretResolver(s, botID, tracker)
 	if val, err := resolve(lc.APIKey); err != nil {
 		return botcore.LLMConfig{}, err
 	} else if strings.TrimSpace(val) == "" {
@@ -95,7 +95,8 @@ func (r *Runtime) buildBotInstance(bc config.BotConfig) (*botcore.Instance, erro
 	if missing := missingSecrets(r.secrets, bc.ID, refs); len(missing) > 0 {
 		return nil, fmt.Errorf("botruntime: bot %q missing referenced secrets: %s", bc.ID, strings.Join(missing, ", "))
 	}
-	llmCfg, err := buildLLMConfig(r.secrets, bc.ID, bc.LLM)
+	tracker := newSecretTracker()
+	llmCfg, err := buildLLMConfig(r.secrets, bc.ID, bc.LLM, tracker)
 	if err != nil {
 		return nil, fmt.Errorf("botruntime: bot %q llm credential: %w", bc.ID, err)
 	}
@@ -107,14 +108,14 @@ func (r *Runtime) buildBotInstance(bc config.BotConfig) (*botcore.Instance, erro
 	}
 
 	opts := []botcore.Option{botcore.WithLogger(r.logger)}
-	epOpts, err := r.buildEndpoints(bc)
+	epOpts, err := r.buildEndpoints(bc, tracker)
 	if err != nil {
 		return nil, err
 	}
 	opts = append(opts, epOpts...)
 
 	if bc.Telegram.Enabled {
-		tgOpt, err := r.buildTelegramOption(bc)
+		tgOpt, err := r.buildTelegramOption(bc, tracker)
 		if err != nil {
 			return nil, err
 		}
@@ -122,7 +123,7 @@ func (r *Runtime) buildBotInstance(bc config.BotConfig) (*botcore.Instance, erro
 	}
 
 	if bc.IRC.Enabled {
-		ircOpt, err := r.buildIRCOption(bc)
+		ircOpt, err := r.buildIRCOption(bc, tracker)
 		if err != nil {
 			return nil, err
 		}
@@ -130,16 +131,16 @@ func (r *Runtime) buildBotInstance(bc config.BotConfig) (*botcore.Instance, erro
 	}
 
 	inst, err := botcore.New(botcore.Config{
-		BotID:              bc.ID,
-		DataDir:            r.cfg.BotDir(bc.ID),
-		SystemPrompt:       bc.SystemPrompt,
-		TimelineLimit:      bc.TimelineLimit,
-		CompactThreshold:   bc.CompactThreshold,
-		PollInterval:       pollInterval,
-		LLM:                llmCfg,
+		BotID:               bc.ID,
+		DataDir:             r.cfg.BotDir(bc.ID),
+		SystemPrompt:        bc.SystemPrompt,
+		TimelineLimit:       bc.TimelineLimit,
+		CompactThreshold:    bc.CompactThreshold,
+		PollInterval:        pollInterval,
+		LLM:                 llmCfg,
 		EventLogDisabled:    bc.EventLogDisabled,
 		EventLogRetainDays:  bc.EventLogRetainDays,
-		EventLogSecretsFunc: func() []string { return secretValues(r.secrets, bc.ID) },
+		EventLogSecretsFunc: func() []string { return tracker.snapshot(secretValues(r.secrets, bc.ID)) },
 	}, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("botruntime: create bot %q: %w", bc.ID, err)

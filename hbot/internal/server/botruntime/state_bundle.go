@@ -24,6 +24,9 @@ var bundleTopEntries = []string{"manifest.json", "state.db", "memory"}
 //
 // 若该 Bot 正在运行，会在打包期间短暂停止以保证 SQLite 一致性，完成后再自动重启。
 func (r *Runtime) ExportBotBundle(botID string, w io.Writer) error {
+	if err := config.ValidateBotID(botID); err != nil {
+		return err
+	}
 	if _, err := r.lookupBotConfig(botID); err != nil {
 		return err
 	}
@@ -42,10 +45,10 @@ func (r *Runtime) ExportBotBundle(botID string, w io.Writer) error {
 	return exportErr
 }
 
-// ImportBotBundle 先将 rd 解压到临时目录校验，通过后再替换目标 Bot 目录并按数据库同步内存。
+// ImportBotBundle 先将 rd 解压到专用暂存目录校验，通过后用整目录 rename 原子替换 `bots/<id>` 并同步内存。
 //
 // 允许向尚无定义的 botID 导入，便于跨机迁移恢复。导入包缺少定义或定义无效时直接报错，
-// 不替换既有状态，也不会拿旧定义重启 Bot。
+// 不替换既有状态，也不会拿旧定义重启 Bot。重试时若原目录不存在而暂存区存在备份，会先恢复备份。
 func (r *Runtime) ImportBotBundle(botID string, rd io.Reader) error {
 	if err := config.ValidateBotID(botID); err != nil {
 		return err
@@ -59,55 +62,41 @@ func (r *Runtime) ImportBotBundle(botID string, rd io.Reader) error {
 		}
 	}
 	botDir := r.cfg.BotDir(botID)
-	tmpDir, err := extractBundleToTemp(rd, filepath.Dir(botDir))
+	stagingDir := r.cfg.ImportStagingDir()
+	backupDir := filepath.Join(stagingDir, botID+".backup")
+	if err := prepareBundleDirs(botDir, stagingDir); err != nil {
+		return err
+	}
+	if err := recoverOrphanBackup(botDir, backupDir); err != nil {
+		return err
+	}
+	tmpDir, err := extractBundleToTemp(rd, stagingDir, botID)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
-	if _, found, err := loadBotRecordFromPath(filepath.Join(tmpDir, botStateDBFileName), botID); err != nil {
-		return err
-	} else if !found {
-		return fmt.Errorf("botruntime: imported bundle for %q has no bot definition in state.db", botID)
-	}
-	if err := replaceBundleEntries(tmpDir, botDir); err != nil {
-		return err
-	}
-	if err := r.reloadImportedDefinition(botID); err != nil {
-		return err
-	}
-	if wasRunning {
-		return r.restartAfterBundleLocked(botID, nil)
-	}
-	return nil
-}
-
-// reloadImportedDefinition 在状态包替换后重新读取并校验 `state.db` 中的定义，严格同步内存。
-func (r *Runtime) reloadImportedDefinition(botID string) error {
-	rec, found, err := loadBotRecord(r.cfg.HomeDir, botID)
+	statePath := filepath.Join(tmpDir, botStateDBFileName)
+	rec, found, err := loadBotRecordFromPath(statePath, botID)
 	if err != nil {
-		r.removeBotConfig(botID)
-		r.setLoadError(botID, err)
 		return err
 	}
 	if !found {
-		r.removeBotConfig(botID)
-		r.clearBotFailure(botID)
 		return fmt.Errorf("botruntime: imported bundle for %q has no bot definition in state.db", botID)
+	}
+	if err := removeSQLiteSidecars(statePath); err != nil {
+		return err
+	}
+	if err := swapBotDir(tmpDir, botDir, backupDir); err != nil {
+		return err
 	}
 	r.upsertBotConfig(rec.cfg)
 	r.setDesiredState(botID, rec.desired)
 	r.clearBotFailure(botID)
+	if wasRunning {
+		return r.restartAfterBundleLocked(botID, nil)
+	}
 	return nil
-}
-
-// setLoadError 记录单个 Bot 的定义加载或校验失败原因。
-func (r *Runtime) setLoadError(botID string, err error) {
-	reason := err.Error()
-	r.mu.Lock()
-	r.loadErrors[botID] = reason
-	r.failed[botID] = reason
-	r.mu.Unlock()
 }
 
 // restartAfterBundleLocked 在已持有该 Bot 操作锁时，于状态包操作后重新启动 Bot。
@@ -207,26 +196,73 @@ func writeBundleFile(tw *tar.Writer, fullPath, relPath string, info fs.FileInfo)
 	return err
 }
 
-// ImportBundleFromReader 先将 `.tar.gz` 轻状态包解压到临时目录，校验全部条目后再替换 botDir 中的白名单项。
+// ImportBundleFromReader 先将 `.tar.gz` 轻状态包解压到 stagingDir 校验，再整目录原子替换 botDir。
 //
 // 会拦截路径穿越条目并忽略不在白名单中的文件；若中途解压失败，botDir 保持原样。
-func ImportBundleFromReader(r io.Reader, botDir string) error {
-	tmpDir, err := extractBundleToTemp(r, filepath.Dir(botDir))
+// 重试时若 botDir 不存在而 stagingDir 内留有对应备份，会先恢复备份再继续。
+func ImportBundleFromReader(r io.Reader, botDir, stagingDir string) error {
+	if strings.TrimSpace(botDir) == "" || strings.TrimSpace(stagingDir) == "" {
+		return errors.New("botruntime: bot dir and staging dir are required")
+	}
+	if err := prepareBundleDirs(botDir, stagingDir); err != nil {
+		return err
+	}
+	name := filepath.Base(filepath.Clean(botDir))
+	backupDir := filepath.Join(stagingDir, name+".backup")
+	if err := recoverOrphanBackup(botDir, backupDir); err != nil {
+		return err
+	}
+	tmpDir, err := extractBundleToTemp(r, stagingDir, name)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
-	return replaceBundleEntries(tmpDir, botDir)
+	return swapBotDir(tmpDir, botDir, backupDir)
 }
 
-// extractBundleToTemp 在 parentDir 下创建临时目录并解压校验白名单条目。
+// prepareBundleDirs 确保目标 Bot 的父目录与导入暂存目录均以 0700 存在。
+func prepareBundleDirs(botDir, stagingDir string) error {
+	for _, dir := range []string{filepath.Dir(botDir), stagingDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return fmt.Errorf("botruntime: create bundle dir %s: %w", dir, err)
+		}
+	}
+	return nil
+}
+
+// recoverOrphanBackup 在重试导入前处理上次中断遗留的备份目录。
+//
+// 若目标 botDir 不存在而 backupDir 存在，先将 backupDir rename 回 botDir，
+// 绝不在原目录不存在时删除备份；仅当两者同时存在时才清理已多余的旧备份。
+func recoverOrphanBackup(botDir, backupDir string) error {
+	_, dstErr := os.Stat(botDir)
+	_, bakErr := os.Stat(backupDir)
+	if dstErr != nil && !errors.Is(dstErr, os.ErrNotExist) {
+		return fmt.Errorf("botruntime: stat bot dir %s: %w", botDir, dstErr)
+	}
+	if bakErr != nil && !errors.Is(bakErr, os.ErrNotExist) {
+		return fmt.Errorf("botruntime: stat backup dir %s: %w", backupDir, bakErr)
+	}
+	if errors.Is(bakErr, os.ErrNotExist) {
+		return nil
+	}
+	if errors.Is(dstErr, os.ErrNotExist) {
+		if err := os.Rename(backupDir, botDir); err != nil {
+			return fmt.Errorf("botruntime: restore backup %s to %s: %w", backupDir, botDir, err)
+		}
+		return nil
+	}
+	if err := os.RemoveAll(backupDir); err != nil {
+		return fmt.Errorf("botruntime: remove stale backup %s: %w", backupDir, err)
+	}
+	return nil
+}
+
+// extractBundleToTemp 在 stagingDir 下创建临时目录并解压校验白名单条目。
 //
 // 调用方负责在完成后删除返回的临时目录。
-func extractBundleToTemp(r io.Reader, parentDir string) (string, error) {
-	if err := os.MkdirAll(parentDir, 0o700); err != nil {
-		return "", fmt.Errorf("botruntime: create bundle parent dir: %w", err)
-	}
-	tmpDir, err := os.MkdirTemp(parentDir, ".import-*")
+func extractBundleToTemp(r io.Reader, stagingDir, botID string) (string, error) {
+	tmpDir, err := os.MkdirTemp(stagingDir, "stage-"+botID+"-*")
 	if err != nil {
 		return "", fmt.Errorf("botruntime: create temp import dir: %w", err)
 	}
@@ -255,60 +291,31 @@ func extractBundleToTemp(r io.Reader, parentDir string) (string, error) {
 	}
 }
 
-// replaceBundleEntries 用临时目录中已校验的白名单条目替换 botDir 内的对应项，保留 `.lock` 与事件日志。
-func replaceBundleEntries(tmpDir, botDir string) error {
-	if err := os.MkdirAll(botDir, 0o700); err != nil {
-		return fmt.Errorf("botruntime: create bot dir: %w", err)
-	}
-	for _, entry := range bundleTopEntries {
-		src := filepath.Join(tmpDir, entry)
-		info, err := os.Stat(src)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		dst := filepath.Join(botDir, entry)
-		if entry == botStateDBFileName {
-			if err := removeSQLiteSidecars(dst); err != nil {
-				return err
-			}
-		}
-		if info.IsDir() {
-			if err := replaceDir(src, dst); err != nil {
-				return err
-			}
-			continue
-		}
-		if err := os.Rename(src, dst); err != nil {
-			return fmt.Errorf("botruntime: replace %s: %w", entry, err)
-		}
-	}
-	return nil
-}
-
-// replaceDir 通过先备份旧目录再重命名的方式替换目录，失败时尝试恢复旧目录。
-func replaceDir(src, dst string) error {
-	backup := dst + ".bak-import"
-	_ = os.RemoveAll(backup)
+// swapBotDir 用目录 rename 一次性原子替换 botDir，任何一步失败时把备份目录 rename 回去。
+//
+// 调用前应已通过 [recoverOrphanBackup] 恢复或清理历史遗留备份。
+func swapBotDir(newDir, botDir, backupDir string) error {
 	hadOld := false
-	if _, err := os.Stat(dst); err == nil {
-		if err := os.Rename(dst, backup); err != nil {
-			return fmt.Errorf("botruntime: backup %s: %w", dst, err)
+	if _, err := os.Stat(botDir); err == nil {
+		if err := os.Rename(botDir, backupDir); err != nil {
+			return fmt.Errorf("botruntime: backup bot dir %s: %w", botDir, err)
 		}
 		hadOld = true
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
+		return fmt.Errorf("botruntime: stat bot dir %s: %w", botDir, err)
 	}
-	if err := os.Rename(src, dst); err != nil {
+	if err := os.Rename(newDir, botDir); err != nil {
 		if hadOld {
-			_ = os.Rename(backup, dst)
+			if restoreErr := os.Rename(backupDir, botDir); restoreErr != nil {
+				return fmt.Errorf("botruntime: replace bot dir %s: %w (rollback failed: %v)", botDir, err, restoreErr)
+			}
 		}
-		return fmt.Errorf("botruntime: replace dir %s: %w", dst, err)
+		return fmt.Errorf("botruntime: replace bot dir %s: %w", botDir, err)
 	}
 	if hadOld {
-		_ = os.RemoveAll(backup)
+		if err := os.RemoveAll(backupDir); err != nil {
+			return fmt.Errorf("botruntime: remove backup dir %s: %w", backupDir, err)
+		}
 	}
 	return nil
 }

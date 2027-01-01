@@ -41,7 +41,8 @@ func TestBundleExportImportRoundTrip(t *testing.T) {
 	if err := botruntime.ExportBundleToWriter(src, &buf); err != nil {
 		t.Fatalf("ExportBundleToWriter: %v", err)
 	}
-	if err := botruntime.ImportBundleFromReader(&buf, dst); err != nil {
+	staging := t.TempDir()
+	if err := botruntime.ImportBundleFromReader(&buf, dst, staging); err != nil {
 		t.Fatalf("ImportBundleFromReader: %v", err)
 	}
 
@@ -168,5 +169,83 @@ func TestImportBundleRejectsInvalidOrMissingDefinitionWithoutReplacingExisting(t
 	got, err = rt.GetBot("alpha")
 	if err != nil || got.SystemPrompt != "original" {
 		t.Fatalf("expected original definition preserved after broken import, got=%+v err=%v", got, err)
+	}
+}
+
+func TestImportBundleStagingDirAndOrphanBackupRecovery(t *testing.T) {
+	home := t.TempDir()
+	cfgPath := filepath.Join(home, "config.yaml")
+	writeTestConfig(t, cfgPath, home)
+	setTestSecret(t, home, "alpha", "openai_key", "sk-stage-alpha")
+
+	rt, err := botruntime.New(botruntime.Options{HomeDir: home, ConfigPath: cfgPath, LogWriter: io.Discard})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	origRaw := []byte("id: alpha\nsystem_prompt: original\nllm:\n  provider: openai\n  model: gpt-4o-mini\n  api_key: ${secret.openai_key}\n")
+	if err := rt.PushBot("alpha", origRaw); err != nil {
+		t.Fatalf("PushBot orig: %v", err)
+	}
+	var updatedBuf bytes.Buffer
+	updatedDir := t.TempDir()
+	writeRawBotDefDB(t, updatedDir, "alpha", "id: alpha\nsystem_prompt: updated\nllm:\n  provider: openai\n  model: gpt-4o-mini\n  api_key: ${secret.openai_key}\n")
+	if err := botruntime.ExportBundleToWriter(filepath.Join(updatedDir, "bots", "alpha"), &updatedBuf); err != nil {
+		t.Fatal(err)
+	}
+
+	botDir := filepath.Join(home, "bots", "alpha")
+	stagingDir := filepath.Join(home, "data", "import-staging")
+	backupDir := filepath.Join(stagingDir, "alpha.backup")
+
+	// 模拟上次导入在“移走原目录、尚未移入新目录”阶段中断：bots/alpha 不存在，backup 存在。
+	if err := os.MkdirAll(stagingDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(botDir, backupDir); err != nil {
+		t.Fatal(err)
+	}
+	// 启动扫描不得把 data/import-staging 中的备份当成 Bot。
+	scanRT, err := botruntime.New(botruntime.Options{HomeDir: home, ConfigPath: cfgPath, LogWriter: io.Discard})
+	if err != nil {
+		t.Fatalf("scan New: %v", err)
+	}
+	if len(scanRT.ListBots()) != 0 {
+		_ = scanRT.Close()
+		t.Fatalf("expected staging backup ignored by scan, got %+v", scanRT.ListBots())
+	}
+	_ = scanRT.Close()
+
+	// 重试导入坏包时，必须先把备份恢复回 bots/alpha，绝不删除备份。
+	if err := rt.ImportBotBundle("alpha", bytes.NewReader([]byte("not-a-gzip"))); err == nil {
+		t.Fatal("expected invalid bundle import to fail")
+	}
+	got, err := rt.GetBot("alpha")
+	if err != nil || got.SystemPrompt != "original" {
+		t.Fatalf("expected orphan backup restored to bots/alpha, got=%+v err=%v", got, err)
+	}
+
+	// 再次模拟中断，并用合法新包重试导入：完成后应替换为新定义且清理备份。
+	if err := os.Rename(botDir, backupDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.ImportBotBundle("alpha", &updatedBuf); err != nil {
+		t.Fatalf("retry ImportBotBundle: %v", err)
+	}
+	got, err = rt.GetBot("alpha")
+	if err != nil || got.SystemPrompt != "updated" {
+		t.Fatalf("expected updated definition after retry import, got=%+v err=%v", got, err)
+	}
+	if _, err := os.Stat(backupDir); !os.IsNotExist(err) {
+		t.Fatalf("expected backup dir removed after successful import, err=%v", err)
+	}
+	// bots/ 下不应遗留任何 .import-* 或备份目录。
+	entries, err := os.ReadDir(filepath.Join(home, "bots"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "alpha" {
+		t.Fatalf("unexpected entries in bots/: %v", entries)
 	}
 }

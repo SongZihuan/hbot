@@ -2,23 +2,26 @@ package config
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
 )
 
-// ValidateBotID 校验 bot_id 是否合法且不含路径分隔符或 `..`。
+// botIDPattern 约束合法 Bot ID：小写字母或数字开头，后接最多 63 个小写字母、数字、下划线或连字符。
+var botIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+
+// ValidateBotID 校验 bot_id 是否符合 [botIDPattern]，拒绝空值、首尾空白、`.`、`..`、含点或路径分隔符等非法值。
 func ValidateBotID(id string) error {
 	return validBotID(id)
 }
 
-// validBotID 拒绝空 ID 及包含路径分隔符或 `..` 的非法值。
+// validBotID 按 [botIDPattern] 校验 bot_id，避免路径穿越或跨平台非法目录名。
 func validBotID(id string) error {
-	id = strings.TrimSpace(id)
 	if id == "" {
 		return fmt.Errorf("config: bot id is required")
 	}
-	if strings.ContainsAny(id, `/\`) || strings.Contains(id, "..") {
+	if !botIDPattern.MatchString(id) {
 		return fmt.Errorf("config: invalid bot id %q", id)
 	}
 	return nil

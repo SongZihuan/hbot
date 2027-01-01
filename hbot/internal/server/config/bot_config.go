@@ -106,6 +106,7 @@ type EndpointConfig struct {
 // 解析要求：
 //   - 使用 `yaml.v3` 严格模式（KnownFields）：未知字段及已删除的旧字段（如 `secret_scope`、`auth_header`）会被拒绝。
 //   - 检查 YAML 节点 tag：整数字段拒绝小数或字符串，字符串字段（含 headers/env 值）拒绝数字、布尔等非字符串标量。
+//   - 可选结构体字段的 YAML 空值（如 `system_prompt:`、`null`、`~`）按“未设置”处理；必填字段与集合元素空值仍报错。
 //   - 只接受单个 YAML 文档。
 //   - expectID 非空时必须与定义中的 `id` 一致（定义省略 `id` 时回填 expectID）。
 func ParseBotYAML(raw []byte, expectID string) (BotConfig, error) {
@@ -223,9 +224,19 @@ func validateYAMLMap(path string, node *yamlv3.Node, target reflect.Type) error 
 	return nil
 }
 
+// isYAMLNull 报告节点（解引用别名后）是否为 YAML 空值标量（`null`、`~` 或空值）。
+func isYAMLNull(node *yamlv3.Node) bool {
+	for node != nil && node.Kind == yamlv3.AliasNode {
+		node = node.Alias
+	}
+	return node != nil && node.Kind == yamlv3.ScalarNode && node.ShortTag() == "!!null"
+}
+
 // validateYAMLStruct 校验 YAML 映射字段类型；未知字段留给 KnownFields 解码器统一报错。
+//
+// 除顶层 `bot.id` 外，结构体字段的 YAML 空值按“未设置”跳过类型检查，必填性由 [ValidateBot] 统一拦截。
 func validateYAMLStruct(path string, node *yamlv3.Node, target reflect.Type) error {
-	if node.Kind == yamlv3.ScalarNode && node.ShortTag() == "!!null" {
+	if isYAMLNull(node) {
 		return nil
 	}
 	if node.Kind != yamlv3.MappingNode {
@@ -236,6 +247,9 @@ func validateYAMLStruct(path string, node *yamlv3.Node, target reflect.Type) err
 		kNode, vNode := node.Content[i], node.Content[i+1]
 		ft, ok := fields[kNode.Value]
 		if !ok {
+			continue
+		}
+		if isYAMLNull(vNode) && (path != "bot" || kNode.Value != "id") {
 			continue
 		}
 		if err := validateYAMLNode(path+"."+kNode.Value, vNode, ft); err != nil {
