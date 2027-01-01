@@ -24,6 +24,8 @@ type Options struct {
 	RetainDays int
 	// Secrets 是写入前要替换的已知密钥值。
 	Secrets []string
+	// SecretsFunc 可选，在写入每条事件时动态返回当前已知密钥值；与 [Options.Secrets] 合并参与脱敏。
+	SecretsFunc func() []string
 	// Warn 接收写入失败告警；为空时使用 slog.Default。
 	Warn *slog.Logger
 	// Now 可选，测试注入时钟；为空时使用 time.Now。
@@ -86,7 +88,12 @@ func Open(opts Options) (*Logger, error) {
 		now:    opts.Now,
 		daily:  daily,
 	}
-	lg.handler = newJSONHandler(handlerOptions{botID: opts.BotID, writer: lg, secrets: opts.Secrets})
+	lg.handler = newJSONHandler(handlerOptions{
+		botID:       opts.BotID,
+		writer:      lg,
+		secrets:     opts.Secrets,
+		secretsFunc: opts.SecretsFunc,
+	})
 	return lg, nil
 }
 

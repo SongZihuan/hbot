@@ -108,3 +108,34 @@ func TestLoggerWritesRedactedJSONLAndDoesNotTouchStateDB(t *testing.T) {
 		})
 	}
 }
+
+func TestLoggerRedactsDynamicSecretsFunc(t *testing.T) {
+	now := time.Date(2027, 1, 1, 8, 0, 0, 0, time.UTC)
+	dataDir := t.TempDir()
+	current := "initial-secret-123"
+	lg, err := eventlog.Open(eventlog.Options{
+		BotID:       "bot-dyn",
+		DataDir:     dataDir,
+		RetainDays:  30,
+		SecretsFunc: func() []string { return []string{current} },
+		Now:         func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = lg.Close() })
+
+	// 模拟运行中轮换密钥后继续写事件日志。
+	current = "rotated-secret-456"
+	lg.Emit(eventlog.EventToolCall, slog.String(eventlog.FieldArguments, `{"k":"rotated-secret-456"}`))
+	if err := lg.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dataDir, eventlog.DirName, "2027-01-01.jsonl"))
+	if err != nil {
+		t.Fatalf("read event file: %v", err)
+	}
+	if strings.Contains(string(raw), "rotated-secret-456") {
+		t.Fatalf("rotated secret leaked into event log: %s", raw)
+	}
+}

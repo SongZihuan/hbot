@@ -74,6 +74,8 @@ type EndpointConfig struct {
 	Command string
 	// Args 是 stdio 命令参数。
 	Args []string
+	// EnvFunc 可选，在启动 stdio 子进程时返回额外环境变量（每项形如 `KEY=VALUE`），同名键覆盖继承值。
+	EnvFunc func() ([]string, error)
 	// HTTPClient 可选，用于 HTTP 端点。
 	HTTPClient *http.Client
 	// AuthInjector 可选，在 HTTP 传输边界注入凭据。
@@ -142,6 +144,8 @@ type Config struct {
 	//
 	// 由宿主从凭据库填入；这些值本身不会写入事件文件。
 	EventLogSecrets []string
+	// EventLogSecretsFunc 可选，在写入每条事件时动态返回当前已知密钥值，避免运行中轮换密钥后漏脱敏。
+	EventLogSecretsFunc func() []string
 }
 
 // Validate 检查必填字段并填充默认值。

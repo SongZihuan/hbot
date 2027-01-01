@@ -63,6 +63,8 @@ type EndpointConfig struct {
 	Command string
 	// Args 是 stdio 命令参数。
 	Args []string
+	// EnvFunc 可选，在启动 stdio 子进程时返回额外环境变量（每项形如 `KEY=VALUE`），同名键覆盖继承值。
+	EnvFunc func() ([]string, error)
 	// HTTPClient 可选，用于 HTTP 端点。
 	HTTPClient *http.Client
 	// AuthInjector 可选，在 HTTP 传输边界注入凭据。
