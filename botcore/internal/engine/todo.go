@@ -9,6 +9,7 @@ import (
 	"time"
 
 	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
+	mcpcontract "github.com/SongZihuan/hbot/botcore/common/mcp"
 )
 
 // todoService 封装 [TodoStore]，管理外部事件入队、待办查询与内置 todo__* 工具集。
@@ -41,7 +42,7 @@ func (s *todoService) setCron(c *cronManager) {
 }
 
 // enqueueObservation 将外部观察幂等写入统一待办队列。
-func (s *todoService) enqueueObservation(ctx context.Context, obs Observation) (TodoItem, bool, error) {
+func (s *todoService) enqueueObservation(ctx context.Context, obs mcpcontract.Observation) (TodoItem, bool, error) {
 	if obs.Timestamp.IsZero() {
 		obs.Timestamp = time.Now().UTC()
 	}

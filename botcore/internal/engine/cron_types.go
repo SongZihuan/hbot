@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	mcpcontract "github.com/SongZihuan/hbot/botcore/common/mcp"
 )
 
 const (
@@ -104,8 +106,8 @@ func CronEventID(entry CronEntry) string {
 	return fmt.Sprintf("cron-%d-%s", entry.Seq, entry.ID)
 }
 
-// CronTodoObservation 把一条已触发的 [CronEntry] 构造为写入统一待办队列的 [Observation]。
-func CronTodoObservation(entry CronEntry) Observation {
+// CronTodoObservation 把一条已触发的 [CronEntry] 构造为写入统一待办队列的 [mcpcontract.Observation]。
+func CronTodoObservation(entry CronEntry) mcpcontract.Observation {
 	text := strings.TrimSpace(entry.Reason)
 	if text == "" {
 		text = fmt.Sprintf("cron %s wakeup", entry.ID)
@@ -129,7 +131,7 @@ func CronTodoObservation(entry CronEntry) Observation {
 	if ts.IsZero() {
 		ts = time.Now().UTC()
 	}
-	return Observation{
+	return mcpcontract.Observation{
 		EndpointID: cronSource,
 		EventID:    CronEventID(entry),
 		EventName:  eventCronWakeup,

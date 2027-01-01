@@ -6,7 +6,7 @@ import (
 	"strings"
 	"sync"
 
-	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
+	mcpcontract "github.com/SongZihuan/hbot/botcore/common/mcp"
 )
 
 // CapabilityRegistry 维护限定工具名到端点绑定的线程安全映射。
@@ -52,7 +52,7 @@ func sanitizeIdentifier(s string) string {
 }
 
 // ReplaceEndpointTools 原子替换属于 endpointID 的全部已注册工具。
-func (r *CapabilityRegistry) ReplaceEndpointTools(endpointID string, specs []llmcontract.ToolSpec) {
+func (r *CapabilityRegistry) ReplaceEndpointTools(endpointID string, specs []mcpcontract.ToolSpec) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -91,16 +91,16 @@ func (r *CapabilityRegistry) Resolve(qualifiedName string) (ToolBinding, error) 
 	defer r.mu.RUnlock()
 	b, ok := r.byName[qualifiedName]
 	if !ok {
-		return ToolBinding{}, fmt.Errorf("%w: %s", ErrToolNotFound, qualifiedName)
+		return ToolBinding{}, fmt.Errorf("%w: %s", mcpcontract.ErrToolNotFound, qualifiedName)
 	}
 	return b, nil
 }
 
 // ToolSpecs 返回全部已注册工具，并按限定名确定性排序。
-func (r *CapabilityRegistry) ToolSpecs() []llmcontract.ToolSpec {
+func (r *CapabilityRegistry) ToolSpecs() []mcpcontract.ToolSpec {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	out := make([]llmcontract.ToolSpec, 0, len(r.byName))
+	out := make([]mcpcontract.ToolSpec, 0, len(r.byName))
 	for _, b := range r.byName {
 		out = append(out, b.Spec)
 	}

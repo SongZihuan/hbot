@@ -5,27 +5,8 @@ import (
 	"time"
 
 	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
+	mcpcontract "github.com/SongZihuan/hbot/botcore/common/mcp"
 )
-
-// ObservationSink 是后台事件源协程把外部观察写入持久化待办队列的投递口。
-//
-// 返回值：
-//   - true：调用方可继续运行。
-//   - false：ctx 已取消，事件源应尽快退出。
-type ObservationSink func(ctx context.Context, obs Observation) bool
-
-// EventSource 是后台持续采集外部信号的被动事件源，不持有 *[Engine]。
-type EventSource interface {
-	Run(ctx context.Context, emit ObservationSink) error
-}
-
-// EventSourceFunc 把普通函数适配为 [EventSource]。
-type EventSourceFunc func(ctx context.Context, emit ObservationSink) error
-
-// Run 调用 f 完成事件采集。
-func (f EventSourceFunc) Run(ctx context.Context, emit ObservationSink) error {
-	return f(ctx, emit)
-}
 
 // Toolset 是供主循环同步调用的工具集合端口。
 //
@@ -48,7 +29,7 @@ type TimelineStore interface {
 //
 // 队列合并了原收件箱与任务卡片，仅 [TodoPending] 条目会驱动主循环继续调用模型。
 type TodoStore interface {
-	EnqueueObservation(ctx context.Context, obs Observation) (item TodoItem, newly bool, err error)
+	EnqueueObservation(ctx context.Context, obs mcpcontract.Observation) (item TodoItem, newly bool, err error)
 	CreateTodo(ctx context.Context, in TodoCreateInput) (TodoItem, error)
 	UpdateTodo(ctx context.Context, in TodoUpdateInput) (TodoItem, error)
 	ResolveTodo(ctx context.Context, in TodoResolveInput) (TodoItem, error)
@@ -71,11 +52,6 @@ type MemoryStore interface {
 type Store interface {
 	TimelineStore
 	TodoStore
-}
-
-// CursorReader 读取某端点事件流上次保存的 SEP-3415 游标，供 MCP 适配层消费。
-type CursorReader interface {
-	GetEventCursor(ctx context.Context, endpointID, eventName string) (string, error)
 }
 
 // JobStore 定义后台任务表持久化端口。

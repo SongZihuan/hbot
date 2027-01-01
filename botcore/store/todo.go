@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	mcpcontract "github.com/SongZihuan/hbot/botcore/common/mcp"
 	"github.com/SongZihuan/hbot/botcore/internal/engine"
 )
 
@@ -20,7 +21,7 @@ const maxTodoTitleBytes = 120
 // 返回值：
 //   - newly == true：这是新事件，已以 [engine.TodoPending] 状态入队。
 //   - newly == false：命中 (source, event_id) 唯一索引的重复事件，仅推进 cursor 后返回零值 item。
-func (s *Store) EnqueueObservation(ctx context.Context, obs engine.Observation) (engine.TodoItem, bool, error) {
+func (s *Store) EnqueueObservation(ctx context.Context, obs mcpcontract.Observation) (engine.TodoItem, bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return engine.TodoItem{}, false, fmt.Errorf("store: begin enqueue tx: %w", err)
@@ -318,7 +319,7 @@ func nextTodoIDTx(ctx context.Context, tx *sql.Tx) (string, error) {
 }
 
 // observationTitleAndDetail 从外部观察提取可读标题与完整详情。
-func observationTitleAndDetail(obs engine.Observation) (title, detail string) {
+func observationTitleAndDetail(obs mcpcontract.Observation) (title, detail string) {
 	text := strings.TrimSpace(obs.Text)
 	if line, _, ok := strings.Cut(text, "\n"); ok {
 		text = strings.TrimSpace(line)
