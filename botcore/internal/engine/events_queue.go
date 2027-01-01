@@ -20,7 +20,7 @@ func (e *Engine) emitTodo(event string, item storecontract.TodoItem) {
 
 // loadPending 读取当前 pending 待办，并把尚未记录过的条目写成 todo_in。
 func (e *Engine) loadPending(ctx context.Context) ([]storecontract.TodoItem, error) {
-	pending, err := e.todo.listPending(ctx)
+	pending, err := e.todo.ListPending(ctx)
 	if err != nil {
 		return nil, err
 	}

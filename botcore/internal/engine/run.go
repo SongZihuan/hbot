@@ -90,7 +90,7 @@ func (e *Engine) startupRecover(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if _, err := e.todo.listPending(ctx); err != nil {
+	if _, err := e.todo.ListPending(ctx); err != nil {
 		return fmt.Errorf("engine: load pending todos: %w", err)
 	}
 	return nil
@@ -292,7 +292,7 @@ func (e *Engine) observationSink() mcpcontract.ObservationSink {
 		if ctx.Err() != nil {
 			return false
 		}
-		item, newly, err := e.todo.enqueueObservation(ctx, mcpObservationToStore(obs))
+		item, newly, err := e.todo.EnqueueObservation(ctx, mcpObservationToStore(obs))
 		if err != nil {
 			if ctx.Err() != nil {
 				return false

@@ -12,6 +12,7 @@ import (
 	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
 	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
 	"github.com/SongZihuan/hbot/botcore/timeline"
+	"github.com/SongZihuan/hbot/botcore/todo"
 )
 
 // todoCoordinatorToolset 在引擎协调层处理跨领域的 todo__* 工具调用，
@@ -19,7 +20,7 @@ import (
 // 并在同步返回成功后记录 todo_in / todo_out / cron_schedule 事件。
 type todoCoordinatorToolset struct {
 	// todo 是单领域待办队列服务。
-	todo *todoService
+	todo *todo.Service
 	// cron 是定时唤醒调度器；为空时 todo__defer 返回调度器不可用错误且待办保持 pending。
 	cron *cronManager
 	// fgTimeout 是联动清理关联定时时的兜底超时时长。
@@ -46,18 +47,18 @@ func (c *todoCoordinatorToolset) ListTools() []llmcontract.ToolSpec {
 // todoDeferSpec 返回由协调层注册的 todo__defer 工具定义；超时策略由上层统一补齐。
 func todoDeferSpec() llmcontract.ToolSpec {
 	return llmcontract.ToolSpec{
-		Name:        ToolTodoDefer,
+		Name:        todo.ToolDefer,
 		Description: "Defer a pending todo item to a future cron wakeup (provide after duration or at RFC3339). The item stays pending if scheduling fails.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string","description":"Todo ID to defer"},"after":{"type":"string","description":"Relative Go duration (e.g. 30m, 2h)"},"at":{"type":"string","description":"Absolute RFC3339 timestamp"},"reason":{"type":"string","description":"Reminder reason surfaced when woken up"}},"required":["id"]}`),
 	}
 }
 
-// Call 协调 todo__defer 与 todo__complete / todo__abandon，其余 todo__* 工具直接委托给 [todoService]。
+// Call 协调 todo__defer 与 todo__complete / todo__abandon，其余 todo__* 工具直接委托给 [todo.Service]。
 func (c *todoCoordinatorToolset) Call(ctx context.Context, call llmcontract.ToolCall) (llmcontract.ToolResult, error) {
 	switch call.Name {
-	case ToolTodoDefer:
+	case todo.ToolDefer:
 		return c.handleDefer(ctx, call), nil
-	case ToolTodoCreate:
+	case todo.ToolCreate:
 		res, err := c.todo.Call(ctx, call)
 		if err == nil && !res.IsError && c.onTodoCreated != nil {
 			var item storecontract.TodoItem
@@ -66,7 +67,7 @@ func (c *todoCoordinatorToolset) Call(ctx context.Context, call llmcontract.Tool
 			}
 		}
 		return res, err
-	case ToolTodoComplete, ToolTodoAbandon:
+	case todo.ToolComplete, todo.ToolAbandon:
 		res, err := c.todo.Call(ctx, call)
 		if err == nil && !res.IsError {
 			var item storecontract.TodoItem
@@ -101,7 +102,7 @@ func (c *todoCoordinatorToolset) handleDefer(ctx context.Context, call llmcontra
 	if strings.TrimSpace(args.After) == "" && strings.TrimSpace(args.At) == "" {
 		return toolErrResult(call, "either after or at is required")
 	}
-	item, err := c.todo.prepareDefer(ctx, args.ID)
+	item, err := c.todo.PrepareDefer(ctx, args.ID)
 	if err != nil {
 		return toolErrResult(call, err.Error())
 	}
@@ -121,7 +122,7 @@ func (c *todoCoordinatorToolset) handleDefer(ctx context.Context, call llmcontra
 		c.onCronScheduled(entry)
 	}
 	schedRaw, _ := json.Marshal(entry)
-	resolved, err := c.todo.markDeferred(ctx, item.ID, args.Reason, string(schedRaw))
+	resolved, err := c.todo.MarkDeferred(ctx, item.ID, args.Reason, string(schedRaw))
 	if err != nil {
 		// 定时已安排但待办仍为 pending，撤回定时，避免到点后又生成一条重复待办。
 		cancelled := c.cron.cancelDeferredTodo(ctx, item.ID)

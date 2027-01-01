@@ -15,6 +15,7 @@ import (
 	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
 	"github.com/SongZihuan/hbot/botcore/memory"
 	"github.com/SongZihuan/hbot/botcore/timeline"
+	"github.com/SongZihuan/hbot/botcore/todo"
 )
 
 const (
@@ -91,7 +92,7 @@ type Engine struct {
 	// memory 是可选的内聚记忆服务，同时实现内置 memory__* 工具集。
 	memory *memory.Service
 	// todo 是内聚的统一待办队列服务，同时实现内置 todo__* 工具集。
-	todo *todoService
+	todo *todo.Service
 	// jobs 是内聚的后台任务管理器，同时实现内置 job__* 工具集。
 	jobs *jobManager
 	// cron 是内聚的定时唤醒调度器，同时实现内置 cron__* 工具集。
@@ -145,7 +146,7 @@ func New(deps Deps) (*Engine, error) {
 	if deps.Memory != nil {
 		memSvc = memory.New(deps.Memory, logger)
 	}
-	todoSvc := newTodoService(deps.Todo, logger)
+	todoSvc := todo.New(deps.Todo, logger)
 	tlMgr := timeline.New(timeline.Config{
 		SystemPrompt:       cfg.SystemPrompt,
 		TimelineLimit:      cfg.TimelineLimit,

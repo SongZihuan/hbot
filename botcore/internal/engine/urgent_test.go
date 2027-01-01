@@ -13,6 +13,7 @@ import (
 	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
 	mcpcontract "github.com/SongZihuan/hbot/botcore/common/mcp"
 	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
+	"github.com/SongZihuan/hbot/botcore/todo"
 )
 
 func TestUrgentThinkPairsAllCallsAndSkipsRemainingInStep(t *testing.T) {
@@ -75,7 +76,7 @@ func TestUrgentThinkPairsAllCallsAndSkipsRemainingInStep(t *testing.T) {
 		for i, item := range pending {
 			tcs = append(tcs, llmcontract.ToolCall{
 				ID:        fmt.Sprintf("ack-%d-%d", n, i),
-				Name:      ToolTodoComplete,
+				Name:      todo.ToolComplete,
 				Arguments: json.RawMessage(`{"id":"` + item.ID + `"}`),
 			})
 		}
@@ -194,7 +195,7 @@ func TestPreExistingTodosAndDuplicatesDoNotInterruptForegroundTool(t *testing.T)
 		for i, item := range pending {
 			tcs = append(tcs, llmcontract.ToolCall{
 				ID:        fmt.Sprintf("ack-%d-%d", n, i),
-				Name:      ToolTodoComplete,
+				Name:      todo.ToolComplete,
 				Arguments: json.RawMessage(`{"id":"` + item.ID + `"}`),
 			})
 		}
