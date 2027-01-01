@@ -152,16 +152,15 @@ func (a *App) Start(ctx context.Context) error {
 	a.mu.Unlock()
 
 	for _, bc := range a.cfg.Bots {
-		a.opMu.Lock()
+		unlock := a.lockBotOp(bc.ID)
 		err := a.launchBot(ctx, bc)
-		running := a.mgr.IsRunning(bc.ID)
-		a.opMu.Unlock()
-		if err != nil && running {
+		if err != nil && a.mgr.IsRunning(bc.ID) {
 			// 并发的 StartBot 可能已经把该 Bot 拉起；不要覆盖成 failed。
 			a.clearBotFailure(bc.ID)
 		} else if err != nil {
 			a.recordBotFailure(bc.ID, err)
 		}
+		unlock()
 	}
 	return nil
 }
@@ -230,12 +229,12 @@ func (a *App) StartBot(id string) error {
 	if err != nil {
 		return err
 	}
-	a.opMu.Lock()
-	defer a.opMu.Unlock()
+	unlock := a.lockBotOp(id)
+	defer unlock()
 	return a.startBotLocked(bc)
 }
 
-// startBotLocked 在已持有 [App.opMu] 时启动单个 Bot。
+// startBotLocked 在已持有该 Bot 操作锁时启动单个 Bot。
 func (a *App) startBotLocked(bc config.BotConfig) error {
 	if a.mgr.IsRunning(bc.ID) {
 		return nil
@@ -268,8 +267,8 @@ func (a *App) StopBot(id string) error {
 	if _, err := a.lookupBotConfig(id); err != nil {
 		return err
 	}
-	a.opMu.Lock()
-	defer a.opMu.Unlock()
+	unlock := a.lockBotOp(id)
+	defer unlock()
 	return a.mgr.Stop(id)
 }
 
@@ -279,8 +278,8 @@ func (a *App) RestartBot(id string) error {
 	if err != nil {
 		return err
 	}
-	a.opMu.Lock()
-	defer a.opMu.Unlock()
+	unlock := a.lockBotOp(id)
+	defer unlock()
 	if err := a.mgr.Stop(id); err != nil {
 		return err
 	}

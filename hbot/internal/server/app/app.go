@@ -45,7 +45,9 @@ type App struct {
 	logger  *slog.Logger
 
 	mu      sync.Mutex
-	opMu    sync.Mutex // 串行化单个 Bot 的启动、停止与状态包导入导出，避免与 App.Start 交错
+	lifeMu  sync.RWMutex           // Stop 独占；单 Bot 操作共享，避免停机与启停交错
+	botMuMu sync.Mutex             // 保护 botMu
+	botMu   map[string]*sync.Mutex // 每个 bot_id 一把锁，避免状态包传输堵住其他 Bot 启动
 	runCtx  context.Context
 	botCfgs map[string]config.BotConfig
 	failed  map[string]string // 启动失败的 bot_id -> 原因；成功启动后删除
@@ -141,8 +143,28 @@ func New(opts RunOptions) (*App, error) {
 		mgr:     bots.NewManager(),
 		logger:  logger,
 		botCfgs: botCfgs,
+		botMu:   make(map[string]*sync.Mutex),
 		failed:  make(map[string]string),
 	}, nil
+}
+
+// lockBotOp 取得指定 Bot 的操作锁，并阻止与 [App.Stop] 交错。
+//
+// 返回的函数释放该 Bot 锁与生命周期读锁。不同 bot_id 的操作可以并行。
+func (a *App) lockBotOp(id string) func() {
+	a.lifeMu.RLock()
+	a.botMuMu.Lock()
+	m := a.botMu[id]
+	if m == nil {
+		m = &sync.Mutex{}
+		a.botMu[id] = m
+	}
+	a.botMuMu.Unlock()
+	m.Lock()
+	return func() {
+		m.Unlock()
+		a.lifeMu.RUnlock()
+	}
 }
 
 // Config returns the resolved server configuration.
@@ -161,8 +183,8 @@ func (a *App) Stop() error {
 	a.stopped = true
 	a.mu.Unlock()
 
-	a.opMu.Lock()
-	defer a.opMu.Unlock()
+	a.lifeMu.Lock()
+	defer a.lifeMu.Unlock()
 
 	mgrErr := a.mgr.StopAll()
 	secErr := a.secrets.Close()
@@ -211,8 +233,8 @@ func (a *App) ExportBotBundle(botID string, w io.Writer) error {
 	if _, err := a.lookupBotConfig(botID); err != nil {
 		return err
 	}
-	a.opMu.Lock()
-	defer a.opMu.Unlock()
+	unlock := a.lockBotOp(botID)
+	defer unlock()
 	wasRunning := a.mgr.IsRunning(botID)
 	if wasRunning {
 		if err := a.mgr.Stop(botID); err != nil {
@@ -232,8 +254,8 @@ func (a *App) ImportBotBundle(botID string, r io.Reader) error {
 	if _, err := a.lookupBotConfig(botID); err != nil {
 		return err
 	}
-	a.opMu.Lock()
-	defer a.opMu.Unlock()
+	unlock := a.lockBotOp(botID)
+	defer unlock()
 	wasRunning := a.mgr.IsRunning(botID)
 	if wasRunning {
 		if err := a.mgr.Stop(botID); err != nil {
@@ -247,7 +269,7 @@ func (a *App) ImportBotBundle(botID string, r io.Reader) error {
 	return importErr
 }
 
-// restartAfterBundleLocked 在已持有 [App.opMu] 时，于状态包操作后重新启动 Bot。
+// restartAfterBundleLocked 在已持有该 Bot 操作锁时，于状态包操作后重新启动 Bot。
 //
 // prev 是导出或导入本身的错误；重启失败时仅在 prev 为空时返回重启错误。
 func (a *App) restartAfterBundleLocked(botID string, prev error) error {

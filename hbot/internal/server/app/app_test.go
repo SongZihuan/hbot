@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestStartIsolatesFailedBot(t *testing.T) {
@@ -113,6 +114,82 @@ bots:
 	if got.State == "failed" || strings.TrimSpace(got.LastError) != "" {
 		t.Fatalf("stopped healthy bot must not keep a stale failed mark, got %+v", got)
 	}
+}
+
+func TestExportDoesNotBlockOtherBotOps(t *testing.T) {
+	home := t.TempDir()
+	cfgPath := filepath.Join(home, "config.yaml")
+	writeTestConfig(t, cfgPath, home, `
+bots:
+  - id: alpha
+    llm:
+      provider: openai
+      model: gpt-4o-mini
+  - id: beta
+    llm:
+      provider: openai
+      model: gpt-4o-mini
+`)
+	if err := SecretSet(home, cfgPath, "alpha", "llm", "sk-test-alpha"); err != nil {
+		t.Fatalf("SecretSet alpha: %v", err)
+	}
+	if err := SecretSet(home, cfgPath, "beta", "llm", "sk-test-beta"); err != nil {
+		t.Fatalf("SecretSet beta: %v", err)
+	}
+
+	a, err := New(RunOptions{HomeDir: home, ConfigPath: cfgPath, LogWriter: io.Discard})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = a.Stop() }()
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	bw := &blockWriter{started: make(chan struct{}), release: make(chan struct{})}
+	exportDone := make(chan error, 1)
+	go func() { exportDone <- a.ExportBotBundle("alpha", bw) }()
+	select {
+	case <-bw.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("export did not start writing")
+	}
+
+	stopped := make(chan error, 1)
+	go func() { stopped <- a.StopBot("beta") }()
+	select {
+	case err := <-stopped:
+		if err != nil {
+			t.Fatalf("StopBot beta while alpha export blocked: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("StopBot beta blocked by alpha bundle export")
+	}
+
+	close(bw.release)
+	select {
+	case err := <-exportDone:
+		if err != nil {
+			t.Fatalf("ExportBotBundle: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("export did not finish after release")
+	}
+}
+
+type blockWriter struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (w *blockWriter) Write(p []byte) (int, error) {
+	select {
+	case <-w.started:
+	default:
+		close(w.started)
+		<-w.release
+	}
+	return len(p), nil
 }
 
 func TestStartMarksTelegramChannelFailure(t *testing.T) {
