@@ -145,11 +145,11 @@ func (e *Engine) runStep(ctx context.Context, pending []storecontract.TodoItem, 
 	if err != nil {
 		return fmt.Errorf("build request: %w", err)
 	}
-	e.beginRound()
+	req.RoundID = e.beginRound()
 	e.emitSystemPrompt(req.System)
 	e.emitRoundMessages(req.Messages)
 	started := time.Now()
-	resp, err := e.model.Generate(llmcontract.ContextWithRoundID(ctx, e.currentRound()), req)
+	resp, err := e.model.Generate(ctx, req)
 	if err != nil {
 		return fmt.Errorf("model generate: %w", err)
 	}

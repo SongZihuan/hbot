@@ -15,26 +15,6 @@ type EventSink interface {
 	Emit(event string, attrs ...slog.Attr)
 }
 
-// roundCtxKey 把当前 round_id 放进模型调用上下文，供重试装饰器串联事件。
-type roundCtxKey struct{}
-
-// ContextWithRoundID 把 round_id 写入 ctx；id 为空时原样返回。
-func ContextWithRoundID(ctx context.Context, id string) context.Context {
-	if ctx == nil || id == "" {
-		return ctx
-	}
-	return context.WithValue(ctx, roundCtxKey{}, id)
-}
-
-// RoundIDFromContext 读取 [ContextWithRoundID] 写入的 round_id；没有时返回空串。
-func RoundIDFromContext(ctx context.Context) string {
-	if ctx == nil {
-		return ""
-	}
-	id, _ := ctx.Value(roundCtxKey{}).(string)
-	return id
-}
-
 // Usage 记录模型提供方回报的 Token 消耗。
 type Usage struct {
 	// InputTokens 是输入 Token 数。
@@ -71,6 +51,8 @@ type ThinkRequest struct {
 	Tools []ToolSpec `json:"tools,omitempty"`
 	// MaxTokens 可选，覆盖本次生成的最大 Token 数。
 	MaxTokens int `json:"max_tokens,omitempty"`
+	// RoundID 是本轮思考编号，仅用于观测事件串联，不发送到模型提供方。
+	RoundID string `json:"-"`
 }
 
 // ThinkResponse 是 [Model] 返回的单次思考产出。
