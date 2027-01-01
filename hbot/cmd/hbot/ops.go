@@ -1,9 +1,7 @@
 package main
 
 import (
-	"fmt"
-
-	clientcfg "github.com/SongZihuan/hbot/hbot/internal/client/config"
+	clientapp "github.com/SongZihuan/hbot/hbot/internal/client/app"
 	clientops "github.com/SongZihuan/hbot/hbot/internal/client/ops"
 	"github.com/spf13/cobra"
 )
@@ -18,6 +16,11 @@ type opsFlags struct {
 	clientConfig string
 }
 
+// options 把命令行标志转换为客户端组装层的连接参数。
+func (f *opsFlags) options() clientapp.Options {
+	return clientapp.Options{ConfigPath: f.clientConfig, URL: f.opsURL, Token: f.opsToken}
+}
+
 // opsClientFactory 惰性解析远程连接配置并构造 [clientops.Client]。
 type opsClientFactory func() (*clientops.Client, error)
 
@@ -25,14 +28,7 @@ type opsClientFactory func() (*clientops.Client, error)
 func newOpsCmd() *cobra.Command {
 	flags := &opsFlags{}
 	requireRemote := func() (*clientops.Client, error) {
-		resolved, err := clientcfg.ResolveOps(flags.clientConfig, flags.opsURL, flags.opsToken)
-		if err != nil {
-			return nil, err
-		}
-		if resolved.URL == "" {
-			return nil, fmt.Errorf("remote ops URL not configured (run `hbot ops pair` or pass --url)")
-		}
-		return clientops.New(resolved.URL, resolved.Token, 0)
+		return clientapp.Connect(flags.options())
 	}
 
 	cmd := &cobra.Command{

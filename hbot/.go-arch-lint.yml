@@ -18,10 +18,12 @@ components:
     in: internal/server/opsapi
   server-config:
     in: internal/server/config
-  client:
-    in:
-      - internal/client/config
-      - internal/client/ops
+  client-app:
+    in: internal/client/app
+  client-ops:
+    in: internal/client/ops
+  client-config:
+    in: internal/client/config
   common:
     in: internal/common/**
 
@@ -32,7 +34,8 @@ deps:
       - server-botruntime
       - server-opsapi
       - server-config
-      - client
+      - client-app
+      - client-ops
       - common
   server-app:
     mayDependOn:
@@ -48,6 +51,14 @@ deps:
     mayDependOn:
       - server-config
       - common
-  client:
+  client-app:
+    mayDependOn:
+      - client-ops
+      - client-config
+      - common
+  client-ops:
+    mayDependOn:
+      - common
+  client-config:
     mayDependOn:
       - common
