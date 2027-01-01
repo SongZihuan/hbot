@@ -150,12 +150,6 @@ type cronNoticeForwarder interface {
 	MarkCronNoticeForwarded(ctx context.Context, seq int64) error
 }
 
-// legacyClockTodoForwarder 是 SQLite 存储提供的旧 clock 已触发事件补投能力。
-type legacyClockTodoForwarder interface {
-	ListUnforwardedLegacyClockTodos(ctx context.Context) ([]engine.TodoItem, error)
-	MarkLegacyClockTodoForwarded(ctx context.Context, eventID string) error
-}
-
 // forwardCronNotice 把一条已触发定时通知幂等写入自定义待办存储，成功后在 SQLite 中标记已转发。
 func (s cronStoreWithTodo) forwardCronNotice(ctx context.Context, entry engine.CronEntry) (bool, error) {
 	_, newly, err := s.todo.EnqueueObservation(ctx, engine.CronTodoObservation(entry))
@@ -209,45 +203,6 @@ func (s cronStoreWithTodo) forwardPendingCronNotices(ctx context.Context, fired 
 }
 
 // SyncCronNotices 在启动时把尚未成功转发到自定义待办存储的已触发定时通知补投一次。
-//
-// 同时补投升级时只写入 SQLite 待办表的旧 clock 已触发事件，避免自定义待办存储看不到它们。
 func (s cronStoreWithTodo) SyncCronNotices(ctx context.Context) (int, error) {
-	newlyCount, err := s.forwardPendingCronNotices(ctx, nil)
-	if err != nil {
-		return newlyCount, err
-	}
-	legacy, legacyErr := s.forwardLegacyClockTodos(ctx)
-	return newlyCount + legacy, legacyErr
-}
-
-// forwardLegacyClockTodos 把迁移进 SQLite 的旧 clock 待办幂等补投到自定义待办存储，成功后记录转发标记。
-func (s cronStoreWithTodo) forwardLegacyClockTodos(ctx context.Context) (int, error) {
-	fw, ok := s.CronStore.(legacyClockTodoForwarder)
-	if !ok {
-		return 0, nil
-	}
-	items, err := fw.ListUnforwardedLegacyClockTodos(ctx)
-	if err != nil {
-		return 0, err
-	}
-	newlyCount := 0
-	for _, item := range items {
-		_, newly, enqErr := s.todo.EnqueueObservation(ctx, engine.Observation{
-			EndpointID: item.Source,
-			EventID:    item.EventID,
-			EventName:  item.EventName,
-			Text:       item.Title,
-			RawData:    json.RawMessage(item.Detail),
-			Timestamp:  item.CreatedAt,
-		})
-		if enqErr != nil {
-			return newlyCount, enqErr
-		}
-		// 事件已写入自定义待办存储；标记失败不影响本次投递，最多导致下次启动再幂等补投一次。
-		_ = fw.MarkLegacyClockTodoForwarded(ctx, item.EventID)
-		if newly {
-			newlyCount++
-		}
-	}
-	return newlyCount, nil
+	return s.forwardPendingCronNotices(ctx, nil)
 }

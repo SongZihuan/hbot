@@ -2,11 +2,6 @@ package store
 
 import (
 	"context"
-	"database/sql"
-	"encoding/json"
-	"os"
-	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -98,110 +93,5 @@ func TestCronStorePersistenceOrderingAndIdempotentFire(t *testing.T) {
 	todos, err := s.ListTodos(ctx, engine.TodoPending)
 	if err != nil || len(todos) != 3 {
 		t.Fatalf("expected 3 pending cron todos total, got %+v err=%v", todos, err)
-	}
-}
-
-func TestMigrateLegacyClockJSONFromV5(t *testing.T) {
-	ctx := context.Background()
-	dir := t.TempDir()
-	dbPath := filepath.Join(dir, stateDBFileName)
-	db, err := sql.Open("sqlite", dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// 构造 v5 表结构与已消费 cursor=1。
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := createSchemaTablesTx(ctx, tx); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO event_cursors (endpoint_id, event_name, cursor, updated_at) VALUES ('clock', 'clock.wakeup', '1', '2026-01-01T00:00:00Z')`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.ExecContext(ctx, `PRAGMA user_version=5`); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	_ = db.Close()
-
-	clockJSON := map[string]any{
-		"next_event_seq": 3,
-		"next_alarm_seq": 4,
-		"alarms": map[string]any{
-			"defer-todo-T9": map[string]any{
-				"id":      "defer-todo-T9",
-				"fire_at": "2028-01-01T00:00:00Z",
-				"reason":  "deferred wakeup",
-				"payload": map[string]any{"deferred_todo_id": "T9"},
-			},
-			"overdue": map[string]any{
-				"id":      "overdue",
-				"fire_at": "2020-01-01T00:00:00Z",
-				"reason":  "missed alarm",
-			},
-		},
-		"fired_events": []map[string]any{
-			{
-				"eventId":   "clock-1-old",
-				"eventName": "clock.wakeup",
-				"cursor":    "1",
-				"timestamp": "2026-01-01T00:00:00Z",
-				"data":      map[string]any{"text": "already consumed"},
-			},
-			{
-				"eventId":   "clock-2-unconsumed",
-				"eventName": "clock.wakeup",
-				"cursor":    "2",
-				"timestamp": "2026-01-01T00:05:00Z",
-				"data":      map[string]any{"text": "unconsumed alarm"},
-			},
-		},
-	}
-	raw, _ := json.MarshalIndent(clockJSON, "", "  ")
-	clockPath := filepath.Join(dir, legacyClockFileName)
-	if err := os.WriteFile(clockPath, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	s, err := Open("bot-mig", dir)
-	if err != nil {
-		t.Fatalf("Open v5->v6: %v", err)
-	}
-	crons, err := s.ListCrons(ctx, engine.CronPending)
-	if err != nil || len(crons) != 2 {
-		t.Fatalf("expected 2 migrated pending crons, got %+v err=%v", crons, err)
-	}
-	if crons[0].ID != "overdue" || crons[1].ID != "defer-todo-T9" || crons[1].TodoID != "T9" {
-		t.Fatalf("unexpected migrated crons: %+v", crons)
-	}
-
-	todos, err := s.ListTodos(ctx, engine.TodoPending)
-	if err != nil || len(todos) != 1 || todos[0].EventID != "clock-2-unconsumed" || !strings.Contains(todos[0].Title, "unconsumed alarm") {
-		t.Fatalf("expected only unconsumed clock event migrated, got %+v err=%v", todos, err)
-	}
-	cur, err := s.GetEventCursor(ctx, "clock", "clock.wakeup")
-	if err != nil || cur != "2" {
-		t.Fatalf("expected clock cursor advanced to 2, got %q err=%v", cur, err)
-	}
-	// 原 clock.json 文件保留作备份。
-	if _, err := os.Stat(clockPath); err != nil {
-		t.Fatalf("expected legacy clock.json kept as backup: %v", err)
-	}
-	_ = s.Close()
-
-	// 二次打开不得重复迁移。
-	s2, err := Open("bot-mig", dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = s2.Close() }()
-	crons2, _ := s2.ListCrons(ctx, engine.CronPending)
-	todos2, _ := s2.ListTodos(ctx, "")
-	if len(crons2) != 2 || len(todos2) != 1 {
-		t.Fatalf("expected idempotent reopen, crons=%d todos=%d", len(crons2), len(todos2))
 	}
 }
