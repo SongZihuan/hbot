@@ -6,11 +6,12 @@ import (
 	"time"
 )
 
-// ValidateBotID 校验 bot_id 能否安全用作 bot.d 文件名。
+// ValidateBotID 校验 bot_id 能否安全用作 `bot.d/` 文件名。
 func ValidateBotID(id string) error {
 	return validBotID(id)
 }
 
+// validBotID 拒绝空 ID 及包含路径分隔符或 `..` 的非法值。
 func validBotID(id string) error {
 	id = strings.TrimSpace(id)
 	if id == "" {
@@ -45,6 +46,7 @@ func ValidateBot(b *BotConfig) error {
 	return validateEndpoints(b.ID, b.Endpoints)
 }
 
+// validateLLM 校验模型提供商、模型名并填充默认 SecretScope。
 func validateLLM(label string, llm *LLMConfig) error {
 	switch strings.ToLower(strings.TrimSpace(llm.Provider)) {
 	case "openai", "anthropic":
@@ -60,6 +62,7 @@ func validateLLM(label string, llm *LLMConfig) error {
 	return nil
 }
 
+// validateIRC 填充默认 SecretScope，并在启用时校验地址与昵称。
 func validateIRC(botID string, irc *IRCConfig) error {
 	if strings.TrimSpace(irc.SecretScope) == "" {
 		irc.SecretScope = "irc"
@@ -76,6 +79,7 @@ func validateIRC(botID string, irc *IRCConfig) error {
 	return nil
 }
 
+// validateEndpoints 逐项校验外部 MCP 端点的 ID、类型与必要地址/命令。
 func validateEndpoints(botID string, endpoints []EndpointConfig) error {
 	for j := range endpoints {
 		ep := &endpoints[j]

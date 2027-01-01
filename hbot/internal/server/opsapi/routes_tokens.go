@@ -6,6 +6,7 @@ import (
 	"github.com/SongZihuan/hbot/hbot/internal/common/opsproto"
 )
 
+// registerTokenRoutes 注册管理员令牌列表查询、签发与吊销路由。
 func registerTokenRoutes(mux *http.ServeMux, opts Options) {
 	mux.HandleFunc("GET /v1/ops/tokens", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, opsproto.TokenListResponse{Tokens: opts.Tokens.List()})

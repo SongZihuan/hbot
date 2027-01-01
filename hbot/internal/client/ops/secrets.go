@@ -12,10 +12,16 @@ import (
 	"github.com/SongZihuan/hbot/secret"
 )
 
-// SealPublicKey fetches the server's X25519 envelope encryption public key.
+// SealPublicKey 获取服务端的 X25519 信封加密公钥。
 func (c *Client) SealPublicKey(ctx context.Context) ([]byte, error) {
 	var resp opsproto.SealPublicKeyResponse
-	if err := c.doJSON(ctx, http.MethodGet, "/v1/ops/secrets/public-key", true, nil, &resp); err != nil {
+	err := c.doJSON(ctx, jsonRequest{
+		method: http.MethodGet,
+		path:   "/v1/ops/secrets/public-key",
+		auth:   authRequired,
+		out:    &resp,
+	})
+	if err != nil {
 		return nil, err
 	}
 	if strings.TrimSpace(resp.Algorithm) != secret.SealAlgorithm {
@@ -24,7 +30,7 @@ func (c *Client) SealPublicKey(ctx context.Context) ([]byte, error) {
 	return base64.StdEncoding.DecodeString(strings.TrimSpace(resp.PublicKey))
 }
 
-// SetSecret fetches the server's X25519 public key, seals value, and PUTs the envelope.
+// SetSecret 获取服务端公钥，将 value 做 X25519 信封加密后 PUT 到指定 botID/scope。
 func (c *Client) SetSecret(ctx context.Context, botID, scope, value string) error {
 	pub, err := c.SealPublicKey(ctx)
 	if err != nil {
@@ -35,22 +41,36 @@ func (c *Client) SetSecret(ctx context.Context, botID, scope, value string) erro
 		return err
 	}
 	path := "/v1/ops/bots/" + url.PathEscape(botID) + "/secrets/" + url.PathEscape(scope)
-	return c.doJSON(ctx, http.MethodPut, path, true, opsproto.SetSecretRequest{
-		Algorithm:  secret.SealAlgorithm,
-		Ciphertext: base64.StdEncoding.EncodeToString(sealed),
-	}, nil)
+	return c.doJSON(ctx, jsonRequest{
+		method: http.MethodPut,
+		path:   path,
+		auth:   authRequired,
+		in: opsproto.SetSecretRequest{
+			Algorithm:  secret.SealAlgorithm,
+			Ciphertext: base64.StdEncoding.EncodeToString(sealed),
+		},
+	})
 }
 
-// ListSecrets lists stored secret scope names for botID.
+// ListSecrets 列出指定 botID 已存储的凭据 scope 名称（不含明文值）。
 func (c *Client) ListSecrets(ctx context.Context, botID string) ([]string, error) {
 	var resp opsproto.SecretListResponse
 	path := "/v1/ops/bots/" + url.PathEscape(botID) + "/secrets"
-	err := c.doJSON(ctx, http.MethodGet, path, true, nil, &resp)
+	err := c.doJSON(ctx, jsonRequest{
+		method: http.MethodGet,
+		path:   path,
+		auth:   authRequired,
+		out:    &resp,
+	})
 	return resp.Secrets, err
 }
 
-// DeleteSecret deletes a stored secret scope for botID.
+// DeleteSecret 删除指定 botID 下的 scope 凭据条目。
 func (c *Client) DeleteSecret(ctx context.Context, botID, scope string) error {
 	path := "/v1/ops/bots/" + url.PathEscape(botID) + "/secrets/" + url.PathEscape(scope)
-	return c.doJSON(ctx, http.MethodDelete, path, true, nil, nil)
+	return c.doJSON(ctx, jsonRequest{
+		method: http.MethodDelete,
+		path:   path,
+		auth:   authRequired,
+	})
 }

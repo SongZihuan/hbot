@@ -11,6 +11,7 @@ import (
 	"github.com/SongZihuan/hbot/telegram"
 )
 
+// buildEndpoints 将配置中的外部 MCP 端点转换为 [botcore.Option] 切片。
 func (r *Runtime) buildEndpoints(bc config.BotConfig) ([]botcore.Option, error) {
 	opts := make([]botcore.Option, 0, len(bc.Endpoints))
 	for _, ep := range bc.Endpoints {
@@ -33,6 +34,7 @@ func (r *Runtime) buildEndpoints(bc config.BotConfig) ([]botcore.Option, error) 
 	return opts, nil
 }
 
+// buildTelegramOption 按 Bot 配置装配内嵌 Telegram MCP 通道。
 func (r *Runtime) buildTelegramOption(bc config.BotConfig) (botcore.Option, error) {
 	tgToken, err := r.secrets.Get(bc.ID, bc.Telegram.SecretScope)
 	if err != nil {
@@ -54,7 +56,7 @@ func (r *Runtime) buildTelegramOption(bc config.BotConfig) (botcore.Option, erro
 	return botcore.WithEmbeddedMCP("telegram", tgSrv), nil
 }
 
-// buildIRCOption 按 bot 配置装配内嵌 IRC MCP。密码缺失时按无密码连接本机服务器。
+// buildIRCOption 按 Bot 配置装配内嵌 IRC MCP。密码缺失时按无密码连接本机服务器。
 func (r *Runtime) buildIRCOption(bc config.BotConfig) (botcore.Option, error) {
 	password, err := r.secrets.Get(bc.ID, bc.IRC.SecretScope)
 	if err != nil && !errors.Is(err, secret.ErrNotFound) {

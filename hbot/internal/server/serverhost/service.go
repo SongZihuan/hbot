@@ -13,16 +13,27 @@ import (
 	"github.com/kardianos/service"
 )
 
+// svcProgram 实现 `kardianos/service.Interface`，在系统服务生命周期内托管 [Run]。
 type svcProgram struct {
-	home, config string
-	parent       context.Context
-	cancel       context.CancelFunc
-	done         chan error
-	finished     chan struct{}
-	mu           sync.Mutex
-	stopping     bool
+	// home 是宿主根目录路径。
+	home string
+	// config 是可选的 `config.yaml` 路径覆写。
+	config string
+	// parent 是外部传入的父上下文，用于联动取消。
+	parent context.Context
+	// cancel 取消正在运行的 [Run] 上下文。
+	cancel context.CancelFunc
+	// done 接收 [Run] 的退出错误。
+	done chan error
+	// finished 在后台运行协程退出后关闭，供 RunWait 等待。
+	finished chan struct{}
+	// mu 保护 stopping 标记。
+	mu sync.Mutex
+	// stopping 标记当前是否由 [svcProgram.Stop] 主动触发停止。
+	stopping bool
 }
 
+// Start 启动后台服务协程并将标准输出重定向到宿主 `server.log`。
 func (p *svcProgram) Start(service.Service) error {
 	parent := p.parent
 	if parent == nil {
@@ -53,6 +64,7 @@ func (p *svcProgram) Start(service.Service) error {
 	return nil
 }
 
+// Stop 取消服务上下文并在 20 秒内等待 [Run] 完成优雅退出。
 func (p *svcProgram) Stop(service.Service) error {
 	p.mu.Lock()
 	p.stopping = true
@@ -68,6 +80,7 @@ func (p *svcProgram) Stop(service.Service) error {
 	}
 }
 
+// findFnmDefaultBin 返回用户目录下 fnm 默认 Node 版本的 bin 路径；不存在时返回空串。
 func findFnmDefaultBin(userHome string) string {
 	if userHome == "" {
 		return ""
@@ -80,8 +93,7 @@ func findFnmDefaultBin(userHome string) string {
 	return cand
 }
 
-// buildServiceEnv constructs a stable environment for launchd/systemd so stdio MCP
-// tools (uvx, npx) remain resolvable even after shell sessions exit.
+// buildServiceEnv 为 launchd/systemd 构造稳定的环境变量，确保 shell 退出后 stdio MCP 工具仍可解析。
 func buildServiceEnv(currentPath, userHome string) map[string]string {
 	env := map[string]string{}
 	if userHome != "" {
@@ -117,6 +129,7 @@ func buildServiceEnv(currentPath, userHome string) map[string]string {
 	return env
 }
 
+// newService 构造用于管理用户级 `hbot-server` 系统服务的 [service.Service] 实例。
 func newService(home, configPath string, parent context.Context) (service.Service, error) {
 	exe, err := os.Executable()
 	if err != nil {
@@ -143,26 +156,29 @@ func newService(home, configPath string, parent context.Context) (service.Servic
 		Option: service.KeyValue{
 			"UserService": true,
 			"Restart":     "on-failure",
-			"RunWait": func() {
-				if prg.parent != nil {
-					select {
-					case <-prg.parent.Done():
-						if prg.cancel != nil {
-							prg.cancel()
-						}
-					case <-prg.finished:
-						return
-					}
-				}
-				if prg.finished != nil {
-					<-prg.finished
-				}
-			},
+			"RunWait":     func() { waitServiceProgram(prg) },
 		},
 	})
 }
 
-// ControlService manages the user-level OS service (install/uninstall/start/stop/restart/status).
+// waitServiceProgram 等待外部父上下文取消或服务主协程自然结束。
+func waitServiceProgram(prg *svcProgram) {
+	if prg.parent != nil {
+		select {
+		case <-prg.parent.Done():
+			if prg.cancel != nil {
+				prg.cancel()
+			}
+		case <-prg.finished:
+			return
+		}
+	}
+	if prg.finished != nil {
+		<-prg.finished
+	}
+}
+
+// ControlService 执行用户级系统服务控制动作（install/uninstall/start/stop/restart/status）。
 func ControlService(home, configPath, action string) (string, error) {
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		return "", err

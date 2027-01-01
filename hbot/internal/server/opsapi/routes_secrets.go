@@ -9,6 +9,7 @@ import (
 	"github.com/SongZihuan/hbot/secret"
 )
 
+// registerSecretRoutes 注册 X25519 公钥查询与密文凭据管理路由。
 func registerSecretRoutes(mux *http.ServeMux, opts Options) {
 	mux.HandleFunc("GET /v1/ops/secrets/public-key", func(w http.ResponseWriter, _ *http.Request) {
 		if opts.Secrets == nil {

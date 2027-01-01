@@ -16,6 +16,7 @@ import (
 // botStateFailed 是单个 Bot 初始化或启动失败后对外暴露的状态。
 const botStateFailed = "failed"
 
+// acquireBotLock 为指定 Bot 创建目录并获取 `<dataDir>/.lock` 单实例文件锁。
 func acquireBotLock(id, dataDir string) (*flock.Flock, error) {
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return nil, fmt.Errorf("botruntime: create bot dir: %w", err)
@@ -59,6 +60,7 @@ func (r *Runtime) launchBot(ctx context.Context, bc config.BotConfig) error {
 	return nil
 }
 
+// stopActiveBot 从活跃表中移除指定 Bot 并关闭其运行实例与文件锁。
 func (r *Runtime) stopActiveBot(id string) error {
 	r.mu.Lock()
 	b, ok := r.active[id]
@@ -71,6 +73,7 @@ func (r *Runtime) stopActiveBot(id string) error {
 	return closeActiveBot(b)
 }
 
+// closeActiveBot 关闭单个 Bot 的 botcore 实例并释放其 `.lock` 文件锁。
 func closeActiveBot(b *activeBot) error {
 	var firstErr error
 	if b.instance != nil {
@@ -86,6 +89,7 @@ func closeActiveBot(b *activeBot) error {
 	return firstErr
 }
 
+// closeAllBots 并发关闭全部活跃 Bot 实例并等待退出，返回遇到的第一个错误。
 func (r *Runtime) closeAllBots() error {
 	r.mu.Lock()
 	bots := make([]*activeBot, 0, len(r.active))
@@ -157,7 +161,7 @@ func (r *Runtime) startBotLocked(bc config.BotConfig) error {
 	return nil
 }
 
-// StopBot stops a single bot instance without affecting sibling bots.
+// StopBot 停止单个 Bot 实例，不影响同宿主下的其他 Bot。
 func (r *Runtime) StopBot(id string) error {
 	unlock := r.lockBotOp(id)
 	defer unlock()
@@ -169,7 +173,7 @@ func (r *Runtime) StopBot(id string) error {
 
 // RestartBot 停止指定 Bot，按当前配置和最新密钥重建并启动。
 //
-// 不影响 Server、Ops 或其他 Bot。停止阶段的错误会记日志；重建失败时
+// 不影响服务端、Ops 控制面或其他 Bot。停止阶段的错误会记日志；重建失败时
 // 由 [Runtime.startBotLocked] 把该 Bot 标为 failed 并返回原因。
 func (r *Runtime) RestartBot(id string) error {
 	unlock := r.lockBotOp(id)
@@ -184,6 +188,7 @@ func (r *Runtime) RestartBot(id string) error {
 	return r.startBotLocked(bc)
 }
 
+// isBotRunning 报告指定 Bot 当前是否处于活跃运行映射中。
 func (r *Runtime) isBotRunning(id string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -191,13 +196,14 @@ func (r *Runtime) isBotRunning(id string) bool {
 	return ok
 }
 
+// isClosed 报告运行时是否已进入关闭状态。
 func (r *Runtime) isClosed() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.closed
 }
 
-// ListIDs returns sorted IDs of currently running bots.
+// ListIDs 返回当前正在运行的 Bot ID 列表（按字典序排序）。
 func (r *Runtime) ListIDs() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()

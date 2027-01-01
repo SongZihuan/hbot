@@ -15,8 +15,9 @@ import (
 // bundleTopEntries 列出轻状态包导出/导入白名单。
 var bundleTopEntries = []string{"manifest.json", "state.db", "memory"}
 
-// ExportBotBundle streams a bot's light state bundle to w. If the bot is running,
-// it is stopped briefly for SQLite consistency and restarted afterwards.
+// ExportBotBundle 将指定 Bot 的轻状态包流式写入 w。
+//
+// 若该 Bot 正在运行，会在打包期间短暂停止以保证 SQLite 一致性，完成后再自动重启。
 func (r *Runtime) ExportBotBundle(botID string, w io.Writer) error {
 	if _, err := r.lookupBotConfig(botID); err != nil {
 		return err
@@ -36,8 +37,9 @@ func (r *Runtime) ExportBotBundle(botID string, w io.Writer) error {
 	return exportErr
 }
 
-// ImportBotBundle extracts a streamed light state bundle into botID's directory.
-// If the bot is running, it is stopped during extraction and restarted afterwards.
+// ImportBotBundle 从 rd 解压轻状态包到指定 Bot 目录。
+//
+// 若该 Bot 正在运行，会在解压期间停止并在完成后自动重启。
 func (r *Runtime) ImportBotBundle(botID string, rd io.Reader) error {
 	if _, err := r.lookupBotConfig(botID); err != nil {
 		return err
@@ -74,8 +76,9 @@ func (r *Runtime) restartAfterBundleLocked(botID string, prev error) error {
 	return prev
 }
 
-// ExportBundleToWriter streams a bot's light state bundle (.tar.gz) to w.
-// Runtime lock files, SQLite WAL sidecars, and secret credentials are excluded.
+// ExportBundleToWriter 将 botDir 下的白名单轻状态打包为 `.tar.gz` 流写入 w。
+//
+// 锁文件、SQLite WAL 附属文件与密钥凭据不会进入状态包。
 func ExportBundleToWriter(botDir string, w io.Writer) error {
 	if _, err := os.Stat(botDir); err != nil {
 		return fmt.Errorf("botruntime: stat bot dir: %w", err)
@@ -102,6 +105,7 @@ func ExportBundleToWriter(botDir string, w io.Writer) error {
 	return closeGW
 }
 
+// writeBundleEntry 将单个顶层白名单文件或目录递归写入 tar 流。
 func writeBundleEntry(tw *tar.Writer, botDir, entry string) error {
 	target := filepath.Join(botDir, entry)
 	info, err := os.Stat(target)
@@ -130,6 +134,7 @@ func writeBundleEntry(tw *tar.Writer, botDir, entry string) error {
 	})
 }
 
+// writeBundleFile 写入单个 tar 条目头及普通文件内容。
 func writeBundleFile(tw *tar.Writer, fullPath, relPath string, info fs.FileInfo) error {
 	hdr, err := tar.FileInfoHeader(info, "")
 	if err != nil {
@@ -151,8 +156,9 @@ func writeBundleFile(tw *tar.Writer, fullPath, relPath string, info fs.FileInfo)
 	return err
 }
 
-// ImportBundleFromReader extracts a streamed .tar.gz light state bundle into botDir,
-// guarding against path traversal and rejecting entries outside the bundle whitelist.
+// ImportBundleFromReader 将 `.tar.gz` 轻状态包解压到 botDir。
+//
+// 会拦截路径穿越条目并忽略不在白名单中的文件。
 func ImportBundleFromReader(r io.Reader, botDir string) error {
 	if err := os.MkdirAll(botDir, 0o700); err != nil {
 		return fmt.Errorf("botruntime: create bot dir: %w", err)
@@ -179,6 +185,7 @@ func ImportBundleFromReader(r io.Reader, botDir string) error {
 	}
 }
 
+// extractBundleEntry 校验单个 tar 条目路径安全性与白名单后按类型解压。
 func extractBundleEntry(tr *tar.Reader, hdr *tar.Header, cleanBase string) error {
 	name := filepath.Clean(filepath.FromSlash(hdr.Name))
 	if name == "." || strings.HasPrefix(name, "..") || filepath.IsAbs(name) {
@@ -201,6 +208,7 @@ func extractBundleEntry(tr *tar.Reader, hdr *tar.Header, cleanBase string) error
 	}
 }
 
+// extractRegularFile 以 0600 权限将 tar 普通文件流式写入 dst。
 func extractRegularFile(tr *tar.Reader, dst string) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 		return err
@@ -216,6 +224,7 @@ func extractRegularFile(tr *tar.Reader, dst string) error {
 	return out.Close()
 }
 
+// isAllowedBundlePath 判断相对路径是否属于轻状态包白名单。
 func isAllowedBundlePath(rel string) bool {
 	if rel == "manifest.json" || rel == "state.db" || rel == "memory" {
 		return true

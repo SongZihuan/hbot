@@ -8,6 +8,7 @@ import (
 	"github.com/SongZihuan/hbot/hbot/internal/server/config"
 )
 
+// registerBotRoutes 注册 Bot 列表、定义读写删以及启停/重启控制路由。
 func registerBotRoutes(mux *http.ServeMux, opts Options) {
 	mux.HandleFunc("GET /v1/ops/bots", func(w http.ResponseWriter, _ *http.Request) {
 		if opts.Bots == nil {
@@ -71,6 +72,7 @@ func registerBotRoutes(mux *http.ServeMux, opts Options) {
 	registerBotActionRoute(mux, opts, "restart", func(b BotManager, id string) error { return b.RestartBot(id) })
 }
 
+// registerBotActionRoute 注册单个 Bot 的动作型 POST 路由（start / stop / restart）。
 func registerBotActionRoute(mux *http.ServeMux, opts Options, action string, run func(BotManager, string) error) {
 	mux.HandleFunc("POST /v1/ops/bots/{id}/"+action, func(w http.ResponseWriter, r *http.Request) {
 		if opts.Bots == nil {

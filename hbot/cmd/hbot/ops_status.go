@@ -6,6 +6,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
+// newOpsStatusCmd 创建 `hbot ops status` 子命令，查询远端服务端整体状态。
 func newOpsStatusCmd(requireRemote opsClientFactory) *cobra.Command {
 	return &cobra.Command{
 		Use:   "status",
@@ -25,6 +26,7 @@ func newOpsStatusCmd(requireRemote opsClientFactory) *cobra.Command {
 	}
 }
 
+// newOpsLogsCmd 创建 `hbot ops logs` 子命令，读取远端服务端末尾日志。
 func newOpsLogsCmd(requireRemote opsClientFactory) *cobra.Command {
 	var logLines int
 	cmd := &cobra.Command{

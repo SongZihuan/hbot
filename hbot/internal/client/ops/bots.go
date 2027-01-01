@@ -8,40 +8,61 @@ import (
 	"github.com/SongZihuan/hbot/hbot/internal/common/opsproto"
 )
 
-// ListBots queries GET /v1/ops/bots.
+// ListBots 查询 GET /v1/ops/bots 返回全部 Bot 的配置摘要与运行状态。
 func (c *Client) ListBots(ctx context.Context) ([]opsproto.BotInfo, error) {
 	var resp opsproto.BotListResponse
-	err := c.doJSON(ctx, http.MethodGet, "/v1/ops/bots", true, nil, &resp)
+	err := c.doJSON(ctx, jsonRequest{
+		method: http.MethodGet,
+		path:   "/v1/ops/bots",
+		auth:   authRequired,
+		out:    &resp,
+	})
 	return resp.Bots, err
 }
 
-// StartBot triggers POST /v1/ops/bots/{id}/start.
+// StartBot 调用 POST /v1/ops/bots/{id}/start 启动单个 Bot。
 func (c *Client) StartBot(ctx context.Context, id string) error {
-	return c.doJSON(ctx, http.MethodPost, "/v1/ops/bots/"+url.PathEscape(id)+"/start", true, nil, nil)
+	return c.doJSON(ctx, jsonRequest{
+		method: http.MethodPost,
+		path:   "/v1/ops/bots/" + url.PathEscape(id) + "/start",
+		auth:   authRequired,
+	})
 }
 
-// StopBot triggers POST /v1/ops/bots/{id}/stop.
+// StopBot 调用 POST /v1/ops/bots/{id}/stop 停止单个 Bot。
 func (c *Client) StopBot(ctx context.Context, id string) error {
-	return c.doJSON(ctx, http.MethodPost, "/v1/ops/bots/"+url.PathEscape(id)+"/stop", true, nil, nil)
+	return c.doJSON(ctx, jsonRequest{
+		method: http.MethodPost,
+		path:   "/v1/ops/bots/" + url.PathEscape(id) + "/stop",
+		auth:   authRequired,
+	})
 }
 
-// RestartBot triggers POST /v1/ops/bots/{id}/restart.
+// RestartBot 调用 POST /v1/ops/bots/{id}/restart 重启单个 Bot 并重载最新密钥。
 func (c *Client) RestartBot(ctx context.Context, id string) error {
-	return c.doJSON(ctx, http.MethodPost, "/v1/ops/bots/"+url.PathEscape(id)+"/restart", true, nil, nil)
+	return c.doJSON(ctx, jsonRequest{
+		method: http.MethodPost,
+		path:   "/v1/ops/bots/" + url.PathEscape(id) + "/restart",
+		auth:   authRequired,
+	})
 }
 
-// GetBot 读取 GET /v1/ops/bots/{id} 返回的 YAML 定义。响应不含密钥值。
+// GetBot 读取 GET /v1/ops/bots/{id} 返回的 YAML 定义，响应不含密钥值。
 func (c *Client) GetBot(ctx context.Context, id string) ([]byte, error) {
 	return c.doRaw(ctx, http.MethodGet, "/v1/ops/bots/"+url.PathEscape(id), nil)
 }
 
-// PushBot 把 YAML 定义 PUT 到 /v1/ops/bots/{id}。服务端先校验再原子落盘并热重启该 Bot。
+// PushBot 把 YAML 定义 PUT 到 /v1/ops/bots/{id}；服务端先校验再原子落盘并热重启该 Bot。
 func (c *Client) PushBot(ctx context.Context, id string, raw []byte) error {
 	_, err := c.doRaw(ctx, http.MethodPut, "/v1/ops/bots/"+url.PathEscape(id), raw)
 	return err
 }
 
-// DeleteBot 触发 DELETE /v1/ops/bots/{id}，停止 Bot 并删除定义文件。
+// DeleteBot 触发 DELETE /v1/ops/bots/{id}，停止 Bot 并删除定义文件（保留运行时状态）。
 func (c *Client) DeleteBot(ctx context.Context, id string) error {
-	return c.doJSON(ctx, http.MethodDelete, "/v1/ops/bots/"+url.PathEscape(id), true, nil, nil)
+	return c.doJSON(ctx, jsonRequest{
+		method: http.MethodDelete,
+		path:   "/v1/ops/bots/" + url.PathEscape(id),
+		auth:   authRequired,
+	})
 }

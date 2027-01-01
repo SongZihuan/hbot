@@ -2,6 +2,7 @@ package opsapi
 
 import "net/http"
 
+// registerBundleRoutes 注册轻状态包导出与导入路由。
 func registerBundleRoutes(mux *http.ServeMux, opts Options) {
 	mux.HandleFunc("GET /v1/ops/bots/{id}/bundle", func(w http.ResponseWriter, r *http.Request) {
 		if opts.Bundles == nil {

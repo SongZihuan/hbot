@@ -15,13 +15,29 @@ import (
 	"time"
 )
 
-// Client talks to a localipc Server over a Unix socket.
-type Client struct {
-	path string
-	hc   *http.Client
+// JSONRequest 描述经 Unix 域套接字发送的一次 JSON 控制面请求。
+type JSONRequest struct {
+	// Method 是 HTTP 请求方法（如 GET、POST）。
+	Method string
+	// Path 是控制面相对路径；缺少前导斜杠时会自动补齐。
+	Path string
+	// In 是可选的 JSON 请求体对象；为 nil 时不发送请求体。
+	In any
+	// Out 是可选的 JSON 响应体接收指针；为 nil 时忽略响应体。
+	Out any
 }
 
-// NewClient returns a Client that dials socketPath. Non-positive timeout uses DefaultTimeout.
+// Client 通过 Unix 域套接字调用 [Server] 控制接口。
+type Client struct {
+	// path 是目标 Unix 域套接字文件路径，用于构造连接错误上下文。
+	path string
+	// hc 是已配置 Unix 拨号器与超时的底层 HTTP 客户端。
+	hc *http.Client
+}
+
+// NewClient 创建一个拨号到 socketPath 的 [Client]。
+//
+// 当 timeout 小于等于 0 时使用 [DefaultTimeout]。
 func NewClient(socketPath string, timeout time.Duration) *Client {
 	if timeout <= 0 {
 		timeout = DefaultTimeout
@@ -37,46 +53,52 @@ func NewClient(socketPath string, timeout time.Duration) *Client {
 	}}}
 }
 
-// Status fetches GET /status.
+// Status 请求 GET /status 并返回控制服务端状态。
 func (c *Client) Status(ctx context.Context) (Status, error) {
 	var st Status
-	err := c.DoJSON(ctx, http.MethodGet, "/status", nil, &st)
+	err := c.DoJSON(ctx, JSONRequest{Method: http.MethodGet, Path: "/status", Out: &st})
 	return st, err
 }
 
-// Stop requests POST /stop so the server begins graceful shutdown.
+// Stop 请求 POST /stop 触发控制服务端优雅停机。
 func (c *Client) Stop(ctx context.Context) error {
-	return c.DoJSON(ctx, http.MethodPost, "/stop", nil, nil)
+	return c.DoJSON(ctx, JSONRequest{Method: http.MethodPost, Path: "/stop"})
 }
 
-// DoJSON sends an HTTP request over the Unix socket with optional JSON bodies.
-func (c *Client) DoJSON(ctx context.Context, method, path string, in, out any) error {
+// DoJSON 通过 Unix 域套接字发送 [JSONRequest] 并按需解码 JSON 响应。
+func (c *Client) DoJSON(ctx context.Context, req JSONRequest) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	path := req.Path
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
 	}
 	var body io.Reader
-	if in != nil {
-		raw, err := json.Marshal(in)
+	if req.In != nil {
+		raw, err := json.Marshal(req.In)
 		if err != nil {
 			return fmt.Errorf("localipc: encode request: %w", err)
 		}
 		body = bytes.NewReader(raw)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, "http://localipc"+path, body)
+	httpReq, err := http.NewRequestWithContext(ctx, req.Method, "http://localipc"+path, body)
 	if err != nil {
 		return err
 	}
-	if in != nil {
-		req.Header.Set("Content-Type", "application/json")
+	if req.In != nil {
+		httpReq.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := c.hc.Do(req)
+	resp, err := c.hc.Do(httpReq)
 	if err != nil {
 		return wrapDialError(c.path, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	return decodeJSONResponse(resp, req)
+}
+
+// decodeJSONResponse 校验 HTTP 状态码并按需把响应体反序列化到 req.Out。
+func decodeJSONResponse(resp *http.Response, req JSONRequest) error {
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return fmt.Errorf("localipc: read response: %w", err)
@@ -88,17 +110,18 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, in, out any) e
 		if json.Unmarshal(raw, &errBody) == nil && strings.TrimSpace(errBody.Error) != "" {
 			return errors.New(strings.TrimSpace(errBody.Error))
 		}
-		return fmt.Errorf("localipc: %s %s: HTTP %d", method, path, resp.StatusCode)
+		return fmt.Errorf("localipc: %s %s: HTTP %d", req.Method, req.Path, resp.StatusCode)
 	}
-	if out == nil || len(bytes.TrimSpace(raw)) == 0 {
+	if req.Out == nil || len(bytes.TrimSpace(raw)) == 0 {
 		return nil
 	}
-	if err := json.Unmarshal(raw, out); err != nil {
+	if err := json.Unmarshal(raw, req.Out); err != nil {
 		return fmt.Errorf("localipc: decode response: %w", err)
 	}
 	return nil
 }
 
+// wrapDialError 将套接字不存在或拒绝连接等拨号错误统一包装为 [ErrNotRunning]。
 func wrapDialError(path string, err error) error {
 	if err == nil || errors.Is(err, ErrNotRunning) {
 		return err

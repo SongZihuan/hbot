@@ -8,7 +8,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// newOpsBotCmd 组装 ops bot 远程子命令。
+// newOpsBotCmd 组装 `ops bot` 远程子命令组。
 func newOpsBotCmd(requireRemote opsClientFactory) *cobra.Command {
 	botCmd := &cobra.Command{Use: "bot", Short: "Manage configured bots"}
 	botCmd.AddCommand(
@@ -23,6 +23,7 @@ func newOpsBotCmd(requireRemote opsClientFactory) *cobra.Command {
 	return botCmd
 }
 
+// newOpsBotListCmd 创建 `ops bot list` 子命令，列出远端 Bot 及其运行状态。
 func newOpsBotListCmd(requireRemote opsClientFactory) *cobra.Command {
 	return &cobra.Command{
 		Use:   "list",
@@ -44,6 +45,7 @@ func newOpsBotListCmd(requireRemote opsClientFactory) *cobra.Command {
 	}
 }
 
+// newOpsBotStartCmd 创建 `ops bot start` 子命令，启动单个远端 Bot。
 func newOpsBotStartCmd(requireRemote opsClientFactory) *cobra.Command {
 	return &cobra.Command{
 		Use:   "start <bot_id>",
@@ -63,6 +65,7 @@ func newOpsBotStartCmd(requireRemote opsClientFactory) *cobra.Command {
 	}
 }
 
+// newOpsBotStopCmd 创建 `ops bot stop` 子命令，停止单个远端 Bot。
 func newOpsBotStopCmd(requireRemote opsClientFactory) *cobra.Command {
 	return &cobra.Command{
 		Use:   "stop <bot_id>",
@@ -82,6 +85,7 @@ func newOpsBotStopCmd(requireRemote opsClientFactory) *cobra.Command {
 	}
 }
 
+// newOpsBotRestartCmd 创建 `ops bot restart` 子命令，重启单个远端 Bot 并重载密钥。
 func newOpsBotRestartCmd(requireRemote opsClientFactory) *cobra.Command {
 	return &cobra.Command{
 		Use:   "restart <bot_id>",
@@ -101,6 +105,7 @@ func newOpsBotRestartCmd(requireRemote opsClientFactory) *cobra.Command {
 	}
 }
 
+// newOpsBotPushCmd 创建 `ops bot push` 子命令，校验并推送 Bot 定义。
 func newOpsBotPushCmd(requireRemote opsClientFactory) *cobra.Command {
 	return &cobra.Command{
 		Use:   "push <bot_id> [file|-]",
@@ -124,6 +129,7 @@ func newOpsBotPushCmd(requireRemote opsClientFactory) *cobra.Command {
 	}
 }
 
+// newOpsBotGetCmd 创建 `ops bot get` 子命令，打印不含密钥值的当前 Bot 定义。
 func newOpsBotGetCmd(requireRemote opsClientFactory) *cobra.Command {
 	return &cobra.Command{
 		Use:   "get <bot_id>",
@@ -144,6 +150,7 @@ func newOpsBotGetCmd(requireRemote opsClientFactory) *cobra.Command {
 	}
 }
 
+// newOpsBotDeleteCmd 创建 `ops bot delete` 子命令，停止 Bot 并删除定义文件。
 func newOpsBotDeleteCmd(requireRemote opsClientFactory) *cobra.Command {
 	return &cobra.Command{
 		Use:   "delete <bot_id>",
