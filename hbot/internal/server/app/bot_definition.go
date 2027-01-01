@@ -54,6 +54,17 @@ func (a *App) DeleteBot(id string) error {
 	return nil
 }
 
+// lookupBotConfig 按 id 查找已加载的 Bot 配置。
+func (a *App) lookupBotConfig(id string) (config.BotConfig, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	bc, ok := a.botCfgs[id]
+	if !ok {
+		return config.BotConfig{}, fmt.Errorf("app: unknown bot %q", id)
+	}
+	return bc, nil
+}
+
 // botConfigured 报告 Bot 是否仍在内存定义、加载失败记录或 bot.d 文件中。
 func (a *App) botConfigured(id string) bool {
 	if _, err := a.lookupBotConfig(id); err == nil {

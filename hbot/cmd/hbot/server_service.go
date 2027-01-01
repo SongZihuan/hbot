@@ -1,0 +1,43 @@
+package main
+
+import (
+	"fmt"
+
+	"github.com/SongZihuan/hbot/hbot/internal/server/host"
+	"github.com/spf13/cobra"
+)
+
+func newServerServiceCmd(flags *serverFlags) *cobra.Command {
+	svcCmd := &cobra.Command{
+		Use:   "service",
+		Short: "Manage user-level OS service (macOS launchd / Linux systemd)",
+		Args:  cobra.NoArgs,
+		RunE:  func(c *cobra.Command, _ []string) error { return c.Help() },
+	}
+	for _, action := range []string{"install", "uninstall", "start", "stop", "restart", "status"} {
+		svcCmd.AddCommand(newServerServiceActionCmd(flags, action))
+	}
+	return svcCmd
+}
+
+func newServerServiceActionCmd(flags *serverFlags, action string) *cobra.Command {
+	return &cobra.Command{
+		Use:   action,
+		Short: action + " user-level hbot-server service",
+		Args:  cobra.NoArgs,
+		RunE: func(c *cobra.Command, _ []string) error {
+			dir, err := host.ResolveHome(flags.homeDir)
+			if err != nil {
+				return err
+			}
+			out, err := host.ControlService(dir, flags.configPath, action)
+			if err != nil {
+				return err
+			}
+			if out != "" {
+				_, err = fmt.Fprintln(c.OutOrStdout(), out)
+			}
+			return err
+		},
+	}
+}

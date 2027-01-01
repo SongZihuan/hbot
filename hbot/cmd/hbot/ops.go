@@ -1,22 +1,26 @@
 package main
 
 import (
-	"bufio"
-	"encoding/json"
 	"fmt"
-	"io"
-	"strings"
 
 	clientcfg "github.com/SongZihuan/hbot/hbot/internal/client/config"
 	clientops "github.com/SongZihuan/hbot/hbot/internal/client/ops"
 	"github.com/spf13/cobra"
 )
 
-func newOpsCmd() *cobra.Command {
-	var opsURLFlag, opsTokenFlag, clientConfigFlag string
+type opsFlags struct {
+	opsURL       string
+	opsToken     string
+	clientConfig string
+}
 
+type opsClientFactory func() (*clientops.Client, error)
+
+// newOpsCmd 组装 hbot ops 及其远程运维子命令。
+func newOpsCmd() *cobra.Command {
+	flags := &opsFlags{}
 	requireRemote := func() (*clientops.Client, error) {
-		_, urlStr, tok, err := clientcfg.ResolveOps(clientConfigFlag, opsURLFlag, opsTokenFlag)
+		_, urlStr, tok, err := clientcfg.ResolveOps(flags.clientConfig, flags.opsURL, flags.opsToken)
 		if err != nil {
 			return nil, err
 		}
@@ -32,241 +36,18 @@ func newOpsCmd() *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE:  func(c *cobra.Command, _ []string) error { return c.Help() },
 	}
-	cmd.PersistentFlags().StringVar(&opsURLFlag, "url", "", "Remote Ops server URL (overrides HBOT_OPS_URL / client.yaml)")
-	cmd.PersistentFlags().StringVar(&opsTokenFlag, "token", "", "Remote Ops admin token (overrides HBOT_OPS_TOKEN / client.yaml)")
-	cmd.PersistentFlags().StringVar(&clientConfigFlag, "client-config", "", "Path to client.yaml (default ~/.hbot/client.yaml)")
+	cmd.PersistentFlags().StringVar(&flags.opsURL, "url", "", "Remote Ops server URL (overrides HBOT_OPS_URL / client.yaml)")
+	cmd.PersistentFlags().StringVar(&flags.opsToken, "token", "", "Remote Ops admin token (overrides HBOT_OPS_TOKEN / client.yaml)")
+	cmd.PersistentFlags().StringVar(&flags.clientConfig, "client-config", "", "Path to client.yaml (default ~/.hbot/client.yaml)")
 
-	var pairCode, pairLabel string
-	pairCmd := &cobra.Command{
-		Use:   "pair",
-		Short: "Exchange a one-time pairing code for an Ops admin token and save client.yaml",
-		Args:  cobra.NoArgs,
-		RunE: func(c *cobra.Command, _ []string) error {
-			path, urlStr, _, err := clientcfg.ResolveOps(clientConfigFlag, opsURLFlag, opsTokenFlag)
-			if err != nil {
-				return err
-			}
-			if strings.TrimSpace(urlStr) == "" {
-				return fmt.Errorf("--url is required for pairing")
-			}
-			if strings.TrimSpace(pairCode) == "" {
-				return fmt.Errorf("--code is required for pairing")
-			}
-			cli, err := clientops.New(urlStr, "", 0)
-			if err != nil {
-				return err
-			}
-			res, err := cli.RedeemPair(c.Context(), pairCode, pairLabel)
-			if err != nil {
-				return err
-			}
-			cfg, err := clientcfg.Load(path)
-			if err != nil {
-				return err
-			}
-			cfg.OpsURL, cfg.OpsToken = urlStr, res.Token
-			if err := clientcfg.Save(path, cfg); err != nil {
-				return err
-			}
-			_, err = fmt.Fprintf(c.OutOrStdout(), "paired with %s (token %s saved to %s)\n", urlStr, res.TokenID, path)
-			return err
-		},
-	}
-	pairCmd.Flags().StringVar(&pairCode, "code", "", "One-time pairing code printed by `hbot server pair`")
-	pairCmd.Flags().StringVar(&pairLabel, "label", "", "Optional label for this client token")
-
-	statusCmd := &cobra.Command{
-		Use:   "status",
-		Short: "Query remote server status via Ops API",
-		Args:  cobra.NoArgs,
-		RunE: func(c *cobra.Command, _ []string) error {
-			cli, err := requireRemote()
-			if err != nil {
-				return err
-			}
-			st, err := cli.Status(c.Context())
-			if err != nil {
-				return err
-			}
-			return json.NewEncoder(c.OutOrStdout()).Encode(st)
-		},
-	}
-
-	var logLines int
-	logsCmd := &cobra.Command{
-		Use:   "logs",
-		Short: "View trailing logs from remote server via Ops API",
-		Args:  cobra.NoArgs,
-		RunE: func(c *cobra.Command, _ []string) error {
-			cli, err := requireRemote()
-			if err != nil {
-				return err
-			}
-			return cli.Logs(c.Context(), logLines, c.OutOrStdout())
-		},
-	}
-	logsCmd.Flags().IntVarP(&logLines, "lines", "n", 50, "Number of trailing log lines to show")
-
-	botCmd := newOpsBotCmd(requireRemote)
-
-	secretCmd := &cobra.Command{Use: "secret", Short: "Manage isolated credentials in remote secret store"}
-	var secretRestart bool
-	secretSetCmd := &cobra.Command{
-		Use:   "set <bot_id> <scope>",
-		Short: "Store a credential read from stdin sealed with X25519",
-		Args:  cobra.ExactArgs(2),
-		RunE: func(c *cobra.Command, args []string) error {
-			data, err := io.ReadAll(bufio.NewReader(c.InOrStdin()))
-			if err != nil {
-				return err
-			}
-			val := strings.TrimSpace(string(data))
-			if val == "" {
-				return fmt.Errorf("empty secret on stdin")
-			}
-			cli, err := requireRemote()
-			if err != nil {
-				return err
-			}
-			if err := cli.SetSecret(c.Context(), args[0], args[1], val); err != nil {
-				return err
-			}
-			if _, err = fmt.Fprintf(c.OutOrStdout(), "stored remote secret %s/%s\n", args[0], args[1]); err != nil {
-				return err
-			}
-			if !secretRestart {
-				return nil
-			}
-			if err := cli.RestartBot(c.Context(), args[0]); err != nil {
-				return err
-			}
-			_, err = fmt.Fprintf(c.OutOrStdout(), "restarted bot %s\n", args[0])
-			return err
-		},
-	}
-	secretSetCmd.Flags().BoolVar(&secretRestart, "restart", false, "Restart the bot after storing the secret")
-	secretCmd.AddCommand(
-		secretSetCmd,
-		&cobra.Command{
-			Use:   "list <bot_id>",
-			Short: "List stored credential scopes (names only)",
-			Args:  cobra.ExactArgs(1),
-			RunE: func(c *cobra.Command, args []string) error {
-				cli, err := requireRemote()
-				if err != nil {
-					return err
-				}
-				scopes, err := cli.ListSecrets(c.Context(), args[0])
-				if err != nil {
-					return err
-				}
-				for _, s := range scopes {
-					_, _ = fmt.Fprintln(c.OutOrStdout(), s)
-				}
-				return nil
-			},
-		},
-		&cobra.Command{
-			Use:   "delete <bot_id> <scope>",
-			Short: "Delete a stored credential",
-			Args:  cobra.ExactArgs(2),
-			RunE: func(c *cobra.Command, args []string) error {
-				cli, err := requireRemote()
-				if err != nil {
-					return err
-				}
-				return cli.DeleteSecret(c.Context(), args[0], args[1])
-			},
-		},
+	cmd.AddCommand(
+		newOpsPairCmd(flags),
+		newOpsStatusCmd(requireRemote),
+		newOpsLogsCmd(requireRemote),
+		newOpsBotCmd(requireRemote),
+		newOpsSecretCmd(requireRemote),
+		newOpsMigrateCmd(requireRemote),
+		newOpsTokenCmd(requireRemote),
 	)
-
-	migrateCmd := &cobra.Command{Use: "migrate", Short: "Export or import bot light state bundles"}
-	migrateCmd.AddCommand(
-		&cobra.Command{
-			Use:   "export <bot_id> <out.tar.gz>",
-			Short: "Export a bot light state bundle",
-			Args:  cobra.ExactArgs(2),
-			RunE: func(c *cobra.Command, args []string) error {
-				cli, err := requireRemote()
-				if err != nil {
-					return err
-				}
-				return cli.ExportBundle(c.Context(), args[0], args[1])
-			},
-		},
-		&cobra.Command{
-			Use:   "import <bot_id> <in.tar.gz>",
-			Short: "Import a bot light state bundle",
-			Args:  cobra.ExactArgs(2),
-			RunE: func(c *cobra.Command, args []string) error {
-				cli, err := requireRemote()
-				if err != nil {
-					return err
-				}
-				return cli.ImportBundle(c.Context(), args[0], args[1])
-			},
-		},
-	)
-
-	tokenCmd := &cobra.Command{Use: "token", Short: "Manage remote Ops admin tokens"}
-	tokenCmd.AddCommand(
-		&cobra.Command{
-			Use:   "list",
-			Short: "List Ops admin token metadata",
-			Args:  cobra.NoArgs,
-			RunE: func(c *cobra.Command, _ []string) error {
-				cli, err := requireRemote()
-				if err != nil {
-					return err
-				}
-				toks, err := cli.ListTokens(c.Context())
-				if err != nil {
-					return err
-				}
-				for _, t := range toks {
-					_, _ = fmt.Fprintf(c.OutOrStdout(), "%s\t%s\trevoked=%t\t%s\n", t.ID, t.Label, t.Revoked, t.CreatedAt.Format("2006-01-02T15:04:05Z"))
-				}
-				return nil
-			},
-		},
-		&cobra.Command{
-			Use:   "issue [label]",
-			Short: "Issue a new Ops admin token",
-			Args:  cobra.MaximumNArgs(1),
-			RunE: func(c *cobra.Command, args []string) error {
-				cli, err := requireRemote()
-				if err != nil {
-					return err
-				}
-				label := ""
-				if len(args) > 0 {
-					label = args[0]
-				}
-				issued, err := cli.IssueToken(c.Context(), label)
-				if err != nil {
-					return err
-				}
-				return json.NewEncoder(c.OutOrStdout()).Encode(issued)
-			},
-		},
-		&cobra.Command{
-			Use:   "revoke <token_id>",
-			Short: "Revoke an Ops admin token by ID",
-			Args:  cobra.ExactArgs(1),
-			RunE: func(c *cobra.Command, args []string) error {
-				cli, err := requireRemote()
-				if err != nil {
-					return err
-				}
-				if err := cli.RevokeToken(c.Context(), args[0]); err != nil {
-					return err
-				}
-				_, err = fmt.Fprintf(c.OutOrStdout(), "revoked token %s\n", args[0])
-				return err
-			},
-		},
-	)
-
-	cmd.AddCommand(pairCmd, statusCmd, logsCmd, botCmd, secretCmd, migrateCmd, tokenCmd)
 	return cmd
 }
