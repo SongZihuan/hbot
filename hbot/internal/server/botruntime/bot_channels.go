@@ -14,7 +14,7 @@ import (
 // buildEndpoints 将配置中的外部 MCP 端点转换为 [botcore.Option] 切片。
 //
 // HTTP 端点的 headers 与 stdio 端点的 env 均仅在发请求或启动子进程瞬间替换 `${secret.名称}`，
-// 并把解析到的密钥值记入 tracker 供事件日志脱敏。
+// 并把解析到的密钥值记入 tracker 供运行日志脱敏。
 func (r *Runtime) buildEndpoints(bc config.BotConfig, tracker *secretTracker) ([]botcore.Option, error) {
 	resolve := newSecretResolver(r.secrets, bc.ID, tracker)
 	opts := make([]botcore.Option, 0, len(bc.Endpoints))

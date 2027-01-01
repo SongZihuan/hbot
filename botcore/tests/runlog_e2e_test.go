@@ -13,12 +13,12 @@ import (
 	"github.com/SongZihuan/hbot/botcore"
 )
 
-func TestEventLogE2ERoundLinksModelAndToolEvents(t *testing.T) {
+func TestRunLogE2ERoundLinksModelAndToolEvents(t *testing.T) {
 	dir := t.TempDir()
 	imMock := newMockMCPServer(t, "im", "msg.received")
 	imMock.push("evt-log-1", "msg.received", "1", "please reply")
 
-	model := newEventLogLLMServer(t)
+	model := newRunLogLLMServer(t)
 
 	startBotInstance(t, botcore.Config{
 		BotID:        "event-bot",
@@ -31,7 +31,7 @@ func TestEventLogE2ERoundLinksModelAndToolEvents(t *testing.T) {
 
 	waitTodoDone(t, dir, "im", "evt-log-1", 4*time.Second)
 
-	events := waitEventLog(t, dir, 3*time.Second, func(recs []map[string]any) bool {
+	events := waitRunLog(t, dir, 3*time.Second, func(recs []map[string]any) bool {
 		return hasEvent(recs, "tool_result") && hasEvent(recs, "model_usage") && hasEvent(recs, "todo_out")
 	})
 
@@ -90,7 +90,7 @@ func TestEventLogE2ERoundLinksModelAndToolEvents(t *testing.T) {
 	}
 }
 
-func newEventLogLLMServer(t *testing.T) *httptest.Server {
+func newRunLogLLMServer(t *testing.T) *httptest.Server {
 	t.Helper()
 	var step int
 	return newMockLLMServer(t, func(req chatCompletionRequest) map[string]any {
@@ -111,21 +111,21 @@ func newEventLogLLMServer(t *testing.T) *httptest.Server {
 	})
 }
 
-func waitEventLog(t *testing.T, dir string, timeout time.Duration, ready func([]map[string]any) bool) []map[string]any {
+func waitRunLog(t *testing.T, dir string, timeout time.Duration, ready func([]map[string]any) bool) []map[string]any {
 	t.Helper()
 	var last []map[string]any
-	waitUntil(t, timeout, "event log ready", func() bool {
-		last = readEventLog(t, dir)
+	waitUntil(t, timeout, "run log ready", func() bool {
+		last = readRunLog(t, dir)
 		return ready(last)
 	})
 	return last
 }
 
-func readEventLog(t *testing.T, dir string) []map[string]any {
+func readRunLog(t *testing.T, dir string) []map[string]any {
 	t.Helper()
-	matches, err := filepath.Glob(filepath.Join(dir, "events", "*.jsonl"))
+	matches, err := filepath.Glob(filepath.Join(dir, "runlog", "*.jsonl"))
 	if err != nil {
-		t.Fatalf("glob events: %v", err)
+		t.Fatalf("glob runlog: %v", err)
 	}
 	var out []map[string]any
 	for _, path := range matches {

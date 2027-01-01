@@ -8,9 +8,9 @@ import (
 	"sync"
 
 	mcpcontract "github.com/SongZihuan/hbot/botcore/common/mcp"
-	"github.com/SongZihuan/hbot/botcore/eventlog"
 	"github.com/SongZihuan/hbot/botcore/llm"
 	mcpclient "github.com/SongZihuan/hbot/botcore/mcp"
+	"github.com/SongZihuan/hbot/botcore/runlog"
 	"github.com/SongZihuan/hbot/botcore/store"
 )
 
@@ -29,8 +29,8 @@ type Instance struct {
 	logger *slog.Logger
 	// store 是本实例持有的轻状态包持久化存储。
 	store *store.Store
-	// events 是结构化运行事件日志；关闭或打开失败时为 nil，不影响主流程。
-	events *eventlog.Logger
+	// events 是结构化运行日志；关闭或打开失败时为 nil，不影响主流程。
+	events *runlog.Logger
 	// hub 管理全部外部及嵌入式 MCP 端点会话与事件采集。
 	hub *mcpclient.Hub
 	// eng 是负责同步常驻主循环与跨领域协调的内部运行时。
@@ -72,7 +72,7 @@ func New(cfg Config, opts ...Option) (*Instance, error) {
 	if err != nil {
 		return nil, wrapConfigError(err)
 	}
-	events := openEventLog(cfg, logger)
+	events := openRunLog(cfg, logger)
 	baseModel, err := llm.NewModel(llm.Config{
 		Provider: cfg.LLM.Provider, Model: cfg.LLM.Model, BaseURL: cfg.LLM.BaseURL,
 		WireMode: cfg.LLM.WireMode, MaxTokens: cfg.LLM.MaxTokens,
@@ -80,10 +80,10 @@ func New(cfg Config, opts ...Option) (*Instance, error) {
 	})
 	if err != nil {
 		_ = st.Close()
-		_ = closeEventLog(events)
+		_ = closeRunLog(events)
 		return nil, wrapConfigError(err)
 	}
-	sink := eventLogSink{lg: events}
+	sink := runLogSink{lg: events}
 	model := llm.WithGuard(baseModel, llm.GuardConfig{Events: sink})
 
 	hub := mcpclient.NewHub(toMCPEndpoints(o.endpoints), mcpclient.HubOptions{
@@ -113,7 +113,7 @@ func New(cfg Config, opts ...Option) (*Instance, error) {
 	})
 	if err != nil {
 		_ = st.Close()
-		_ = closeEventLog(events)
+		_ = closeRunLog(events)
 		return nil, wrapConfigError(err)
 	}
 	return &Instance{cfg: cfg, logger: logger, store: st, events: events, hub: hub, eng: eng}, nil
@@ -163,7 +163,7 @@ func (i *Instance) Start(ctx context.Context) error {
 }
 
 // Close 取消内部运行期上下文，停止主循环并等待其退出（含事件源与后台任务收尾），
-// 再依次关闭 MCP Hub、状态存储与事件日志。
+// 再依次关闭 MCP Hub、状态存储与运行日志。
 //
 // 重复调用是安全的；若多项关闭失败，返回第一个错误。
 func (i *Instance) Close() error {
@@ -193,34 +193,34 @@ func (i *Instance) Close() error {
 			firstErr = fmt.Errorf("botcore: close store: %w", err)
 		}
 	}
-	if err := closeEventLog(i.events); err != nil && firstErr == nil {
-		firstErr = fmt.Errorf("botcore: close event log: %w", err)
+	if err := closeRunLog(i.events); err != nil && firstErr == nil {
+		firstErr = fmt.Errorf("botcore: close run log: %w", err)
 	}
 	return firstErr
 }
 
-// openEventLog 按配置打开事件日志；关闭或失败时返回 nil，只在普通日志里告警。
-func openEventLog(cfg Config, logger *slog.Logger) *eventlog.Logger {
-	if cfg.EventLogDisabled {
+// openRunLog 按配置打开运行日志；关闭或失败时返回 nil，只在普通日志里告警。
+func openRunLog(cfg Config, logger *slog.Logger) *runlog.Logger {
+	if cfg.RunLogDisabled {
 		return nil
 	}
-	lg, err := eventlog.Open(eventlog.Options{
+	lg, err := runlog.Open(runlog.Options{
 		BotID:       cfg.BotID,
 		DataDir:     cfg.DataDir,
-		RetainDays:  cfg.EventLogRetainDays,
-		Secrets:     cfg.EventLogSecrets,
-		SecretsFunc: cfg.EventLogSecretsFunc,
+		RetainDays:  cfg.RunLogRetainDays,
+		Secrets:     cfg.RunLogSecrets,
+		SecretsFunc: cfg.RunLogSecretsFunc,
 		Warn:        logger,
 	})
 	if err != nil {
-		logger.Warn("botcore: event log unavailable", "bot_id", cfg.BotID, "err", err)
+		logger.Warn("botcore: run log unavailable", "bot_id", cfg.BotID, "err", err)
 		return nil
 	}
 	return lg
 }
 
-// closeEventLog 关闭事件日志；lg 为空时直接返回。
-func closeEventLog(lg *eventlog.Logger) error {
+// closeRunLog 关闭运行日志；lg 为空时直接返回。
+func closeRunLog(lg *runlog.Logger) error {
 	if lg == nil {
 		return nil
 	}

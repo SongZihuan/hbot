@@ -35,10 +35,10 @@ type BotConfig struct {
 	IRC IRCConfig `yaml:"irc,omitempty"`
 	// Endpoints 列出挂载到该 Bot 的全部外部标准 MCP 端点。
 	Endpoints []EndpointConfig `yaml:"endpoints,omitempty"`
-	// EventLogDisabled 为 true 时关闭结构化运行事件日志；默认 false 保持开启。
-	EventLogDisabled bool `yaml:"event_log_disabled,omitempty"`
-	// EventLogRetainDays 指定事件日志 JSONL 文件保留天数；0 表示采用 botcore 默认值 30，负数表示永久保留。
-	EventLogRetainDays int `yaml:"event_log_retain_days,omitempty"`
+	// RunLogDisabled 为 true 时关闭结构化运行日志；默认 false 保持开启。
+	RunLogDisabled bool `yaml:"event_log_disabled,omitempty"`
+	// RunLogRetainDays 指定运行日志 JSONL 文件保留天数；0 表示采用 botcore 默认值 30，负数表示永久保留。
+	RunLogRetainDays int `yaml:"event_log_retain_days,omitempty"`
 }
 
 // LLMConfig 描述 Bot 使用的大模型端点配置。

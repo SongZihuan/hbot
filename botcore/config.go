@@ -131,27 +131,27 @@ type Config struct {
 	MaxToolOutputBytes int
 	// LLM 配置主推理模型。
 	LLM LLMConfig
-	// EventLogDisabled 关闭结构化运行事件日志；默认 false，即默认开启。
-	EventLogDisabled bool
-	// EventLogRetainDays 是事件日志保留天数。
+	// RunLogDisabled 关闭结构化运行日志；默认 false，即默认开启。
+	RunLogDisabled bool
+	// RunLogRetainDays 是运行日志保留天数。
 	//
 	// 取值语义：
 	//   - 0：使用默认 30 天。
 	//   - 正数：保留最近 N 个日历日（含当天），更早的 JSONL 在启动与跨日切换时删除。
 	//   - 负数：永久保留，不做过期清理。
-	EventLogRetainDays int
-	// EventLogSecrets 是写入事件日志前要替换成占位符的已知密钥值。
+	RunLogRetainDays int
+	// RunLogSecrets 是写入运行日志前要替换成占位符的已知密钥值。
 	//
-	// 由宿主从凭据库填入；这些值本身不会写入事件文件。
-	EventLogSecrets []string
-	// EventLogSecretsFunc 可选，在写入每条事件时动态返回当前已知密钥值，避免运行中轮换密钥后漏脱敏。
-	EventLogSecretsFunc func() []string
+	// 由宿主从凭据库填入；这些值本身不会写入运行日志文件。
+	RunLogSecrets []string
+	// RunLogSecretsFunc 可选，在写入每条事件时动态返回当前已知密钥值，避免运行中轮换密钥后漏脱敏。
+	RunLogSecretsFunc func() []string
 }
 
 // Validate 检查必填字段并填充默认值。
 //
 // BotID 或 DataDir 为空时返回 [ErrInvalidConfig]；其余数值字段在 <=0 时写入安全默认值。
-// [Config.EventLogRetainDays] 仅在等于 0 时写成默认 30；负数表示永久保留。
+// [Config.RunLogRetainDays] 仅在等于 0 时写成默认 30；负数表示永久保留。
 func (c *Config) Validate() error {
 	if strings.TrimSpace(c.BotID) == "" {
 		return fmt.Errorf("%w: bot ID is required", ErrInvalidConfig)
@@ -188,8 +188,8 @@ func (c *Config) Validate() error {
 			return err
 		}
 	}
-	if c.EventLogRetainDays == 0 {
-		c.EventLogRetainDays = 30
+	if c.RunLogRetainDays == 0 {
+		c.RunLogRetainDays = 30
 	}
 	return nil
 }

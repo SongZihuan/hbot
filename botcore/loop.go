@@ -55,7 +55,7 @@ type runner struct {
 	roundSeq uint64
 	// roundID 保存当前轮次编号，供同轮事件串联。
 	roundID atomic.Value
-	// lastSystem 是最近一次已写入事件日志的系统提示词全文。
+	// lastSystem 是最近一次已写入运行日志的系统提示词全文。
 	lastSystem string
 	// lastLoggedMsgID 是最近一次成功落盘的 round_messages 已覆盖的最大时间线消息编号。
 	lastLoggedMsgID int64
