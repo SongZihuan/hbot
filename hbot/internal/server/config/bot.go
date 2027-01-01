@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -8,6 +9,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/knadh/koanf/parsers/yaml"
+	"github.com/knadh/koanf/providers/file"
+	"github.com/knadh/koanf/v2"
 	yamlv3 "gopkg.in/yaml.v3"
 )
 
@@ -95,12 +99,17 @@ func BotConfigPath(homeDir, botID string) string {
 // attachBotConfigs 合并 bot.d 与旧版 config.yaml 中的 bots 列表。
 //
 // 单个 Bot 定义损坏时只记入 BotErrors，不让 Load 失败。同名时 bot.d 优先。
-func (c *Config) attachBotConfigs(legacy []BotConfig) {
+// bot.d 存在但无法读取时返回错误，避免把全部文件型 Bot 静默丢掉。
+func (c *Config) attachBotConfigs(legacy []BotConfig) error {
 	c.Bots = nil
 	c.BotErrors = make(map[string]string)
 	seen := make(map[string]struct{})
 
-	for _, item := range readBotConfigDir(c.HomeDir) {
+	items, err := readBotConfigDir(c.HomeDir)
+	if err != nil {
+		return err
+	}
+	for _, item := range items {
 		seen[item.id] = struct{}{}
 		if item.err != nil {
 			c.BotErrors[item.id] = item.err.Error()
@@ -125,6 +134,7 @@ func (c *Config) attachBotConfigs(legacy []BotConfig) {
 		c.Bots = append(c.Bots, bc)
 	}
 	sort.Slice(c.Bots, func(i, j int) bool { return c.Bots[i].ID < c.Bots[j].ID })
+	return nil
 }
 
 type botFileResult struct {
@@ -133,12 +143,17 @@ type botFileResult struct {
 	err error
 }
 
-// readBotConfigDir 读取 bot.d 下每个 yaml 文件；目录不存在时返回空列表。
-func readBotConfigDir(homeDir string) []botFileResult {
+// readBotConfigDir 读取 bot.d 下每个 yaml 文件。
+//
+// 目录不存在时返回空列表。其他读取错误会返回，避免把已配置 Bot 当成不存在。
+func readBotConfigDir(homeDir string) ([]botFileResult, error) {
 	dir := BotConfigDir(homeDir)
 	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("config: read %s: %w", dir, err)
 	}
 	var out []botFileResult
 	for _, ent := range entries {
@@ -158,17 +173,17 @@ func readBotConfigDir(homeDir string) []botFileResult {
 		item.err = err
 		out = append(out, item)
 	}
-	return out
+	return out, nil
 }
 
 func loadBotFile(path, expectID string) (BotConfig, error) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return BotConfig{}, fmt.Errorf("config: read bot file %s: %w", path, err)
+	k := koanf.New(".")
+	if err := k.Load(file.Provider(path), yaml.Parser()); err != nil {
+		return BotConfig{}, fmt.Errorf("config: parse bot file %s: %w", path, err)
 	}
 	var bc BotConfig
-	if err := yamlv3.Unmarshal(raw, &bc); err != nil {
-		return BotConfig{}, fmt.Errorf("config: parse bot file %s: %w", path, err)
+	if err := k.Unmarshal("", &bc); err != nil {
+		return BotConfig{}, fmt.Errorf("config: unmarshal bot file %s: %w", path, err)
 	}
 	if strings.TrimSpace(bc.ID) == "" {
 		bc.ID = expectID

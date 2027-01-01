@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 	"time"
 
 	"github.com/SongZihuan/hbot/hbot/internal/server/app"
@@ -145,6 +146,17 @@ func newServerCmd(homeOverride, configOverride *string) *cobra.Command {
 			cfg, err := app.Validate(*homeOverride, *configOverride)
 			if err != nil {
 				return err
+			}
+			if len(cfg.BotErrors) > 0 {
+				ids := make([]string, 0, len(cfg.BotErrors))
+				for id := range cfg.BotErrors {
+					ids = append(ids, id)
+				}
+				sort.Strings(ids)
+				for _, id := range ids {
+					_, _ = fmt.Fprintf(c.ErrOrStderr(), "bot %s: %s\n", id, cfg.BotErrors[id])
+				}
+				return fmt.Errorf("config invalid (%d bot error(s))", len(cfg.BotErrors))
 			}
 			_, err = fmt.Fprintf(c.OutOrStdout(), "config valid (%d bot(s))\n", len(cfg.Bots))
 			return err
