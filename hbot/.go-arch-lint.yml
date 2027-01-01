@@ -1,0 +1,54 @@
+version: 3
+
+allow:
+  depOnAnyVendor: true
+  deepScan: false
+
+excludeFiles:
+  - "^.*_test\\.go$"
+
+components:
+  cmd:
+    in: cmd/hbot
+  client-chat:
+    in: internal/client/chat
+  client-config:
+    in: internal/client/config
+  client-ops:
+    in: internal/client/ops
+  localipc:
+    in: internal/localipc
+  server-app:
+    in: internal/server/app
+  server-bots:
+    in: internal/server/bots
+  server-config:
+    in: internal/server/config
+  server-host:
+    in: internal/server/host
+  server-opsapi:
+    in: internal/server/opsapi
+
+deps:
+  cmd:
+    mayDependOn:
+      - client-chat
+      - client-config
+      - client-ops
+      - server-app
+      - server-host
+  # 以下为当前真实结构中的兄弟包与跨子树依赖，暂按现状如实放行，待后续拆包整理后收紧。
+  server-app:
+    mayDependOn:
+      - server-bots
+      - server-config
+  server-host:
+    mayDependOn:
+      - localipc
+      - server-app
+      - server-config
+      - server-opsapi
+  server-opsapi:
+    mayDependOn:
+      - server-app
+      - server-config

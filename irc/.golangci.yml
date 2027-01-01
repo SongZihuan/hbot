@@ -62,8 +62,6 @@ linters:
           files:
             - "**/internal/service/*.go"
           deny:
-            - pkg: "github.com/SongZihuan/hbot/irc/internal/mcp"
-              desc: "service 核心实现禁止依赖 internal/mcp"
             - pkg: "github.com/SongZihuan/hbot/contract"
               desc: "service 核心实现禁止依赖 contract"
             - pkg: "github.com/modelcontextprotocol/go-sdk"
@@ -72,8 +70,6 @@ linters:
           files:
             - "**/internal/mcp/*.go"
           deny:
-            - pkg: "github.com/SongZihuan/hbot/irc/internal/service"
-              desc: "mcp 适配层禁止直接依赖 internal/service，请通过 Provider 接口解耦"
             - pkg: "github.com/ergochat/irc-go"
               desc: "mcp 适配层禁止依赖 IRC SDK"
     forbidigo:

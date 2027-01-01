@@ -126,6 +126,8 @@ jobs:
           for module in secret telegram irc; do
             (cd "$module" && go test ./... && go build ./...)
           done
+      - name: 检查包依赖
+        run: make lint-arch
       - name: 复查 Go 工作区同步
         run: |
           if [ ! -f go.work.sum ]; then
