@@ -1,5 +1,5 @@
 // Package host manages the hbot server home directory, Unix control socket,
-// optional Ops HTTP server, log tailing, and user-level OS service management.
+// Ops HTTP server (defaulting to 127.0.0.1:8788), log tailing, and user-level OS service management.
 package host
 
 import (
@@ -48,45 +48,38 @@ func runDefaultApp(ctx context.Context, home, configPath string, logWriter io.Wr
 	pair := opsapi.NewPairManager(tokens)
 	bindControlPair(home, pair)
 
-	var opsSrv *http.Server
-	opsAddr := strings.TrimSpace(a.Config().Server.OpsAddr)
-	if opsAddr != "" {
-		opsSrv = &http.Server{
-			Addr: opsAddr,
-			Handler: opsapi.NewHandler(opsapi.Options{
-				Controller: a,
-				Tokens:     tokens,
-				Pair:       pair,
-				Version:    app.Version,
-				OpsAddr:    opsAddr,
-				StartedAt:  time.Now().UTC(),
-				ReadLogs: func(_ context.Context, lines int, w io.Writer) error {
-					return readLogTail(home, lines, w)
-				},
-			}),
-			ReadHeaderTimeout: 5 * time.Second,
-		}
-		go func() {
-			if err := opsSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				_, _ = fmt.Fprintf(logWriter, "opsapi server error (%s): %v\n", opsAddr, err)
-			}
-		}()
+	opsAddr := a.Config().Server.OpsAddr
+	opsSrv := &http.Server{
+		Addr: opsAddr,
+		Handler: opsapi.NewHandler(opsapi.Options{
+			Controller: a,
+			Tokens:     tokens,
+			Pair:       pair,
+			Version:    app.Version,
+			OpsAddr:    opsAddr,
+			StartedAt:  time.Now().UTC(),
+			ReadLogs: func(_ context.Context, lines int, w io.Writer) error {
+				return readLogTail(home, lines, w)
+			},
+		}),
+		ReadHeaderTimeout: 5 * time.Second,
 	}
+	go func() {
+		if err := opsSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			_, _ = fmt.Fprintf(logWriter, "opsapi server error (%s): %v\n", opsAddr, err)
+		}
+	}()
 
 	if err := a.Start(ctx); err != nil {
-		if opsSrv != nil {
-			sCtx, sCancel := context.WithTimeout(context.Background(), 5*time.Second)
-			_ = opsSrv.Shutdown(sCtx)
-			sCancel()
-		}
-		return err
-	}
-	<-ctx.Done()
-	if opsSrv != nil {
 		sCtx, sCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = opsSrv.Shutdown(sCtx)
 		sCancel()
+		return err
 	}
+	<-ctx.Done()
+	sCtx, sCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	_ = opsSrv.Shutdown(sCtx)
+	sCancel()
 	return a.Stop()
 }
 

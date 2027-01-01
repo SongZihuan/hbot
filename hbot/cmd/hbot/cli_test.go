@@ -145,4 +145,11 @@ func TestServerInitCreatesConfigAndDefaultBot(t *testing.T) {
 			t.Errorf("expected %s to exist after init: %v", rel, err)
 		}
 	}
+	rawCfg, err := os.ReadFile(filepath.Join(home, "config.yaml"))
+	if err != nil {
+		t.Fatalf("read config.yaml: %v", err)
+	}
+	if !strings.Contains(string(rawCfg), "ops_addr: 127.0.0.1:8788") {
+		t.Errorf("expected initialized config.yaml to contain ops_addr: 127.0.0.1:8788, got:\n%s", string(rawCfg))
+	}
 }

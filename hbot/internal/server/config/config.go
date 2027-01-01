@@ -18,18 +18,19 @@ import (
 
 const (
 	DefaultConfigFileName = "config.yaml"
-	EnvConfigPath         = "HBOT_CONFIG"
-	EnvHomeDir            = "HBOT_HOME"
-	EnvSecretMasterKey    = "HBOT_SECRET_MASTER_KEY"
-	EnvSecretPrivateKey   = "HBOT_SECRET_PRIVATE_KEY"
-	secretKeySize         = 32
+	// DefaultOpsAddr 是 server.ops_addr 的默认监听地址。
+	DefaultOpsAddr      = "127.0.0.1:8788"
+	EnvConfigPath       = "HBOT_CONFIG"
+	EnvHomeDir          = "HBOT_HOME"
+	EnvSecretMasterKey  = "HBOT_SECRET_MASTER_KEY"
+	EnvSecretPrivateKey = "HBOT_SECRET_PRIVATE_KEY"
+	secretKeySize       = 32
 )
 
-// ServerConfig holds daemon-level settings such as the optional remote Ops HTTP address.
+// ServerConfig 保存宿主进程级配置（如 Ops 控制面监听地址）。
 type ServerConfig struct {
-	// OpsAddr enables the authenticated /v1/ops/* HTTP control plane when non-empty.
-	// Leave empty to disable TCP listening entirely.
-	OpsAddr string `koanf:"ops_addr" yaml:"ops_addr,omitempty"`
+	// OpsAddr 指定 /v1/ops/* 远程控制面监听地址；默认监听 127.0.0.1:8788，可改为其他地址。
+	OpsAddr string `koanf:"ops_addr" yaml:"ops_addr"`
 }
 
 // Config is the root host configuration stored at ~/.hbot/config.yaml.
@@ -38,7 +39,7 @@ type ServerConfig struct {
 // BotErrors 记录单个 Bot 定义加载失败的原因，不影响 Server 启动。
 type Config struct {
 	HomeDir   string            `koanf:"home_dir" yaml:"home_dir"`
-	Server    ServerConfig      `koanf:"server" yaml:"server,omitempty"`
+	Server    ServerConfig      `koanf:"server" yaml:"server"`
 	Bots      []BotConfig       `koanf:"-" yaml:"-"`
 	BotErrors map[string]string `koanf:"-" yaml:"-"`
 }
@@ -79,6 +80,9 @@ func ResolvePaths(homeOverride, configOverride string) (homeDir, configPath stri
 func DefaultConfig(homeDir string) Config {
 	return Config{
 		HomeDir: homeDir,
+		Server: ServerConfig{
+			OpsAddr: DefaultOpsAddr,
+		},
 		Bots: []BotConfig{
 			{
 				ID:               "default",
@@ -227,6 +231,9 @@ func (c *Config) Validate() error {
 		return errors.New("config: home_dir is required")
 	}
 	c.Server.OpsAddr = strings.TrimSpace(c.Server.OpsAddr)
+	if c.Server.OpsAddr == "" {
+		c.Server.OpsAddr = DefaultOpsAddr
+	}
 	return nil
 }
 
