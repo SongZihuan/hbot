@@ -46,17 +46,16 @@ ergo run --conf ircd.yaml
 
 ## 配置 hbot
 
-在 `~/.hbot/config.yaml` 里给目标 bot 打开 `irc` 段：
+在 `~/.hbot/bot.d/default.yaml` 里给目标 bot 打开 `irc` 段：
 
 ```yaml
-bots:
-  - id: default
-    irc:
-      enabled: true
-      addr: 127.0.0.1:6667
-      nick: hbot
-      tls: false
-      secret_scope: irc
+id: default
+irc:
+  enabled: true
+  addr: 127.0.0.1:6667
+  nick: hbot
+  tls: false
+  secret_scope: irc
 ```
 
 密码不要写进配置文件。若服务器需要 PASS 或 SASL 密码：

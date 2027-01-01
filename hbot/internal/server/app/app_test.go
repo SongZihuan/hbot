@@ -16,16 +16,16 @@ import (
 func TestStartIsolatesFailedBot(t *testing.T) {
 	home := t.TempDir()
 	cfgPath := filepath.Join(home, "config.yaml")
-	writeTestConfig(t, cfgPath, home, `
-bots:
-  - id: healthy
-    llm:
-      provider: openai
-      model: gpt-4o-mini
-  - id: broken
-    llm:
-      provider: openai
-      model: gpt-4o-mini
+	writeTestConfig(t, cfgPath, home)
+	writeTestBot(t, home, "healthy", `id: healthy
+llm:
+  provider: openai
+  model: gpt-4o-mini
+`)
+	writeTestBot(t, home, "broken", `id: broken
+llm:
+  provider: openai
+  model: gpt-4o-mini
 `)
 	if err := SecretSet(home, cfgPath, "healthy", "llm", "sk-test-healthy"); err != nil {
 		t.Fatalf("SecretSet healthy: %v", err)
@@ -59,7 +59,7 @@ bots:
 func TestStartAllowsEmptyBotList(t *testing.T) {
 	home := t.TempDir()
 	cfgPath := filepath.Join(home, "config.yaml")
-	writeTestConfig(t, cfgPath, home, "bots: []\n")
+	writeTestConfig(t, cfgPath, home)
 
 	a, err := New(RunOptions{HomeDir: home, ConfigPath: cfgPath, LogWriter: io.Discard})
 	if err != nil {
@@ -81,12 +81,11 @@ func TestStartAllowsEmptyBotList(t *testing.T) {
 func TestStartKeepsBotStartedBeforeServerLoop(t *testing.T) {
 	home := t.TempDir()
 	cfgPath := filepath.Join(home, "config.yaml")
-	writeTestConfig(t, cfgPath, home, `
-bots:
-  - id: healthy
-    llm:
-      provider: openai
-      model: gpt-4o-mini
+	writeTestConfig(t, cfgPath, home)
+	writeTestBot(t, home, "healthy", `id: healthy
+llm:
+  provider: openai
+  model: gpt-4o-mini
 `)
 	if err := SecretSet(home, cfgPath, "healthy", "llm", "sk-test-healthy"); err != nil {
 		t.Fatalf("SecretSet: %v", err)
@@ -119,16 +118,16 @@ bots:
 func TestExportDoesNotBlockOtherBotOps(t *testing.T) {
 	home := t.TempDir()
 	cfgPath := filepath.Join(home, "config.yaml")
-	writeTestConfig(t, cfgPath, home, `
-bots:
-  - id: alpha
-    llm:
-      provider: openai
-      model: gpt-4o-mini
-  - id: beta
-    llm:
-      provider: openai
-      model: gpt-4o-mini
+	writeTestConfig(t, cfgPath, home)
+	writeTestBot(t, home, "alpha", `id: alpha
+llm:
+  provider: openai
+  model: gpt-4o-mini
+`)
+	writeTestBot(t, home, "beta", `id: beta
+llm:
+  provider: openai
+  model: gpt-4o-mini
 `)
 	if err := SecretSet(home, cfgPath, "alpha", "llm", "sk-test-alpha"); err != nil {
 		t.Fatalf("SecretSet alpha: %v", err)
@@ -207,19 +206,19 @@ func TestStartMarksTelegramChannelFailure(t *testing.T) {
 
 	home := t.TempDir()
 	cfgPath := filepath.Join(home, "config.yaml")
-	writeTestConfig(t, cfgPath, home, `
-bots:
-  - id: healthy
-    llm:
-      provider: openai
-      model: gpt-4o-mini
-  - id: telegram-bad
-    llm:
-      provider: openai
-      model: gpt-4o-mini
-    telegram:
-      enabled: true
-      api_base_url: `+tg.URL+`
+	writeTestConfig(t, cfgPath, home)
+	writeTestBot(t, home, "healthy", `id: healthy
+llm:
+  provider: openai
+  model: gpt-4o-mini
+`)
+	writeTestBot(t, home, "telegram-bad", `id: telegram-bad
+llm:
+  provider: openai
+  model: gpt-4o-mini
+telegram:
+  enabled: true
+  api_base_url: `+tg.URL+`
 `)
 	if err := SecretSet(home, cfgPath, "healthy", "llm", "sk-test-healthy"); err != nil {
 		t.Fatalf("SecretSet healthy llm: %v", err)
@@ -337,16 +336,16 @@ func startTwoHealthyBots(t *testing.T) *App {
 	t.Helper()
 	home := t.TempDir()
 	cfgPath := filepath.Join(home, "config.yaml")
-	writeTestConfig(t, cfgPath, home, `
-bots:
-  - id: alpha
-    llm:
-      provider: openai
-      model: gpt-4o-mini
-  - id: beta
-    llm:
-      provider: openai
-      model: gpt-4o-mini
+	writeTestConfig(t, cfgPath, home)
+	writeTestBot(t, home, "alpha", `id: alpha
+llm:
+  provider: openai
+  model: gpt-4o-mini
+`)
+	writeTestBot(t, home, "beta", `id: beta
+llm:
+  provider: openai
+  model: gpt-4o-mini
 `)
 	if err := SecretSet(home, cfgPath, "alpha", "llm", "sk-test-alpha"); err != nil {
 		t.Fatalf("SecretSet alpha: %v", err)
@@ -403,11 +402,22 @@ func TestStartIsolatesBrokenBotConfigFile(t *testing.T) {
 	}
 }
 
-func writeTestConfig(t *testing.T, cfgPath, home, body string) {
+func writeTestConfig(t *testing.T, cfgPath, home string) {
 	t.Helper()
-	raw := "home_dir: " + home + "\n" + body
+	raw := "home_dir: " + home + "\n"
 	if err := os.WriteFile(cfgPath, []byte(raw), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
+	}
+}
+
+func writeTestBot(t *testing.T, home, id, body string) {
+	t.Helper()
+	dir := filepath.Join(home, "bot.d")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatalf("mkdir bot.d: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, id+".yaml"), []byte(body), 0o600); err != nil {
+		t.Fatalf("write bot %s: %v", id, err)
 	}
 }
 

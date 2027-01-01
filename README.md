@@ -95,7 +95,7 @@ hbot server stop           # 优雅停止
 
 配置布局：`~/.hbot/config.yaml` 只保留底座项（`home_dir`、`server.ops_addr`）。每个 Bot 的定义放在 `~/.hbot/bot.d/<bot_id>.yaml`。运行时状态仍在 `~/.hbot/bots/<bot_id>/`。
 
-升级：旧环境若仍把 `bots:` 写在 `config.yaml` 里，新版本会自动识别并照常启动，无需先改文件。某个 `bot.d` 文件损坏时，只把该 Bot 标为 failed，Server 与其他 Bot 继续运行。同名时 `bot.d` 优先于 `config.yaml` 里的 `bots:`。
+某个 `bot.d` 文件损坏时，只把该 Bot 标为 failed，Server 与其他 Bot 继续运行。
 
 远程管理（需已配对的 Ops Token，走现有 `/v1/ops/*` 鉴权）：
 
@@ -107,7 +107,7 @@ hbot ops bot delete <bot_id>              # 停止并删除定义；保留 bots/
 hbot ops bot start|stop|restart <bot_id>
 ```
 
-`push` 校验失败不会落盘。`delete` 只删 `bot.d/<bot_id>.yaml`。若 `config.yaml` 仍保留同名 `bots:` 条目，当前进程里该 Bot 保持卸载，但 Server 重启后会再次从旧配置加载；要彻底去掉需同时从 `config.yaml` 删除。运行时状态目录默认保留，确认不再需要时可手动删除 `~/.hbot/bots/<bot_id>/`。
+`push` 校验失败不会落盘。`delete` 只删 `bot.d/<bot_id>.yaml`。运行时状态目录默认保留，确认不再需要时可手动删除 `~/.hbot/bots/<bot_id>/`。
 
 ```bash
 # 系统开机自启 / 崩溃自动拉起（User LaunchAgent）
