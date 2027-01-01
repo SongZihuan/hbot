@@ -7,13 +7,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SongZihuan/hbot/hbot/internal/common/opsproto"
+	commonopsapi "github.com/SongZihuan/hbot/hbot/internal/common/opsapi"
 	"github.com/SongZihuan/hbot/hbot/internal/server/config"
 )
 
 // BotManager 定义 `/v1/ops/bots*` 所需的 Bot 生命周期与定义管理能力。
 type BotManager interface {
-	ListBots() []opsproto.BotInfo
+	ListBots() []commonopsapi.BotInfo
 	StartBot(id string) error
 	StopBot(id string) error
 	RestartBot(id string) error

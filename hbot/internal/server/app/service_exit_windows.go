@@ -1,6 +1,6 @@
 //go:build windows
 
-package serverhost
+package app
 
 import "os"
 

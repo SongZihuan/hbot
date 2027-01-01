@@ -4,7 +4,7 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/SongZihuan/hbot/hbot/internal/common/opsproto"
+	commonopsapi "github.com/SongZihuan/hbot/hbot/internal/common/opsapi"
 	"github.com/SongZihuan/hbot/hbot/internal/server/config"
 )
 
@@ -15,7 +15,7 @@ func registerBotRoutes(mux *http.ServeMux, opts Options) {
 			writeError(w, http.StatusServiceUnavailable, "bot manager unavailable")
 			return
 		}
-		writeJSON(w, http.StatusOK, opsproto.BotListResponse{Bots: opts.Bots.ListBots()})
+		writeJSON(w, http.StatusOK, commonopsapi.BotListResponse{Bots: opts.Bots.ListBots()})
 	})
 	mux.HandleFunc("GET /v1/ops/bots/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if opts.Bots == nil {

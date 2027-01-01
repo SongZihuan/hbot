@@ -17,7 +17,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/SongZihuan/hbot/hbot/internal/common/opsproto"
+	commonopsapi "github.com/SongZihuan/hbot/hbot/internal/common/opsapi"
 )
 
 // tokenPrefix 是所有签发的 Ops 管理员令牌明文统一前缀。
@@ -100,14 +100,14 @@ func (ts *TokenStore) saveLocked() error {
 }
 
 // Issue 创建并持久化一条新的 Ops 管理员令牌，仅这一次在返回值中包含明文令牌。
-func (ts *TokenStore) Issue(label string) (opsproto.IssuedToken, error) {
+func (ts *TokenStore) Issue(label string) (commonopsapi.IssuedToken, error) {
 	idBytes := make([]byte, 8)
 	if _, err := io.ReadFull(rand.Reader, idBytes); err != nil {
-		return opsproto.IssuedToken{}, err
+		return commonopsapi.IssuedToken{}, err
 	}
 	secBytes := make([]byte, 32)
 	if _, err := io.ReadFull(rand.Reader, secBytes); err != nil {
-		return opsproto.IssuedToken{}, err
+		return commonopsapi.IssuedToken{}, err
 	}
 	id := "tok_" + hex.EncodeToString(idBytes)
 	plain := tokenPrefix + hex.EncodeToString(secBytes)
@@ -124,10 +124,10 @@ func (ts *TokenStore) Issue(label string) (opsproto.IssuedToken, error) {
 	defer ts.mu.Unlock()
 	ts.tokens = append(ts.tokens, rec)
 	if err := ts.saveLocked(); err != nil {
-		return opsproto.IssuedToken{}, err
+		return commonopsapi.IssuedToken{}, err
 	}
-	return opsproto.IssuedToken{
-		TokenInfo: opsproto.TokenInfo{
+	return commonopsapi.IssuedToken{
+		TokenInfo: commonopsapi.TokenInfo{
 			ID:        rec.ID,
 			Label:     rec.Label,
 			CreatedAt: rec.CreatedAt,
@@ -161,12 +161,12 @@ func (ts *TokenStore) Verify(plain string) bool {
 }
 
 // List 返回全部令牌的元数据，按创建时间升序（同时间按 ID 升序）排列。
-func (ts *TokenStore) List() []opsproto.TokenInfo {
+func (ts *TokenStore) List() []commonopsapi.TokenInfo {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
-	out := make([]opsproto.TokenInfo, 0, len(ts.tokens))
+	out := make([]commonopsapi.TokenInfo, 0, len(ts.tokens))
 	for _, rec := range ts.tokens {
-		out = append(out, opsproto.TokenInfo{
+		out = append(out, commonopsapi.TokenInfo{
 			ID:        rec.ID,
 			Label:     rec.Label,
 			CreatedAt: rec.CreatedAt,

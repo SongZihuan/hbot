@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SongZihuan/hbot/hbot/internal/common/opsproto"
+	commonopsapi "github.com/SongZihuan/hbot/hbot/internal/common/opsapi"
 )
 
 // registerPublicRoutes 注册无需 Bearer 鉴权的公开健康检查与配对兑换路由。
@@ -22,7 +22,7 @@ func registerPublicRoutes(mux *http.ServeMux, opts Options) {
 			writeError(w, http.StatusServiceUnavailable, "pairing disabled")
 			return
 		}
-		var req opsproto.PairRedeemRequest
+		var req commonopsapi.PairRedeemRequest
 		if err := decodeJSON(r, &req); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
@@ -44,7 +44,7 @@ func registerPublicRoutes(mux *http.ServeMux, opts Options) {
 // registerStatusRoutes 注册服务端状态查询与日志尾读路由。
 func registerStatusRoutes(mux *http.ServeMux, opts Options, version string, startedAt time.Time) {
 	mux.HandleFunc("GET /v1/ops/status", func(w http.ResponseWriter, _ *http.Request) {
-		resp := opsproto.Status{
+		resp := commonopsapi.Status{
 			Status:    "running",
 			Version:   version,
 			StartedAt: startedAt,

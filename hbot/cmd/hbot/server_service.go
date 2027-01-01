@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"github.com/SongZihuan/hbot/hbot/internal/server/serverhost"
+	"github.com/SongZihuan/hbot/hbot/internal/server/app"
 	"github.com/spf13/cobra"
 )
 
@@ -28,11 +28,11 @@ func newServerServiceActionCmd(flags *serverFlags, action string) *cobra.Command
 		Short: action + " user-level hbot-server service",
 		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
-			dir, err := serverhost.ResolveHome(flags.homeDir)
+			dir, err := app.ResolveHome(flags.homeDir)
 			if err != nil {
 				return err
 			}
-			out, err := serverhost.ControlService(dir, flags.configPath, action)
+			out, err := app.ControlService(dir, flags.configPath, action)
 			if err != nil {
 				return err
 			}

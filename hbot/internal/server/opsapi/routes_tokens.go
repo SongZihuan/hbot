@@ -3,16 +3,16 @@ package opsapi
 import (
 	"net/http"
 
-	"github.com/SongZihuan/hbot/hbot/internal/common/opsproto"
+	commonopsapi "github.com/SongZihuan/hbot/hbot/internal/common/opsapi"
 )
 
 // registerTokenRoutes 注册管理员令牌列表查询、签发与吊销路由。
 func registerTokenRoutes(mux *http.ServeMux, opts Options) {
 	mux.HandleFunc("GET /v1/ops/tokens", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, opsproto.TokenListResponse{Tokens: opts.Tokens.List()})
+		writeJSON(w, http.StatusOK, commonopsapi.TokenListResponse{Tokens: opts.Tokens.List()})
 	})
 	mux.HandleFunc("POST /v1/ops/tokens", func(w http.ResponseWriter, r *http.Request) {
-		var req opsproto.IssueTokenRequest
+		var req commonopsapi.IssueTokenRequest
 		_ = decodeJSONOptional(r, &req)
 		issued, err := opts.Tokens.Issue(req.Label)
 		if err != nil {
