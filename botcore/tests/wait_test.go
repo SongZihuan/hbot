@@ -118,27 +118,24 @@ func startBotInstance(t *testing.T, cfg botcore.Config, opts ...botcore.Option) 
 	if err != nil {
 		t.Fatalf("botcore.New: %v", err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	errCh := make(chan error, 1)
-	go func() { errCh <- inst.Run(ctx) }()
+	if err := inst.Start(context.Background()); err != nil {
+		_ = inst.Close()
+		t.Fatalf("inst.Start: %v", err)
+	}
 
 	var (
 		stopOnce sync.Once
-		runErr   error
+		closeErr error
 	)
 	stop := func() error {
 		stopOnce.Do(func() {
-			cancel()
-			runErr = <-errCh
-			if err := inst.Close(); err != nil && runErr == nil {
-				runErr = err
-			}
+			closeErr = inst.Close()
 		})
-		return runErr
+		return closeErr
 	}
 	t.Cleanup(func() {
 		if err := stop(); err != nil {
-			t.Errorf("inst.Run/Close: %v", err)
+			t.Errorf("inst.Close: %v", err)
 		}
 	})
 	return stop

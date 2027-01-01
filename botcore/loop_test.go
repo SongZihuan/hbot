@@ -418,7 +418,7 @@ func TestSyncLoopRecoversAllTodosAndFailsOnStartupLoadError(t *testing.T) {
 		t.Fatalf("db.Close: %v", err)
 	}
 
-	if err := instFail.Run(ctx); err == nil || !strings.Contains(err.Error(), "load pending todos") {
+	if err := instFail.Start(ctx); err == nil || !strings.Contains(err.Error(), "load pending todos") {
 		t.Fatalf("expected startup load error, got %v", err)
 	}
 }

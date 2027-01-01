@@ -15,8 +15,9 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// connectEndpoint 连接单个 MCP 端点，完成工具刷新并启动事件监视。
-func (h *Hub) connectEndpoint(ctx context.Context, cfg EndpointConfig) error {
+// connectEndpoint 使用 startCtx 建立单个 MCP 端点连接并完成首次工具拉取，
+// 再以 runCtx 承载工具变更刷新、底层传输、事件拦截与事件监视。
+func (h *Hub) connectEndpoint(startCtx, runCtx context.Context, cfg EndpointConfig) error {
 	if strings.TrimSpace(cfg.ID) == "" {
 		return fmt.Errorf("%w: endpoint ID is required", mcpcontract.ErrInvalidConfig)
 	}
@@ -27,14 +28,14 @@ func (h *Hub) connectEndpoint(ctx context.Context, cfg EndpointConfig) error {
 
 	clientOpts := &mcp.ClientOptions{
 		Logger: h.opts.Logger,
-		ToolListChangedHandler: func(cbCtx context.Context, _ *mcp.ToolListChangedRequest) {
+		ToolListChangedHandler: func(_ context.Context, _ *mcp.ToolListChangedRequest) {
 			refMu.RLock()
 			cs := sessionRef
 			refMu.RUnlock()
 			if cs == nil {
 				return
 			}
-			if err := h.refreshTools(cbCtx, epID, cs); err != nil {
+			if err := h.refreshTools(runCtx, epID, cs); err != nil {
 				h.opts.Logger.Warn("mcp: refresh tools after notification failed", "endpoint", epID, "err", err)
 			}
 		},
@@ -49,7 +50,7 @@ func (h *Hub) connectEndpoint(ctx context.Context, cfg EndpointConfig) error {
 		return fmt.Errorf("register events methods: %w", err)
 	}
 
-	baseTransport, err := h.buildTransport(ctx, cfg)
+	baseTransport, err := h.buildTransport(runCtx, cfg)
 	if err != nil {
 		return err
 	}
@@ -57,11 +58,11 @@ func (h *Hub) connectEndpoint(ctx context.Context, cfg EndpointConfig) error {
 	wrapped := &eventInterceptTransport{
 		inner: baseTransport,
 		onEvent: func(env contract.EventEnvelope) {
-			h.enqueueEvent(ctx, epID, env)
+			h.enqueueEvent(runCtx, epID, env)
 		},
 	}
 
-	cs, err := client.Connect(ctx, wrapped, nil)
+	cs, err := client.Connect(startCtx, wrapped, nil)
 	if err != nil {
 		return err
 	}
@@ -77,7 +78,7 @@ func (h *Hub) connectEndpoint(ctx context.Context, cfg EndpointConfig) error {
 	}
 	h.mu.Unlock()
 
-	if err := h.refreshTools(ctx, epID, cs); err != nil {
+	if err := h.refreshTools(startCtx, epID, cs); err != nil {
 		return fmt.Errorf("initial list tools: %w", err)
 	}
 	prefix := strings.TrimSuffix(QualifyToolName(epID, "x"), "x")
@@ -92,7 +93,7 @@ func (h *Hub) connectEndpoint(ctx context.Context, cfg EndpointConfig) error {
 	h.wg.Add(1)
 	go func() {
 		defer h.wg.Done()
-		h.watchEvents(ctx, epID, cs)
+		h.watchEvents(runCtx, epID, cs)
 	}()
 	return nil
 }
