@@ -1,12 +1,60 @@
 package botcore
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
 
+	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
 	"github.com/SongZihuan/hbot/botcore/internal/engine"
+)
+
+// ErrInvalidConfig 表示配置缺少必填项或取值不符合约束。
+var ErrInvalidConfig = errors.New("botcore: invalid config")
+
+// BackgroundTimeoutUnlimited 表示后台任务不设超时上限，直至完成或被模型取消。
+const BackgroundTimeoutUnlimited time.Duration = -1
+
+// ToolTimeoutPolicy 声明工具前后台超时策略。
+//
+// 约束规则与 common/llm 的 ToolTimeoutPolicy 一致：前台超时必须 >= 0；
+// 后台超时必须 >= 0 或等于 [BackgroundTimeoutUnlimited]（-1）；两者不能同时为 0；默认值不能超过上限。
+type ToolTimeoutPolicy struct {
+	// DefaultForeground 是未覆盖时的默认前台等待时长；0 表示立即转后台。
+	DefaultForeground time.Duration `json:"default_foreground"`
+	// MaxForeground 是允许模型覆盖的前台超时上限。
+	MaxForeground time.Duration `json:"max_foreground"`
+	// DefaultBackground 是未覆盖时的默认后台运行时长；0 表示禁止转后台，-1 表示不限时。
+	DefaultBackground time.Duration `json:"default_background"`
+	// MaxBackground 是允许模型覆盖的后台超时上限；0 表示禁止转后台，-1 表示不限时。
+	MaxBackground time.Duration `json:"max_background"`
+}
+
+// EmbeddedMCPServer 是可选进程内 MCP 端点的公开接口。
+type EmbeddedMCPServer interface {
+	Name() string
+	ServeStream(ctx context.Context, rw io.ReadWriteCloser) error
+}
+
+// HTTPAuthInjector 在 HTTP 传输边界注入凭据，避免密钥进入模型上下文。
+type HTTPAuthInjector interface {
+	RoundTripper(base http.RoundTripper) http.RoundTripper
+}
+
+// EndpointKind 标识 MCP 端点的连接方式。
+type EndpointKind string
+
+const (
+	// EndpointHTTP 表示通过 HTTP/SSE 连接的 MCP 端点。
+	EndpointHTTP EndpointKind = "http"
+	// EndpointStdio 表示通过标准输入输出拉起的 MCP 端点。
+	EndpointStdio EndpointKind = "stdio"
+	// EndpointEmbedded 表示通过进程内字节流挂载的 MCP 端点。
+	EndpointEmbedded EndpointKind = "embedded"
 )
 
 // EndpointConfig 描述一个外部或嵌入式 MCP 端点。
@@ -132,7 +180,7 @@ func (c *Config) Validate() error {
 		c.MaxBackgroundJobs = 8
 	}
 	if c.DefaultToolTimeout != nil {
-		if err := engine.ValidateToolTimeoutPolicy(*c.DefaultToolTimeout); err != nil {
+		if err := engine.ValidateToolTimeoutPolicy(*toLLMTimeoutPolicy(c.DefaultToolTimeout)); err != nil {
 			return err
 		}
 	}
@@ -140,4 +188,17 @@ func (c *Config) Validate() error {
 		c.EventLogRetainDays = 30
 	}
 	return nil
+}
+
+// toLLMTimeoutPolicy 把根包 [ToolTimeoutPolicy] 逐字段转换为 [llmcontract.ToolTimeoutPolicy]。
+func toLLMTimeoutPolicy(p *ToolTimeoutPolicy) *llmcontract.ToolTimeoutPolicy {
+	if p == nil {
+		return nil
+	}
+	return &llmcontract.ToolTimeoutPolicy{
+		DefaultForeground: p.DefaultForeground,
+		MaxForeground:     p.MaxForeground,
+		DefaultBackground: p.DefaultBackground,
+		MaxBackground:     p.MaxBackground,
+	}
 }

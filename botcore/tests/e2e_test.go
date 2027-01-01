@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/SongZihuan/hbot/botcore"
+	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
 	"github.com/SongZihuan/hbot/contract"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	_ "modernc.org/sqlite"
@@ -333,7 +334,7 @@ func waitTodoDone(dir, source, eventID string, timeout time.Duration) error {
 			source, eventID,
 		).Scan(&status)
 		if err == nil {
-			if status == string(botcore.TodoDone) {
+			if status == string(storecontract.TodoDone) {
 				return nil
 			}
 			lastStatus = status
