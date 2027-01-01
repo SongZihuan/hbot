@@ -276,12 +276,35 @@ func ValidateBot(b *BotConfig) error {
 	return nil
 }
 
-// WriteBotConfig 把单个 Bot 定义写到 bot.d/<bot_id>.yaml。
+// ParseBotYAML 解析一份 Bot 定义并校验。expectID 非空时必须与定义中的 id 一致。
+//
+// 解析复用 bot.d 文件加载，接受带引号的数字等宽松写法。校验失败不会写入 bot.d。
+func ParseBotYAML(raw []byte, expectID string) (BotConfig, error) {
+	f, err := os.CreateTemp("", "hbot-bot-*.yaml")
+	if err != nil {
+		return BotConfig{}, fmt.Errorf("config: create temp parse file: %w", err)
+	}
+	name := f.Name()
+	defer func() { _ = os.Remove(name) }()
+	if _, err := f.Write(raw); err != nil {
+		_ = f.Close()
+		return BotConfig{}, fmt.Errorf("config: write temp parse file: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return BotConfig{}, fmt.Errorf("config: close temp parse file: %w", err)
+	}
+	return loadBotFile(name, strings.TrimSpace(expectID))
+}
+
+// WriteBotConfig 把单个 Bot 定义原子写入 bot.d/<bot_id>.yaml。
+//
+// 先写同目录临时文件再 rename，避免写到一半留下损坏定义。
 func WriteBotConfig(homeDir string, bc BotConfig) error {
 	if err := ValidateBot(&bc); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(BotConfigDir(homeDir), 0o700); err != nil {
+	dir := BotConfigDir(homeDir)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("config: create bot.d: %w", err)
 	}
 	raw, err := yamlv3.Marshal(&bc)
@@ -289,8 +312,22 @@ func WriteBotConfig(homeDir string, bc BotConfig) error {
 		return fmt.Errorf("config: marshal bot %q: %w", bc.ID, err)
 	}
 	path := BotConfigPath(homeDir, bc.ID)
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
-		return fmt.Errorf("config: write %s: %w", path, err)
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return fmt.Errorf("config: write temp bot file: %w", err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("config: rename bot file %s: %w", path, err)
+	}
+	return nil
+}
+
+// DeleteBotConfigFile 删除 bot.d/<bot_id>.yaml。文件不存在时返回成功。
+func DeleteBotConfigFile(homeDir, botID string) error {
+	path := BotConfigPath(homeDir, botID)
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("config: delete %s: %w", path, err)
 	}
 	return nil
 }

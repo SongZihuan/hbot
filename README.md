@@ -52,7 +52,7 @@ flowchart TB
 - **引擎内定时唤醒（`cron`）**：取代独立 `clock` 模块，内置 `cron__schedule` / `cron__cancel` / `cron__list` / `cron__now` 并驱动 `todo__defer`；所有条目持久化在 schema v6 的 `cron_jobs` 表，后台协程零忙轮询，到点原子写入 `todos` 并唤醒主循环（前台工具执行期间触发突发思考）。旧版 `clock.json` 在首次升级时自动迁移并保留备份。
 - **纯双管标准 MCP 与起步套件**：默认内嵌 `telegram`（收发消息），随时可关闭并替换为外部 MCP。开发调试可另开 `irc` 通道，连接单独部署的 Ergo，详见 [docs/irc-dev-channel.md](./docs/irc-dev-channel.md)。
 - **凭据物理隔离**：顶层 `secret/` 按 `(bot_id, scope)` 在 SQLite WAL 中逐条 AES-256-GCM 加密保管密钥（AAD 绑定身份，支持 X25519 信封写入与外置主密钥），仅在 HTTP `RoundTripper` 边界注入，推理上下文永不可见。
-- **本机与远程双模式运维**：`hbot/internal/server/opsapi` 提供默认关闭的 `/v1/ops/*` 远程控制面（`server.ops_addr`）、一次性内存配对码（`hbot server pair` → `hbot ops pair`）与 Admin Token 鉴权；支持单 Bot 启停/重启、X25519 密文写密钥、Hook 接管、日志查看与轻状态包流式迁移。
+- **本机与远程双模式运维**：`hbot/internal/server/opsapi` 提供默认关闭的 `/v1/ops/*` 远程控制面（`server.ops_addr`）、一次性内存配对码（`hbot server pair` → `hbot ops pair`）与 Admin Token 鉴权；支持单 Bot 启停/重启、定义 push/get/delete、X25519 密文写密钥、Hook 接管、日志查看与轻状态包流式迁移。
 
 ## 仓库结构（扁平 `go.work` 六模块）
 
@@ -91,11 +91,25 @@ hbot server status         # 通过 control.sock 查询运行状态
 hbot server logs -n 50 -f  # 查看 / 实时跟踪日志
 hbot server restart        # 平滑重启
 hbot server stop           # 优雅停止
+```
 
 配置布局：`~/.hbot/config.yaml` 只保留底座项（`home_dir`、`server.ops_addr`）。每个 Bot 的定义放在 `~/.hbot/bot.d/<bot_id>.yaml`。运行时状态仍在 `~/.hbot/bots/<bot_id>/`。
 
-升级：旧环境若仍把 `bots:` 写在 `config.yaml` 里，新版本会自动识别并照常启动，无需先改文件。某个 `bot.d` 文件损坏时，只把该 Bot 标为 failed，Server 与其他 Bot 继续运行。
+升级：旧环境若仍把 `bots:` 写在 `config.yaml` 里，新版本会自动识别并照常启动，无需先改文件。某个 `bot.d` 文件损坏时，只把该 Bot 标为 failed，Server 与其他 Bot 继续运行。同名时 `bot.d` 优先于 `config.yaml` 里的 `bots:`。
 
+远程管理（需已配对的 Ops Token，走现有 `/v1/ops/*` 鉴权）：
+
+```bash
+hbot ops bot list
+hbot ops bot get <bot_id>                 # 打印当前定义，不含密钥值
+hbot ops bot push <bot_id> bot.yaml       # 校验后原子写入 bot.d，只热重启该 Bot
+hbot ops bot delete <bot_id>              # 停止并删除定义；保留 bots/<bot_id>/ 状态目录
+hbot ops bot start|stop|restart <bot_id>
+```
+
+`push` 校验失败不会落盘。`delete` 只删 `bot.d/<bot_id>.yaml`。若 `config.yaml` 仍保留同名 `bots:` 条目，当前进程里该 Bot 保持卸载，但 Server 重启后会再次从旧配置加载；要彻底去掉需同时从 `config.yaml` 删除。运行时状态目录默认保留，确认不再需要时可手动删除 `~/.hbot/bots/<bot_id>/`。
+
+```bash
 # 系统开机自启 / 崩溃自动拉起（User LaunchAgent）
 hbot server service install
 hbot server service start

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/SongZihuan/hbot/hbot/internal/server/app"
+	"github.com/SongZihuan/hbot/hbot/internal/server/config"
 	"github.com/SongZihuan/hbot/secret"
 )
 
@@ -28,6 +29,9 @@ type Controller interface {
 	StartBot(id string) error
 	StopBot(id string) error
 	RestartBot(id string) error
+	GetBot(id string) (config.BotConfig, error)
+	PushBot(id string, raw []byte) error
+	DeleteBot(id string) error
 	ExportBotBundle(botID string, w io.Writer) error
 	ImportBotBundle(botID string, r io.Reader) error
 }
@@ -135,6 +139,43 @@ func NewHandler(opts Options) http.Handler {
 
 	authed.HandleFunc("GET /v1/ops/bots", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"bots": opts.Controller.ListBots()})
+	})
+	authed.HandleFunc("GET /v1/ops/bots/{id}", func(w http.ResponseWriter, r *http.Request) {
+		bc, err := opts.Controller.GetBot(r.PathValue("id"))
+		if err != nil {
+			writeError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		raw, err := app.MarshalBotYAML(bc)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		w.Header().Set("Content-Type", "application/yaml; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(raw)
+	})
+	authed.HandleFunc("PUT /v1/ops/bots/{id}", func(w http.ResponseWriter, r *http.Request) {
+		raw, err := io.ReadAll(io.LimitReader(r.Body, maxJSONBodyBytes))
+		_ = r.Body.Close()
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		id := r.PathValue("id")
+		if err := opts.Controller.PushBot(id, raw); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"id": id, "action": "push", "ok": true})
+	})
+	authed.HandleFunc("DELETE /v1/ops/bots/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		if err := opts.Controller.DeleteBot(id); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"id": id, "action": "delete", "ok": true})
 	})
 	authed.HandleFunc("POST /v1/ops/bots/{id}/start", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
