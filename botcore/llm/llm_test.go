@@ -284,8 +284,8 @@ func (m stubModel) Generate(ctx context.Context, req llmcontract.ThinkRequest) (
 	return m.fn(ctx, req)
 }
 
-// captureEventSink 记录测试期间收到的运行事件名称与属性。
-type captureEventSink struct {
+// captureRunLogSink 记录测试期间收到的运行日志条目名称与属性。
+type captureRunLogSink struct {
 	// events 按接收顺序保存事件名。
 	events []string
 	// attrs 保存与 events 一一对应的事件属性切片。
@@ -293,7 +293,7 @@ type captureEventSink struct {
 }
 
 // Emit 追加一条事件记录。
-func (s *captureEventSink) Emit(event string, attrs ...slog.Attr) {
+func (s *captureRunLogSink) Emit(event string, attrs ...slog.Attr) {
 	s.events = append(s.events, event)
 	s.attrs = append(s.attrs, attrs)
 }
@@ -310,8 +310,8 @@ func TestWithGuardEmitsRoundIDFromRequest(t *testing.T) {
 		}
 		return &llmcontract.ThinkResponse{Content: "ok"}, nil
 	}}
-	sink := &captureEventSink{}
-	m := llm.WithGuard(base, llm.GuardConfig{MaxRetries: 1, RetryDelay: time.Millisecond, Events: sink})
+	sink := &captureRunLogSink{}
+	m := llm.WithGuard(base, llm.GuardConfig{MaxRetries: 1, RetryDelay: time.Millisecond, RunLog: sink})
 	resp, err := m.Generate(context.Background(), llmcontract.ThinkRequest{RoundID: "round-42"})
 	if err != nil || resp.Content != "ok" {
 		t.Fatalf("Generate: resp=%+v err=%v", resp, err)

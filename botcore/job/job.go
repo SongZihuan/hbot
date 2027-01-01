@@ -28,8 +28,8 @@ type Options struct {
 	MaxJobs int
 	// Wake 可选；后台任务完成或中断事件入队后同步调用以唤醒上层主循环。
 	Wake func()
-	// Events 可选；记录后台任务状态变化事件。
-	Events llmcontract.EventSink
+	// RunLog 可选；记录后台任务状态变化的运行日志。
+	RunLog llmcontract.RunLogSink
 	// Logger 是结构化日志器；为空时使用 slog.Default。
 	Logger *slog.Logger
 }
@@ -64,8 +64,8 @@ type Manager struct {
 	maxJobs int
 	// wake 在后台任务结果或中断事件成功入队后同步唤醒上层主循环。
 	wake func()
-	// events 是可选的后台事件接收槽。
-	events llmcontract.EventSink
+	// runLog 是可选的后台运行日志。
+	runLog llmcontract.RunLogSink
 	// logger 是结构化日志器。
 	logger *slog.Logger
 
@@ -97,7 +97,7 @@ func New(store storecontract.JobStore, opts Options) *Manager {
 		store:   store,
 		maxJobs: opts.MaxJobs,
 		wake:    opts.Wake,
-		events:  opts.Events,
+		runLog:  opts.RunLog,
 		logger:  opts.Logger,
 		active:  make(map[string]*jobHandle),
 	}
@@ -110,12 +110,12 @@ func (m *Manager) signalWake() {
 	}
 }
 
-// emitJob 通过事件槽记录一条后台任务状态变化事件。
+// emitJob 通过运行日志记录一条后台任务状态变化。
 func (m *Manager) emitJob(job storecontract.Job) {
-	if m.events == nil {
+	if m.runLog == nil {
 		return
 	}
-	m.events.Emit("job_status",
+	m.runLog.Emit("job_status",
 		slog.String("job_id", job.ID),
 		slog.String("tool_call_id", job.ToolCallID),
 		slog.String("tool_name", job.ToolName),

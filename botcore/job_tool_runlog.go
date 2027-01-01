@@ -9,8 +9,8 @@ import (
 	"github.com/SongZihuan/hbot/botcore/job"
 )
 
-// jobEventToolset 包装 [job.Manager] 工具集，在 job__cancel 成功后发出 job_status 运行事件。
-type jobEventToolset struct {
+// jobRunLogToolset 包装 [job.Manager] 工具集，在 job__cancel 成功后写入 job_status 运行日志。
+type jobRunLogToolset struct {
 	// jobs 是后台任务管理器。
 	jobs *job.Manager
 	// onJobStatus 在 job__cancel 成功后回调。
@@ -18,12 +18,12 @@ type jobEventToolset struct {
 }
 
 // ListTools 返回 job 领域工具定义。
-func (c *jobEventToolset) ListTools() []llmcontract.ToolSpec {
+func (c *jobRunLogToolset) ListTools() []llmcontract.ToolSpec {
 	return c.jobs.ListTools()
 }
 
 // Call 转发 job 工具调用并在 job__cancel 成功时回调记录事件。
-func (c *jobEventToolset) Call(ctx context.Context, call llmcontract.ToolCall) (llmcontract.ToolResult, error) {
+func (c *jobRunLogToolset) Call(ctx context.Context, call llmcontract.ToolCall) (llmcontract.ToolResult, error) {
 	res, err := c.jobs.Call(ctx, call)
 	if err == nil && !res.IsError && call.Name == job.ToolCancel && c.onJobStatus != nil {
 		var j storecontract.Job

@@ -13,13 +13,13 @@ import (
 	"github.com/SongZihuan/hbot/botcore/runlog"
 )
 
-// runLogSink 把 [runlog.Logger] 适配为 [llmcontract.EventSink]。
+// runLogSink 把 [runlog.Logger] 适配为 [llmcontract.RunLogSink]。
 type runLogSink struct {
 	// lg 是底层运行日志；为空时 Emit 直接返回。
 	lg *runlog.Logger
 }
 
-// Emit 把运行事件转交给运行日志；日志为空时忽略。
+// Emit 把运行日志条目转交给运行日志；日志为空时忽略。
 func (s runLogSink) Emit(event string, attrs ...slog.Attr) {
 	if s.lg == nil {
 		return
@@ -27,15 +27,15 @@ func (s runLogSink) Emit(event string, attrs ...slog.Attr) {
 	s.lg.Emit(event, attrs...)
 }
 
-// roundEventSink 把领域后台协程产生的事件自动附带当前 round_id 后转发给 [runner]。
-type roundEventSink struct {
-	// r 是接收事件的主循环运行时。
+// roundRunLogSink 把领域后台协程产生的运行日志自动附带当前 round_id 后转发给 [runner]。
+type roundRunLogSink struct {
+	// r 是接收运行日志的主循环运行时。
 	r *runner
 }
 
-// Emit 在 attrs 前补上当前 round_id 并转交给底层事件槽。
-func (s roundEventSink) Emit(event string, attrs ...slog.Attr) {
-	if s.r == nil || s.r.events == nil {
+// Emit 在 attrs 前补上当前 round_id 并转交给底层运行日志。
+func (s roundRunLogSink) Emit(event string, attrs ...slog.Attr) {
+	if s.r == nil || s.r.runLog == nil {
 		return
 	}
 	all := make([]slog.Attr, 0, len(attrs)+1)
@@ -44,12 +44,12 @@ func (s roundEventSink) Emit(event string, attrs ...slog.Attr) {
 	s.r.emit(event, all...)
 }
 
-// emit 在事件槽为空时直接返回，保证观测失败不影响主流程。
+// emit 在运行日志为空时直接返回，保证观测失败不影响主流程。
 func (r *runner) emit(event string, attrs ...slog.Attr) {
-	if r == nil || r.events == nil {
+	if r == nil || r.runLog == nil {
 		return
 	}
-	r.events.Emit(event, attrs...)
+	r.runLog.Emit(event, attrs...)
 }
 
 // beginRound 分配本轮 round_id，供同轮模型与工具事件串联。

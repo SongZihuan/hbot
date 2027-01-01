@@ -10,8 +10,8 @@ type Model interface {
 	Generate(ctx context.Context, req ThinkRequest) (*ThinkResponse, error)
 }
 
-// EventSink 接收运行事件；实现方必须自行吞掉写入失败，不得影响思考与工具执行。
-type EventSink interface {
+// RunLogSink 接收运行日志条目；实现方必须自行吞掉写入失败，不得影响思考与工具执行。
+type RunLogSink interface {
 	Emit(event string, attrs ...slog.Attr)
 }
 

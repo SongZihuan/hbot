@@ -16,8 +16,8 @@ type GuardConfig struct {
 	MaxRetries int
 	// RetryDelay 是重试前的退避间隔；<=0 时默认 200ms。
 	RetryDelay time.Duration
-	// Events 可选；重试时写入 model_retry，为空时不记录。
-	Events llmcontract.EventSink
+	// RunLog 可选；重试时写入 model_retry，为空时不记录。
+	RunLog llmcontract.RunLogSink
 }
 
 // guardedModel 是挂在 [llmcontract.Model] 外层的瞬时错误重试装饰器。
@@ -74,9 +74,9 @@ func (g *guardedModel) Generate(ctx context.Context, req llmcontract.ThinkReques
 	return nil, lastErr
 }
 
-// emitRetry 记录一次即将发生的模型重试；事件槽为空时忽略。
+// emitRetry 记录一次即将发生的模型重试；运行日志为空时忽略。
 func (g *guardedModel) emitRetry(roundID string, attempt int, err error) {
-	if g.cfg.Events == nil || err == nil {
+	if g.cfg.RunLog == nil || err == nil {
 		return
 	}
 	attrs := []slog.Attr{
@@ -86,7 +86,7 @@ func (g *guardedModel) emitRetry(roundID string, attempt int, err error) {
 	if roundID != "" {
 		attrs = append(attrs, slog.String("round_id", roundID))
 	}
-	g.cfg.Events.Emit("model_retry", attrs...)
+	g.cfg.RunLog.Emit("model_retry", attrs...)
 }
 
 // waitRetry 在重试前短暂等待，并响应 ctx 取消。
