@@ -8,14 +8,15 @@ import (
 
 	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
 	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
+	"github.com/SongZihuan/hbot/botcore/cron"
 	"github.com/SongZihuan/hbot/botcore/todo"
 )
 
 func TestTodoCompleteAndAbandonCancelLinkedCronsOnly(t *testing.T) {
 	ctx := context.Background()
 	st := newMemStore()
-	cronStore := newMemCronStore(st)
-	cronMgr := newCronManager(cronStore, cronOptions{cancelTimeout: time.Minute, retryBackoff: 5 * time.Millisecond})
+	cronStore := cron.NewMemStore(st)
+	cronMgr := cron.New(cronStore, cron.Options{CancelTimeout: time.Minute, RetryBackoff: 5 * time.Millisecond})
 	svc := todo.New(st, nil)
 	coord := &todoCoordinatorToolset{todo: svc, cron: cronMgr, fgTimeout: time.Minute}
 

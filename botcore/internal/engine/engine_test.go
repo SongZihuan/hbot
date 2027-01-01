@@ -15,6 +15,7 @@ import (
 	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
 	mcpcontract "github.com/SongZihuan/hbot/botcore/common/mcp"
 	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
+	"github.com/SongZihuan/hbot/botcore/cron"
 	"github.com/SongZihuan/hbot/botcore/todo"
 )
 
@@ -378,10 +379,12 @@ func TestSyncLoopKeepsWakingBlocksWhenEmptyAndWakesOnEvent(t *testing.T) {
 		}
 	})
 
+	cronStore := cron.NewMemStore(st)
 	eng, err := New(Deps{
 		Config:   Config{BotID: "b-loop", RetryBackoff: 5 * time.Millisecond},
 		Timeline: st,
 		Todo:     st,
+		Cron:     cronStore,
 		Memory:   st,
 		Sources:  map[string]mcpcontract.EventSource{"src": src},
 		Model:    model,
@@ -420,8 +423,8 @@ func TestSyncLoopKeepsWakingBlocksWhenEmptyAndWakesOnEvent(t *testing.T) {
 	if !sawMemSnap.Load() {
 		t.Fatal("expected AGENTS.md snapshot injected")
 	}
-	crons, err := eng.cron.store.ListCrons(context.Background(), storecontract.CronPending)
-	if err != nil || len(crons) != 1 || crons[0].ID != deferCronID(t3.ID) || crons[0].TodoID != t3.ID {
+	crons, err := cronStore.ListCrons(context.Background(), storecontract.CronPending)
+	if err != nil || len(crons) != 1 || crons[0].ID != cron.DeferCronID(t3.ID) || crons[0].TodoID != t3.ID {
 		t.Fatalf("expected deferred cron entry for %s, got %+v err=%v", t3.ID, crons, err)
 	}
 	if g, _ := st.GetTodo(context.Background(), "T1"); g.Status != storecontract.TodoDone {
