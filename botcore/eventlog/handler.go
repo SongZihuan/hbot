@@ -16,6 +16,8 @@ type handlerOptions struct {
 	writer io.Writer
 	// secrets 是写入前要替换的已知密钥值。
 	secrets []string
+	// secretsFunc 在写入每条事件时动态获取当前密钥值。
+	secretsFunc func() []string
 	// attrs 是 WithAttrs 累积的公共属性。
 	attrs []slog.Attr
 }
@@ -55,12 +57,29 @@ func (h *jsonHandler) Handle(_ context.Context, rec slog.Record) error {
 	if err != nil {
 		return err
 	}
-	line := Redact(string(raw), h.opts.secrets)
+	line := Redact(string(raw), h.currentSecrets())
 	if !json.Valid([]byte(line)) {
 		return errInvalidRedactedJSON
 	}
 	_, err = h.opts.writer.Write(append([]byte(line), '\n'))
 	return err
+}
+
+// currentSecrets 返回静态密钥与动态回调密钥合并后的切片，供单条事件脱敏使用。
+func (h *jsonHandler) currentSecrets() []string {
+	if h.opts.secretsFunc == nil {
+		return h.opts.secrets
+	}
+	dynamic := h.opts.secretsFunc()
+	if len(dynamic) == 0 {
+		return h.opts.secrets
+	}
+	if len(h.opts.secrets) == 0 {
+		return dynamic
+	}
+	merged := make([]string, 0, len(h.opts.secrets)+len(dynamic))
+	merged = append(merged, h.opts.secrets...)
+	return append(merged, dynamic...)
 }
 
 // errInvalidRedactedJSON 表示脱敏后的事件行不再是合法 JSON，调用方应丢弃该行。

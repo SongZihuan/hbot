@@ -122,6 +122,15 @@ func (h *Hub) buildTransport(ctx context.Context, cfg EndpointConfig) (mcp.Trans
 			return nil, fmt.Errorf("%w: stdio command is required", mcpcontract.ErrInvalidConfig)
 		}
 		cmd := exec.CommandContext(ctx, cfg.Command, cfg.Args...)
+		if cfg.EnvFunc != nil {
+			extra, err := cfg.EnvFunc()
+			if err != nil {
+				return nil, fmt.Errorf("resolve stdio env: %w", err)
+			}
+			if len(extra) > 0 {
+				cmd.Env = mergeEnv(cmd.Environ(), extra)
+			}
+		}
 		return &mcp.CommandTransport{Command: cmd}, nil
 	case EndpointHTTP:
 		if strings.TrimSpace(cfg.URL) == "" {
@@ -142,6 +151,26 @@ func (h *Hub) buildTransport(ctx context.Context, cfg EndpointConfig) (mcp.Trans
 	default:
 		return nil, fmt.Errorf("%w: unknown endpoint kind %q", mcpcontract.ErrInvalidConfig, cfg.Kind)
 	}
+}
+
+// mergeEnv 在基础环境变量上叠加 extra（每项形如 `KEY=VALUE`），同名键以 extra 为准。
+func mergeEnv(base, extra []string) []string {
+	overrideKeys := make(map[string]struct{}, len(extra))
+	for _, entry := range extra {
+		if k, _, ok := strings.Cut(entry, "="); ok {
+			overrideKeys[k] = struct{}{}
+		}
+	}
+	out := make([]string, 0, len(base)+len(extra))
+	for _, entry := range base {
+		if k, _, ok := strings.Cut(entry, "="); ok {
+			if _, replaced := overrideKeys[k]; replaced {
+				continue
+			}
+		}
+		out = append(out, entry)
+	}
+	return append(out, extra...)
 }
 
 // cloneHTTPClient 复制 HTTP 客户端，避免修改调用方传入的共享实例。

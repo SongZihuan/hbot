@@ -205,11 +205,12 @@ func openEventLog(cfg Config, logger *slog.Logger) *eventlog.Logger {
 		return nil
 	}
 	lg, err := eventlog.Open(eventlog.Options{
-		BotID:      cfg.BotID,
-		DataDir:    cfg.DataDir,
-		RetainDays: cfg.EventLogRetainDays,
-		Secrets:    cfg.EventLogSecrets,
-		Warn:       logger,
+		BotID:       cfg.BotID,
+		DataDir:     cfg.DataDir,
+		RetainDays:  cfg.EventLogRetainDays,
+		Secrets:     cfg.EventLogSecrets,
+		SecretsFunc: cfg.EventLogSecretsFunc,
+		Warn:        logger,
 	})
 	if err != nil {
 		logger.Warn("botcore: event log unavailable", "bot_id", cfg.BotID, "err", err)
@@ -232,7 +233,7 @@ func toMCPEndpoints(endpoints []EndpointConfig) []mcpclient.EndpointConfig {
 	for _, ep := range endpoints {
 		out = append(out, mcpclient.EndpointConfig{
 			ID: ep.ID, Kind: mcpclient.EndpointKind(ep.Kind), URL: ep.URL, Command: ep.Command, Args: ep.Args,
-			HTTPClient: ep.HTTPClient, AuthInjector: ep.AuthInjector, Embedded: ep.Embedded,
+			EnvFunc: ep.EnvFunc, HTTPClient: ep.HTTPClient, AuthInjector: ep.AuthInjector, Embedded: ep.Embedded,
 		})
 	}
 	return out
