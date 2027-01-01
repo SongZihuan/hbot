@@ -223,6 +223,11 @@ func validBotID(id string) error {
 	return nil
 }
 
+// ValidateBotID 校验 bot_id 能否安全用作 bot.d 文件名。
+func ValidateBotID(id string) error {
+	return validBotID(id)
+}
+
 // ValidateBot 校验单个 Bot 定义并填入安全默认值。
 func ValidateBot(b *BotConfig) error {
 	b.ID = strings.TrimSpace(b.ID)
@@ -325,6 +330,9 @@ func WriteBotConfig(homeDir string, bc BotConfig) error {
 
 // DeleteBotConfigFile 删除 bot.d/<bot_id>.yaml。文件不存在时返回成功。
 func DeleteBotConfigFile(homeDir, botID string) error {
+	if err := validBotID(botID); err != nil {
+		return err
+	}
 	path := BotConfigPath(homeDir, botID)
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("config: delete %s: %w", path, err)

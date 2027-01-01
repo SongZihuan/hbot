@@ -1,6 +1,8 @@
 package app
 
 import (
+	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -115,6 +117,97 @@ func TestDeleteBotLeavesSiblingAndStateDir(t *testing.T) {
 	if _, err := os.Stat(marker); err != nil {
 		t.Fatalf("runtime state should be kept: %v", err)
 	}
+}
+
+func TestDeleteBotRejectsTraversalID(t *testing.T) {
+	a := startTwoHealthyBots(t)
+	defer func() { _ = a.Stop() }()
+
+	cfgPath := filepath.Join(a.cfg.HomeDir, "config.yaml")
+	before, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.DeleteBot("../config"); err == nil {
+		t.Fatal("expected traversal bot id to be rejected")
+	}
+	after, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatalf("config.yaml should remain: %v", err)
+	}
+	if string(after) != string(before) {
+		t.Fatal("traversal delete must not change config.yaml")
+	}
+}
+
+func TestDeleteFailedBotRemovesListEntry(t *testing.T) {
+	home := t.TempDir()
+	cfgPath := filepath.Join(home, "config.yaml")
+	if err := os.WriteFile(cfgPath, []byte("home_dir: "+home+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, "bot.d"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "bot.d", "broken.yaml"), []byte(":\nbad"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a, err := New(RunOptions{HomeDir: home, ConfigPath: cfgPath, LogWriter: io.Discard})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = a.Stop() }()
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := a.DeleteBot("broken"); err != nil {
+		t.Fatalf("DeleteBot broken: %v", err)
+	}
+	if _, ok := botsByID(a.ListBots())["broken"]; ok {
+		t.Fatalf("deleted failed bot still listed: %+v", a.ListBots())
+	}
+	if err := a.DeleteBot("broken"); err == nil {
+		t.Fatal("second delete should report unknown bot")
+	}
+}
+
+func TestStartBotAfterDeleteDoesNotRevive(t *testing.T) {
+	a := startTwoHealthyBots(t)
+	defer func() { _ = a.Stop() }()
+
+	if err := a.DeleteBot("alpha"); err != nil {
+		t.Fatalf("DeleteBot: %v", err)
+	}
+	if err := a.StartBot("alpha"); err == nil {
+		t.Fatal("expected start after delete to fail")
+	}
+	if err := a.RestartBot("alpha"); err == nil {
+		t.Fatal("expected restart after delete to fail")
+	}
+	if botsByID(a.ListBots())["beta"].State != "running" {
+		t.Fatalf("expected beta still running, got %+v", a.ListBots())
+	}
+}
+
+func TestListBotsConcurrentWithPushDelete(t *testing.T) {
+	a := startTwoHealthyBots(t)
+	defer func() { _ = a.Stop() }()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 20; i++ {
+			_ = a.ListBots()
+		}
+	}()
+	raw := []byte("id: alpha\nllm:\n  provider: openai\n  model: gpt-4o-mini\n")
+	if err := a.PushBot("alpha", raw); err != nil {
+		t.Fatalf("PushBot: %v", err)
+	}
+	if err := a.DeleteBot("alpha"); err != nil {
+		t.Fatalf("DeleteBot: %v", err)
+	}
+	<-done
 }
 
 func TestPushBotOverridesLegacyConfig(t *testing.T) {

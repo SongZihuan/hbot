@@ -211,9 +211,17 @@ func (a *App) ListBots() []BotInfo {
 	for _, st := range a.mgr.Statuses() {
 		live[st.ID] = st
 	}
-	out := make([]BotInfo, 0, len(a.cfg.Bots)+len(a.cfg.BotErrors))
-	seen := make(map[string]struct{}, len(a.cfg.Bots))
-	for _, bc := range a.cfg.Bots {
+	a.mu.Lock()
+	bots := append([]config.BotConfig(nil), a.cfg.Bots...)
+	botErrors := make(map[string]string, len(a.cfg.BotErrors))
+	for id, reason := range a.cfg.BotErrors {
+		botErrors[id] = reason
+	}
+	a.mu.Unlock()
+
+	out := make([]BotInfo, 0, len(bots)+len(botErrors))
+	seen := make(map[string]struct{}, len(bots))
+	for _, bc := range bots {
 		seen[bc.ID] = struct{}{}
 		info := BotInfo{
 			ID:       bc.ID,
@@ -231,7 +239,7 @@ func (a *App) ListBots() []BotInfo {
 		}
 		out = append(out, info)
 	}
-	for id, reason := range a.cfg.BotErrors {
+	for id, reason := range botErrors {
 		if _, ok := seen[id]; ok {
 			continue
 		}

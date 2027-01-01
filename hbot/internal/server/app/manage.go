@@ -37,13 +37,14 @@ func (a *App) PushBot(id string, raw []byte) error {
 //
 // 若 config.yaml 仍有同名 bots:，本次运行保持卸载；Server 重启后旧条目会再次加载。
 func (a *App) DeleteBot(id string) error {
-	if _, err := a.lookupBotConfig(id); err != nil {
-		if _, statErr := os.Stat(config.BotConfigPath(a.cfg.HomeDir, id)); statErr != nil {
-			return err
-		}
+	if err := config.ValidateBotID(id); err != nil {
+		return err
 	}
 	unlock := a.lockBotOp(id)
 	defer unlock()
+	if !a.botConfigured(id) {
+		return fmt.Errorf("app: unknown bot %q", id)
+	}
 	if err := a.mgr.Stop(id); err != nil {
 		a.logger.Warn("app: bot stop before delete returned error", "bot_id", id, "err", err)
 	}
@@ -53,6 +54,21 @@ func (a *App) DeleteBot(id string) error {
 	a.removeBotConfig(id)
 	a.clearBotFailure(id)
 	return nil
+}
+
+// botConfigured 报告 Bot 是否仍在内存定义、加载失败记录或 bot.d 文件中。
+func (a *App) botConfigured(id string) bool {
+	if _, err := a.lookupBotConfig(id); err == nil {
+		return true
+	}
+	a.mu.Lock()
+	_, failedLoad := a.cfg.BotErrors[id]
+	a.mu.Unlock()
+	if failedLoad {
+		return true
+	}
+	_, err := os.Stat(config.BotConfigPath(a.cfg.HomeDir, id))
+	return err == nil
 }
 
 // MarshalBotYAML 把 Bot 定义编码为 YAML，供 get 返回。
@@ -84,6 +100,7 @@ func (a *App) removeBotConfig(id string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	delete(a.botCfgs, id)
+	delete(a.cfg.BotErrors, id)
 	out := a.cfg.Bots[:0]
 	for _, bc := range a.cfg.Bots {
 		if bc.ID != id {

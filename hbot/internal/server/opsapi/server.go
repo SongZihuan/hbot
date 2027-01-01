@@ -156,7 +156,8 @@ func NewHandler(opts Options) http.Handler {
 		_, _ = w.Write(raw)
 	})
 	authed.HandleFunc("PUT /v1/ops/bots/{id}", func(w http.ResponseWriter, r *http.Request) {
-		raw, err := io.ReadAll(io.LimitReader(r.Body, maxJSONBodyBytes))
+		r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
+		raw, err := io.ReadAll(r.Body)
 		_ = r.Body.Close()
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
