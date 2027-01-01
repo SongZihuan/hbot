@@ -1,0 +1,24 @@
+package opsapi
+
+import "net/http"
+
+func registerBundleRoutes(mux *http.ServeMux, opts Options) {
+	mux.HandleFunc("GET /v1/ops/bots/{id}/bundle", func(w http.ResponseWriter, r *http.Request) {
+		botID := r.PathValue("id")
+		w.Header().Set("Content-Type", "application/gzip")
+		w.Header().Set("Content-Disposition", `attachment; filename="`+botID+`.tar.gz"`)
+		if err := opts.Controller.ExportBotBundle(botID, w); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	})
+	mux.HandleFunc("POST /v1/ops/bots/{id}/bundle", func(w http.ResponseWriter, r *http.Request) {
+		botID := r.PathValue("id")
+		body := http.MaxBytesReader(w, r.Body, maxBundleBodyBytes)
+		if err := opts.Controller.ImportBotBundle(botID, body); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"bot_id": botID, "imported": true})
+	})
+}

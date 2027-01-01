@@ -6,11 +6,9 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
-	"github.com/SongZihuan/hbot/botcore"
 	"github.com/SongZihuan/hbot/hbot/internal/server/bots"
 	"github.com/SongZihuan/hbot/hbot/internal/server/config"
 	"github.com/SongZihuan/hbot/secret"
@@ -78,39 +76,6 @@ func OpenSecretStore(homeDir string) (*secret.Service, error) {
 		MasterKey:  masterKey,
 		PrivateKey: privKey,
 	})
-}
-
-// secretValues collects decrypted credential values for botID so event logs can redact them.
-func secretValues(s *secret.Service, botID string) []string {
-	names := s.ListNames(botID)
-	out := make([]string, 0, len(names))
-	for _, name := range names {
-		val, err := s.Get(botID, name)
-		if err != nil || strings.TrimSpace(val) == "" {
-			continue
-		}
-		out = append(out, val)
-	}
-	return out
-}
-
-func buildLLMConfig(s *secret.Service, botID string, lc config.LLMConfig) (botcore.LLMConfig, error) {
-	provider := strings.ToLower(strings.TrimSpace(lc.Provider))
-	inj, err := s.BearerInjector(botID, lc.SecretScope)
-	if provider == "anthropic" {
-		inj, err = s.HeaderInjector(botID, lc.SecretScope, "X-Api-Key")
-	}
-	if err != nil {
-		return botcore.LLMConfig{}, err
-	}
-	return botcore.LLMConfig{
-		Provider:     provider,
-		Model:        lc.Model,
-		BaseURL:      lc.BaseURL,
-		WireMode:     lc.WireMode,
-		MaxTokens:    lc.MaxTokens,
-		AuthInjector: inj,
-	}, nil
 }
 
 // New creates a stateful App without starting any bot instances yet.
@@ -196,111 +161,6 @@ func (a *App) Stop() error {
 
 // ListIDs returns sorted IDs of currently running/registered bots.
 func (a *App) ListIDs() []string { return a.mgr.ListIDs() }
-
-// ListBots 返回配置中的 Bot，并合并运行状态或启动失败原因。
-//
-// 未注册且没有失败记录的 Bot 显示为 stopped。启动失败的 Bot 显示为 failed，
-// LastError 为记录的原因，可供 Ops /v1/ops/status 与 /v1/ops/bots 查询。
-func (a *App) ListBots() []BotInfo {
-	live := make(map[string]bots.BotStatus)
-	for _, st := range a.mgr.Statuses() {
-		live[st.ID] = st
-	}
-	a.mu.Lock()
-	bots := append([]config.BotConfig(nil), a.cfg.Bots...)
-	botErrors := make(map[string]string, len(a.cfg.BotErrors))
-	for id, reason := range a.cfg.BotErrors {
-		botErrors[id] = reason
-	}
-	a.mu.Unlock()
-
-	out := make([]BotInfo, 0, len(bots)+len(botErrors))
-	seen := make(map[string]struct{}, len(bots))
-	for _, bc := range bots {
-		seen[bc.ID] = struct{}{}
-		info := BotInfo{
-			ID:       bc.ID,
-			Provider: bc.LLM.Provider,
-			Model:    bc.LLM.Model,
-			State:    "stopped",
-		}
-		if st, ok := live[bc.ID]; ok {
-			info.State = st.State
-			info.StartedAt = st.StartedAt
-			info.LastError = st.LastError
-		} else if reason, failed := a.botFailure(bc.ID); failed {
-			info.State = botStateFailed
-			info.LastError = reason
-		}
-		out = append(out, info)
-	}
-	for id, reason := range botErrors {
-		if _, ok := seen[id]; ok {
-			continue
-		}
-		out = append(out, BotInfo{ID: id, State: botStateFailed, LastError: reason})
-	}
-	return out
-}
-
-// ExportBotBundle streams a bot's light state bundle to w. If the bot is running,
-// it is stopped briefly for SQLite consistency and restarted afterwards.
-func (a *App) ExportBotBundle(botID string, w io.Writer) error {
-	if _, err := a.lookupBotConfig(botID); err != nil {
-		return err
-	}
-	unlock := a.lockBotOp(botID)
-	defer unlock()
-	wasRunning := a.mgr.IsRunning(botID)
-	if wasRunning {
-		if err := a.mgr.Stop(botID); err != nil {
-			return err
-		}
-	}
-	exportErr := bots.ExportBundleToWriter(a.cfg.BotDir(botID), w)
-	if wasRunning {
-		return a.restartAfterBundleLocked(botID, exportErr)
-	}
-	return exportErr
-}
-
-// ImportBotBundle extracts a streamed light state bundle into botID's directory.
-// If the bot is running, it is stopped during extraction and restarted afterwards.
-func (a *App) ImportBotBundle(botID string, r io.Reader) error {
-	if _, err := a.lookupBotConfig(botID); err != nil {
-		return err
-	}
-	unlock := a.lockBotOp(botID)
-	defer unlock()
-	wasRunning := a.mgr.IsRunning(botID)
-	if wasRunning {
-		if err := a.mgr.Stop(botID); err != nil {
-			return err
-		}
-	}
-	importErr := bots.ImportBundleFromReader(r, a.cfg.BotDir(botID))
-	if wasRunning {
-		return a.restartAfterBundleLocked(botID, importErr)
-	}
-	return importErr
-}
-
-// restartAfterBundleLocked 在已持有该 Bot 操作锁时，于状态包操作后重新启动 Bot。
-//
-// prev 是导出或导入本身的错误；重启失败时仅在 prev 为空时返回重启错误。
-func (a *App) restartAfterBundleLocked(botID string, prev error) error {
-	bc, err := a.lookupBotConfig(botID)
-	if err != nil {
-		if prev == nil {
-			return err
-		}
-		return prev
-	}
-	if restartErr := a.startBotLocked(bc); restartErr != nil && prev == nil {
-		return restartErr
-	}
-	return prev
-}
 
 // Run starts all configured bots and blocks until ctx is cancelled.
 func Run(ctx context.Context, homeOverride, configOverride string) error {

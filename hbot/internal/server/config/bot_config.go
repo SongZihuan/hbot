@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/go-viper/mapstructure/v2"
 	"github.com/knadh/koanf/parsers/yaml"
@@ -186,87 +185,7 @@ func loadBotFile(path, expectID string) (BotConfig, error) {
 	return bc, nil
 }
 
-func validateLLM(label string, llm *LLMConfig) error {
-	switch strings.ToLower(strings.TrimSpace(llm.Provider)) {
-	case "openai", "anthropic":
-	default:
-		return fmt.Errorf("config: %s.provider must be openai or anthropic, got %q", label, llm.Provider)
-	}
-	if strings.TrimSpace(llm.Model) == "" {
-		return fmt.Errorf("config: %s.model is required", label)
-	}
-	if strings.TrimSpace(llm.SecretScope) == "" {
-		llm.SecretScope = "llm"
-	}
-	return nil
-}
-
-func validBotID(id string) error {
-	id = strings.TrimSpace(id)
-	if id == "" {
-		return fmt.Errorf("config: bot id is required")
-	}
-	if strings.ContainsAny(id, `/\`) || strings.Contains(id, "..") {
-		return fmt.Errorf("config: invalid bot id %q", id)
-	}
-	return nil
-}
-
-// ValidateBotID 校验 bot_id 能否安全用作 bot.d 文件名。
-func ValidateBotID(id string) error {
-	return validBotID(id)
-}
-
-// ValidateBot 校验单个 Bot 定义并填入安全默认值。
-func ValidateBot(b *BotConfig) error {
-	b.ID = strings.TrimSpace(b.ID)
-	if err := validBotID(b.ID); err != nil {
-		return err
-	}
-	if b.PollInterval != "" {
-		if _, err := time.ParseDuration(b.PollInterval); err != nil {
-			return fmt.Errorf("config: bots[%s].poll_interval: %w", b.ID, err)
-		}
-	}
-	if err := validateLLM(fmt.Sprintf("bots[%s].llm", b.ID), &b.LLM); err != nil {
-		return err
-	}
-	if strings.TrimSpace(b.Telegram.SecretScope) == "" {
-		b.Telegram.SecretScope = "telegram"
-	}
-	if strings.TrimSpace(b.IRC.SecretScope) == "" {
-		b.IRC.SecretScope = "irc"
-	}
-	if b.IRC.Enabled {
-		if strings.TrimSpace(b.IRC.Addr) == "" {
-			return fmt.Errorf("config: bots[%s].irc.addr is required", b.ID)
-		}
-		if strings.TrimSpace(b.IRC.Nick) == "" {
-			return fmt.Errorf("config: bots[%s].irc.nick is required", b.ID)
-		}
-	}
-	for j := range b.Endpoints {
-		ep := &b.Endpoints[j]
-		ep.ID = strings.TrimSpace(ep.ID)
-		if ep.ID == "" {
-			return fmt.Errorf("config: bots[%s].endpoints[%d].id is required", b.ID, j)
-		}
-		switch ep.Kind {
-		case "http":
-			if strings.TrimSpace(ep.URL) == "" {
-				return fmt.Errorf("config: bots[%s].endpoints[%s].url is required", b.ID, ep.ID)
-			}
-		case "stdio":
-			if strings.TrimSpace(ep.Command) == "" {
-				return fmt.Errorf("config: bots[%s].endpoints[%s].command is required", b.ID, ep.ID)
-			}
-		default:
-			return fmt.Errorf("config: bots[%s].endpoints[%s].kind must be http or stdio", b.ID, ep.ID)
-		}
-	}
-	return nil
-}
-
+>>>>>>> e782126 (refactor(hbot): 补齐各包 doc.go 与入口文件并按职责纵向拆分):hbot/internal/server/config/bot_config.go
 // ParseBotYAML 解析一份 Bot 定义并校验。expectID 非空时必须与定义中的 id 一致。
 //
 // 解析复用 bot.d 文件加载，数字字段必须是 YAML 数字类型，未知字段会报错。校验失败不会写入 bot.d。
