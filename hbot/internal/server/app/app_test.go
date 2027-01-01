@@ -365,6 +365,44 @@ bots:
 	return a
 }
 
+func TestStartIsolatesBrokenBotConfigFile(t *testing.T) {
+	home := t.TempDir()
+	cfgPath := filepath.Join(home, "config.yaml")
+	if err := os.WriteFile(cfgPath, []byte("home_dir: "+home+"\n"), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, "bot.d"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	good := []byte("id: healthy\nllm:\n  provider: openai\n  model: gpt-4o-mini\n")
+	if err := os.WriteFile(filepath.Join(home, "bot.d", "healthy.yaml"), good, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "bot.d", "broken.yaml"), []byte(":\nbad"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := SecretSet(home, cfgPath, "healthy", "llm", "sk-test-healthy"); err != nil {
+		t.Fatalf("SecretSet: %v", err)
+	}
+
+	a, err := New(RunOptions{HomeDir: home, ConfigPath: cfgPath, LogWriter: io.Discard})
+	if err != nil {
+		t.Fatalf("New should succeed with one broken bot file: %v", err)
+	}
+	defer func() { _ = a.Stop() }()
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	byID := botsByID(a.ListBots())
+	if byID["healthy"].State != "running" {
+		t.Fatalf("expected healthy running, got %+v", a.ListBots())
+	}
+	broken := byID["broken"]
+	if broken.State != "failed" || strings.TrimSpace(broken.LastError) == "" {
+		t.Fatalf("expected broken bot config failed, got %+v", broken)
+	}
+}
+
 func writeTestConfig(t *testing.T, cfgPath, home, body string) {
 	t.Helper()
 	raw := "home_dir: " + home + "\n" + body

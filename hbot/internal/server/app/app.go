@@ -137,6 +137,11 @@ func New(opts RunOptions) (*App, error) {
 	for _, bc := range cfg.Bots {
 		botCfgs[bc.ID] = bc
 	}
+	failed := make(map[string]string, len(cfg.BotErrors))
+	for id, reason := range cfg.BotErrors {
+		failed[id] = reason
+		logger.Error("app: bot config failed", "bot_id", id, "err", reason)
+	}
 	return &App{
 		cfg:     cfg,
 		secrets: secrets,
@@ -144,7 +149,7 @@ func New(opts RunOptions) (*App, error) {
 		logger:  logger,
 		botCfgs: botCfgs,
 		botMu:   make(map[string]*sync.Mutex),
-		failed:  make(map[string]string),
+		failed:  failed,
 	}, nil
 }
 
@@ -206,8 +211,10 @@ func (a *App) ListBots() []BotInfo {
 	for _, st := range a.mgr.Statuses() {
 		live[st.ID] = st
 	}
-	out := make([]BotInfo, 0, len(a.cfg.Bots))
+	out := make([]BotInfo, 0, len(a.cfg.Bots)+len(a.cfg.BotErrors))
+	seen := make(map[string]struct{}, len(a.cfg.Bots))
 	for _, bc := range a.cfg.Bots {
+		seen[bc.ID] = struct{}{}
 		info := BotInfo{
 			ID:       bc.ID,
 			Provider: bc.LLM.Provider,
@@ -223,6 +230,12 @@ func (a *App) ListBots() []BotInfo {
 			info.LastError = reason
 		}
 		out = append(out, info)
+	}
+	for id, reason := range a.cfg.BotErrors {
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		out = append(out, BotInfo{ID: id, State: botStateFailed, LastError: reason})
 	}
 	return out
 }

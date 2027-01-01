@@ -92,6 +92,10 @@ hbot server logs -n 50 -f  # 查看 / 实时跟踪日志
 hbot server restart        # 平滑重启
 hbot server stop           # 优雅停止
 
+配置布局：`~/.hbot/config.yaml` 只保留底座项（`home_dir`、`server.ops_addr`）。每个 Bot 的定义放在 `~/.hbot/bot.d/<bot_id>.yaml`。运行时状态仍在 `~/.hbot/bots/<bot_id>/`。
+
+升级：旧环境若仍把 `bots:` 写在 `config.yaml` 里，新版本会自动识别并照常启动，无需先改文件。某个 `bot.d` 文件损坏时，只把该 Bot 标为 failed，Server 与其他 Bot 继续运行。
+
 # 系统开机自启 / 崩溃自动拉起（User LaunchAgent）
 hbot server service install
 hbot server service start
