@@ -67,7 +67,7 @@ func New(cfg Config, opts ...Option) (*Instance, error) {
 
 	st, err := store.Open(cfg.BotID, cfg.DataDir)
 	if err != nil {
-		return nil, err
+		return nil, wrapConfigError(err)
 	}
 	events := openEventLog(cfg, logger)
 	baseModel, err := llm.NewModel(llm.Config{
@@ -78,7 +78,7 @@ func New(cfg Config, opts ...Option) (*Instance, error) {
 	if err != nil {
 		_ = st.Close()
 		_ = closeEventLog(events)
-		return nil, err
+		return nil, wrapConfigError(err)
 	}
 	sink := engineEvents{lg: events}
 	model := llm.WithGuard(baseModel, llm.GuardConfig{Events: sink})
@@ -107,7 +107,7 @@ func New(cfg Config, opts ...Option) (*Instance, error) {
 	if err != nil {
 		_ = st.Close()
 		_ = closeEventLog(events)
-		return nil, err
+		return nil, wrapConfigError(err)
 	}
 	return &Instance{cfg: cfg, logger: logger, store: st, events: events, hub: hub, eng: eng}, nil
 }
@@ -178,7 +178,7 @@ func (i *Instance) Start(ctx context.Context) error {
 		return nil
 	}
 	if err := i.hub.Start(ctx); err != nil {
-		return err
+		return wrapConfigError(err)
 	}
 	i.started = true
 	return nil
