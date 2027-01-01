@@ -10,9 +10,9 @@ import (
 	mcpcontract "github.com/SongZihuan/hbot/botcore/common/mcp"
 	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
 	"github.com/SongZihuan/hbot/botcore/cron"
-	"github.com/SongZihuan/hbot/botcore/eventlog"
 	"github.com/SongZihuan/hbot/botcore/job"
 	"github.com/SongZihuan/hbot/botcore/memory"
+	"github.com/SongZihuan/hbot/botcore/runlog"
 	"github.com/SongZihuan/hbot/botcore/timeline"
 	"github.com/SongZihuan/hbot/botcore/todo"
 )
@@ -156,8 +156,8 @@ func newRunner(deps runnerDeps) (*runner, error) {
 			fgTimeout:       cfg.actionTimeout,
 			logger:          logger,
 			onTodoCreated:   func(item storecontract.TodoItem) { r.notePendingTodos([]storecontract.TodoItem{item}) },
-			onTodoOut:       func(item storecontract.TodoItem) { r.emitTodo(eventlog.EventTodoOut, item) },
-			onCronScheduled: func(entry storecontract.CronEntry) { r.emitCron(eventlog.EventCronSchedule, entry) },
+			onTodoOut:       func(item storecontract.TodoItem) { r.emitTodo(runlog.EventTodoOut, item) },
+			onCronScheduled: func(entry storecontract.CronEntry) { r.emitCron(runlog.EventCronSchedule, entry) },
 		},
 		jobs: &jobEventToolset{
 			jobs:        jobMgr,
@@ -165,7 +165,7 @@ func newRunner(deps runnerDeps) (*runner, error) {
 		},
 		cron: &cronEventToolset{
 			cron:        cronMgr,
-			onScheduled: func(entry storecontract.CronEntry) { r.emitCron(eventlog.EventCronSchedule, entry) },
+			onScheduled: func(entry storecontract.CronEntry) { r.emitCron(runlog.EventCronSchedule, entry) },
 		},
 	})
 	if err := r.validateRegisteredTools(); err != nil {

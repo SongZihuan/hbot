@@ -1,4 +1,4 @@
-package eventlog
+package runlog
 
 import (
 	"errors"
@@ -12,7 +12,7 @@ import (
 )
 
 // errClosed 表示 Writer 已关闭，后续写入不得重新打开文件。
-var errClosed = errors.New("eventlog: closed")
+var errClosed = errors.New("runlog: closed")
 
 // logFile 是按天日志文件需要的最小接口，便于在短写时回滚。
 type logFile interface {
@@ -23,7 +23,7 @@ type logFile interface {
 
 // dailyOptions 配置按天切换的文件 Writer。
 type dailyOptions struct {
-	// dir 是 events/ 目录路径。
+	// dir 是 runlog/ 目录路径。
 	dir string
 	// retainDays 是保留天数；负数表示永久保留。
 	retainDays int
@@ -33,7 +33,7 @@ type dailyOptions struct {
 
 // dailyWriter 按本地日历日把字节追加到 YYYY-MM-DD.jsonl，并在启动与跨日时清理过期文件。
 type dailyWriter struct {
-	// dir 是事件目录。
+	// dir 是运行日志目录。
 	dir string
 	// retainDays 是保留天数；负数表示不清理。
 	retainDays int
@@ -50,10 +50,10 @@ type dailyWriter struct {
 	closed bool
 }
 
-// openDaily 创建事件目录，并在启动时清理过期 JSONL。
+// openDaily 创建运行日志目录，并在启动时清理过期 JSONL。
 func openDaily(opts dailyOptions) (*dailyWriter, error) {
 	if err := os.MkdirAll(opts.dir, 0o700); err != nil {
-		return nil, fmt.Errorf("eventlog: create dir: %w", err)
+		return nil, fmt.Errorf("runlog: create dir: %w", err)
 	}
 	if opts.now == nil {
 		opts.now = time.Now
@@ -131,7 +131,7 @@ func (w *dailyWriter) rotateLocked() error {
 	// 追加位置由 writeFull 在写入前 Seek 到文件末尾保证。
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
-		return fmt.Errorf("eventlog: open %s: %w", path, err)
+		return fmt.Errorf("runlog: open %s: %w", path, err)
 	}
 	w.file = f
 	w.day = day
@@ -148,7 +148,7 @@ func (w *dailyWriter) cleanupLocked() error {
 	cutoff := dateOnly(w.now()).AddDate(0, 0, -w.retainDays)
 	entries, err := os.ReadDir(w.dir)
 	if err != nil {
-		return fmt.Errorf("eventlog: list dir: %w", err)
+		return fmt.Errorf("runlog: list dir: %w", err)
 	}
 	for _, entry := range entries {
 		w.removeExpired(entry.Name(), cutoff)

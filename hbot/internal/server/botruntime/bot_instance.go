@@ -23,7 +23,7 @@ type activeBot struct {
 	startedAt time.Time
 }
 
-// secretValues 收集指定 Bot 的全部明文凭据值，供事件日志做脱敏替换。
+// secretValues 收集指定 Bot 的全部明文凭据值，供运行日志做脱敏替换。
 func secretValues(s *secret.Service, botID string) []string {
 	names := s.ListNames(botID)
 	out := make([]string, 0, len(names))
@@ -39,7 +39,7 @@ func secretValues(s *secret.Service, botID string) []string {
 
 // buildLLMConfig 按 LLM 配置组装 [botcore.LLMConfig] 并绑定发请求时替换密钥的注入器。
 //
-// 不对缺失的 `llm.api_key` 回退到默认密钥名；解析到的密钥值会记入 tracker 供事件日志脱敏。
+// 不对缺失的 `llm.api_key` 回退到默认密钥名；解析到的密钥值会记入 tracker 供运行日志脱敏。
 func buildLLMConfig(s *secret.Service, botID string, lc config.LLMConfig, tracker *secretTracker) (botcore.LLMConfig, error) {
 	provider := strings.ToLower(strings.TrimSpace(lc.Provider))
 	if strings.TrimSpace(lc.APIKey) == "" {
@@ -131,16 +131,16 @@ func (r *Runtime) buildBotInstance(bc config.BotConfig) (*botcore.Instance, erro
 	}
 
 	inst, err := botcore.New(botcore.Config{
-		BotID:               bc.ID,
-		DataDir:             r.cfg.BotDir(bc.ID),
-		SystemPrompt:        bc.SystemPrompt,
-		TimelineLimit:       bc.TimelineLimit,
-		CompactThreshold:    bc.CompactThreshold,
-		PollInterval:        pollInterval,
-		LLM:                 llmCfg,
-		EventLogDisabled:    bc.EventLogDisabled,
-		EventLogRetainDays:  bc.EventLogRetainDays,
-		EventLogSecretsFunc: func() []string { return tracker.snapshot(secretValues(r.secrets, bc.ID)) },
+		BotID:             bc.ID,
+		DataDir:           r.cfg.BotDir(bc.ID),
+		SystemPrompt:      bc.SystemPrompt,
+		TimelineLimit:     bc.TimelineLimit,
+		CompactThreshold:  bc.CompactThreshold,
+		PollInterval:      pollInterval,
+		LLM:               llmCfg,
+		RunLogDisabled:    bc.RunLogDisabled,
+		RunLogRetainDays:  bc.RunLogRetainDays,
+		RunLogSecretsFunc: func() []string { return tracker.snapshot(secretValues(r.secrets, bc.ID)) },
 	}, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("botruntime: create bot %q: %w", bc.ID, err)

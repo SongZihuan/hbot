@@ -315,7 +315,7 @@ irc:
 	if err != nil {
 		t.Fatalf("expected optional YAML nulls to be accepted as unset, got %v", err)
 	}
-	if bc.SystemPrompt != "" || bc.MaxTokens != 0 || bc.PollInterval != "" || bc.LLM.APIKey != "" || bc.EventLogDisabled {
+	if bc.SystemPrompt != "" || bc.MaxTokens != 0 || bc.PollInterval != "" || bc.LLM.APIKey != "" || bc.RunLogDisabled {
 		t.Fatalf("expected zero values for optional null fields, got %+v", bc)
 	}
 

@@ -1,9 +1,9 @@
-package eventlog
+package runlog
 
-// 事件文件目录名与单条载荷上限。分析侧直接读 JSONL，不提供自定义查看命令。
+// 运行日志文件目录名与单条载荷上限。分析侧直接读 JSONL，不提供自定义查看命令。
 const (
 	// DirName 是轻状态包下存放按天 JSONL 的目录名。
-	DirName = "events"
+	DirName = "runlog"
 	// MaxPayloadBytes 是单条字符串载荷上限；超出时截断并记录原始字节长度。
 	MaxPayloadBytes = 64 * 1024
 	// DefaultRetainDays 是未配置保留天数时的默认值。

@@ -1,4 +1,4 @@
-package eventlog
+package runlog
 
 import (
 	"context"
@@ -14,11 +14,11 @@ import (
 // warnInterval 限制写入失败告警频率，避免磁盘故障时刷屏普通日志。
 const warnInterval = time.Minute
 
-// Options 配置一次事件日志打开。
+// Options 配置一次运行日志打开。
 type Options struct {
 	// BotID 写入每条事件的 bot_id；必填。
 	BotID string
-	// DataDir 是该 Bot 的轻状态包目录；事件文件写到 DataDir/events/。
+	// DataDir 是该 Bot 的轻状态包目录；运行日志文件写到 DataDir/runlog/。
 	DataDir string
 	// RetainDays 是保留天数。0 表示默认 30 天；负数表示永久保留。
 	RetainDays int
@@ -57,12 +57,12 @@ type Logger struct {
 	lastWarn time.Time
 }
 
-// Open 在 DataDir/events 下准备按天 JSONL Writer。
+// Open 在 DataDir/runlog 下准备按天 JSONL Writer。
 //
 // RetainDays 为 0 时使用 [DefaultRetainDays]。打开失败返回错误，由调用方决定是否降级。
 func Open(opts Options) (*Logger, error) {
 	if opts.BotID == "" || opts.DataDir == "" {
-		return nil, fmt.Errorf("eventlog: bot id and data dir are required")
+		return nil, fmt.Errorf("runlog: bot id and data dir are required")
 	}
 	if opts.RetainDays == 0 {
 		opts.RetainDays = DefaultRetainDays
@@ -152,5 +152,5 @@ func (l *Logger) warnWrite(err error) {
 		return
 	}
 	l.lastWarn = now
-	l.warn.Warn("event log write failed", "bot_id", l.botID, "err", err)
+	l.warn.Warn("run log write failed", "bot_id", l.botID, "err", err)
 }

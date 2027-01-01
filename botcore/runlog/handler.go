@@ -1,4 +1,4 @@
-package eventlog
+package runlog
 
 import (
 	"context"
@@ -32,7 +32,7 @@ func newJSONHandler(opts handlerOptions) *jsonHandler {
 	return &jsonHandler{opts: opts}
 }
 
-// Enabled 始终接收事件记录；运行事件日志不按 slog 级别过滤。
+// Enabled 始终接收事件记录；运行日志不按 slog 级别过滤。
 func (h *jsonHandler) Enabled(context.Context, slog.Level) bool { return true }
 
 // Handle 编码一条记录并写入底层 Writer。
@@ -83,7 +83,7 @@ func (h *jsonHandler) currentSecrets() []string {
 }
 
 // errInvalidRedactedJSON 表示脱敏后的事件行不再是合法 JSON，调用方应丢弃该行。
-var errInvalidRedactedJSON = errString("eventlog: redacted line is not valid JSON")
+var errInvalidRedactedJSON = errString("runlog: redacted line is not valid JSON")
 
 // errString 是不分配额外状态的错误字符串。
 type errString string
@@ -127,7 +127,7 @@ func (h *jsonHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 	return &jsonHandler{opts: next}
 }
 
-// WithGroup 对事件日志无分组语义，返回自身以保持接口完整。
+// WithGroup 对运行日志无分组语义，返回自身以保持接口完整。
 func (h *jsonHandler) WithGroup(string) slog.Handler { return h }
 
 // putAttr 把一条 slog 属性按原样写入 payload，脱敏留到整行序列化之后。

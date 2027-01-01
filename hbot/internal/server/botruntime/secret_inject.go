@@ -14,7 +14,7 @@ import (
 
 // secretTracker 在单个 Bot 实例生命周期内于内存中记录曾解析过的全部密钥明文值。
 //
-// 仅驻留内存、不落盘；密钥随后被轮换或删除时，历史值仍会参与事件日志脱敏。
+// 仅驻留内存、不落盘；密钥随后被轮换或删除时，历史值仍会参与运行日志脱敏。
 type secretTracker struct {
 	// mu 保护 seen 集合的并发读写。
 	mu sync.Mutex

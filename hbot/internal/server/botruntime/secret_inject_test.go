@@ -357,7 +357,7 @@ func TestStartBotWithoutAPIKeyDoesNotFallbackToDefaultSecret(t *testing.T) {
 	}
 }
 
-func TestEventLogRedactsRotatedAndDeletedSecrets(t *testing.T) {
+func TestRunLogRedactsRotatedAndDeletedSecrets(t *testing.T) {
 	const (
 		llmOld  = "sk-llm-old-redact-v1"
 		llmNew  = "sk-llm-new-redact-v2"
@@ -470,7 +470,7 @@ func TestEventLogRedactsRotatedAndDeletedSecrets(t *testing.T) {
 		mu.Lock()
 		llmCalled = true
 		mu.Unlock()
-		// 在模型响应写回事件日志前删除 http_tok，确认轮换前后的值及已删除值均仍被遮盖。
+		// 在模型响应写回运行日志前删除 http_tok，确认轮换前后的值及已删除值均仍被遮盖。
 		if rt != nil {
 			_ = rt.Secrets().Delete("alpha", "http_tok")
 		}
@@ -531,11 +531,11 @@ endpoints:
 		t.Fatal(err)
 	}
 
-	eventsDir := filepath.Join(home, "bots", "alpha", "events")
+	runlogDir := filepath.Join(home, "bots", "alpha", "runlog")
 	deadline := time.Now().Add(5 * time.Second)
 	var content string
 	for time.Now().Before(deadline) {
-		matches, _ := filepath.Glob(filepath.Join(eventsDir, "*.jsonl"))
+		matches, _ := filepath.Glob(filepath.Join(runlogDir, "*.jsonl"))
 		var b strings.Builder
 		for _, m := range matches {
 			data, _ := os.ReadFile(m)
@@ -548,7 +548,7 @@ endpoints:
 		time.Sleep(25 * time.Millisecond)
 	}
 	if content == "" {
-		t.Fatal("timed out waiting for model_think event log entry")
+		t.Fatal("timed out waiting for model_think run log entry")
 	}
 	mu.Lock()
 	gotOld, gotNew, gotLLM := sawHTTPOld, sawHTTPNew, llmCalled
@@ -558,7 +558,7 @@ endpoints:
 	}
 	for _, secretVal := range []string{llmOld, llmNew, httpOld, httpNew} {
 		if strings.Contains(content, secretVal) {
-			t.Fatalf("event log leaked secret %q: %s", secretVal, content)
+			t.Fatalf("run log leaked secret %q: %s", secretVal, content)
 		}
 	}
 }

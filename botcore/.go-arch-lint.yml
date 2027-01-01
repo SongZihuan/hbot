@@ -20,7 +20,7 @@ components:
       - llm
       - mcp
       - store
-      - eventlog
+      - runlog
   contract:
     in: common/**
 

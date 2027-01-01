@@ -1,4 +1,4 @@
-package eventlog
+package runlog
 
 import (
 	"encoding/base64"

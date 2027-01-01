@@ -1,4 +1,4 @@
-package eventlog_test
+package runlog_test
 
 import (
 	"bytes"
@@ -8,14 +8,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SongZihuan/hbot/botcore/eventlog"
+	"github.com/SongZihuan/hbot/botcore/runlog"
 )
 
 func TestDailyWriterRotatesAcrossMidnight(t *testing.T) {
 	dataDir := t.TempDir()
 	loc := time.FixedZone("CST", 8*3600)
 	now := time.Date(2026, 12, 31, 23, 59, 0, 0, loc)
-	lg, err := eventlog.Open(eventlog.Options{
+	lg, err := runlog.Open(runlog.Options{
 		BotID:      "bot-a",
 		DataDir:    dataDir,
 		RetainDays: 30,
@@ -33,7 +33,7 @@ func TestDailyWriterRotatesAcrossMidnight(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 
-	eventsDir := filepath.Join(dataDir, eventlog.DirName)
+	runlogDir := filepath.Join(dataDir, runlog.DirName)
 	for _, tc := range []struct {
 		file  string
 		event string
@@ -41,7 +41,7 @@ func TestDailyWriterRotatesAcrossMidnight(t *testing.T) {
 		{file: "2026-12-31.jsonl", event: "before"},
 		{file: "2027-01-01.jsonl", event: "after"},
 	} {
-		raw, err := os.ReadFile(filepath.Join(eventsDir, tc.file))
+		raw, err := os.ReadFile(filepath.Join(runlogDir, tc.file))
 		if err != nil {
 			t.Fatalf("read %s: %v", tc.file, err)
 		}
@@ -49,8 +49,8 @@ func TestDailyWriterRotatesAcrossMidnight(t *testing.T) {
 		if err := json.Unmarshal(bytes.TrimSpace(raw), &rec); err != nil {
 			t.Fatalf("decode %s: %v body=%s", tc.file, err, raw)
 		}
-		if rec[eventlog.FieldEvent] != tc.event {
-			t.Fatalf("%s event = %v, want %q", tc.file, rec[eventlog.FieldEvent], tc.event)
+		if rec[runlog.FieldEvent] != tc.event {
+			t.Fatalf("%s event = %v, want %q", tc.file, rec[runlog.FieldEvent], tc.event)
 		}
 	}
 }
@@ -85,18 +85,18 @@ func TestDailyWriterCleansExpiredFilesOnOpenAndRotate(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			dataDir := t.TempDir()
-			eventsDir := filepath.Join(dataDir, eventlog.DirName)
-			if err := os.MkdirAll(eventsDir, 0o700); err != nil {
+			runlogDir := filepath.Join(dataDir, runlog.DirName)
+			if err := os.MkdirAll(runlogDir, 0o700); err != nil {
 				t.Fatal(err)
 			}
 			for _, name := range append(append([]string(nil), tc.expiredFiles...), tc.keepFiles...) {
-				if err := os.WriteFile(filepath.Join(eventsDir, name), []byte("data\n"), 0o600); err != nil {
+				if err := os.WriteFile(filepath.Join(runlogDir, name), []byte("data\n"), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}
 
 			now := tc.now
-			lg, err := eventlog.Open(eventlog.Options{
+			lg, err := runlog.Open(runlog.Options{
 				BotID:      "bot-a",
 				DataDir:    dataDir,
 				RetainDays: tc.retainDays,
@@ -108,12 +108,12 @@ func TestDailyWriterCleansExpiredFilesOnOpenAndRotate(t *testing.T) {
 			t.Cleanup(func() { _ = lg.Close() })
 
 			for _, name := range tc.expiredFiles {
-				if _, err := os.Stat(filepath.Join(eventsDir, name)); !os.IsNotExist(err) {
+				if _, err := os.Stat(filepath.Join(runlogDir, name)); !os.IsNotExist(err) {
 					t.Fatalf("expired file %s should be removed on open, stat err=%v", name, err)
 				}
 			}
 			for _, name := range tc.keepFiles {
-				if _, err := os.Stat(filepath.Join(eventsDir, name)); err != nil {
+				if _, err := os.Stat(filepath.Join(runlogDir, name)); err != nil {
 					t.Fatalf("file %s should stay on open: %v", name, err)
 				}
 			}
@@ -126,7 +126,7 @@ func TestDailyWriterCleansExpiredFilesOnOpenAndRotate(t *testing.T) {
 				t.Fatalf("Close: %v", err)
 			}
 			for _, name := range tc.dropOnRotate {
-				if _, err := os.Stat(filepath.Join(eventsDir, name)); !os.IsNotExist(err) {
+				if _, err := os.Stat(filepath.Join(runlogDir, name)); !os.IsNotExist(err) {
 					t.Fatalf("file %s that expired after rotate should be removed, stat err=%v", name, err)
 				}
 			}

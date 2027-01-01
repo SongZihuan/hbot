@@ -10,17 +10,17 @@ import (
 
 	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
 	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
-	"github.com/SongZihuan/hbot/botcore/eventlog"
+	"github.com/SongZihuan/hbot/botcore/runlog"
 )
 
-// eventLogSink 把 [eventlog.Logger] 适配为 [llmcontract.EventSink]。
-type eventLogSink struct {
-	// lg 是底层事件日志；为空时 Emit 直接返回。
-	lg *eventlog.Logger
+// runLogSink 把 [runlog.Logger] 适配为 [llmcontract.EventSink]。
+type runLogSink struct {
+	// lg 是底层运行日志；为空时 Emit 直接返回。
+	lg *runlog.Logger
 }
 
-// Emit 把运行事件转交给事件日志；日志为空时忽略。
-func (s eventLogSink) Emit(event string, attrs ...slog.Attr) {
+// Emit 把运行事件转交给运行日志；日志为空时忽略。
+func (s runLogSink) Emit(event string, attrs ...slog.Attr) {
 	if s.lg == nil {
 		return
 	}
@@ -71,7 +71,7 @@ func (r *runner) currentRound() string {
 
 // roundAttr 构造 round_id 字段；空编号时仍写出空串，便于查询侧统一处理。
 func (r *runner) roundAttr() slog.Attr {
-	return slog.String(eventlog.FieldRoundID, r.currentRound())
+	return slog.String(runlog.FieldRoundID, r.currentRound())
 }
 
 // emitThink 记录模型思考全文、推理内容、用量与耗时。
@@ -79,40 +79,40 @@ func (r *runner) emitThink(resp *llmcontract.ThinkResponse, started time.Time) {
 	if resp == nil {
 		return
 	}
-	r.emit(eventlog.EventModelThink,
+	r.emit(runlog.EventModelThink,
 		r.roundAttr(),
-		slog.String(eventlog.FieldContent, resp.Content),
-		slog.String(eventlog.FieldReasoning, resp.Reasoning),
+		slog.String(runlog.FieldContent, resp.Content),
+		slog.String(runlog.FieldReasoning, resp.Reasoning),
 	)
 	total := resp.Usage.TotalTokens
 	if total == 0 {
 		total = resp.Usage.InputTokens + resp.Usage.OutputTokens
 	}
-	r.emit(eventlog.EventModelUsage,
+	r.emit(runlog.EventModelUsage,
 		r.roundAttr(),
-		slog.Int(eventlog.FieldInputTokens, resp.Usage.InputTokens),
-		slog.Int(eventlog.FieldOutputTokens, resp.Usage.OutputTokens),
-		slog.Int(eventlog.FieldTotalTokens, total),
-		slog.Int64(eventlog.FieldDurationMS, time.Since(started).Milliseconds()),
+		slog.Int(runlog.FieldInputTokens, resp.Usage.InputTokens),
+		slog.Int(runlog.FieldOutputTokens, resp.Usage.OutputTokens),
+		slog.Int(runlog.FieldTotalTokens, total),
+		slog.Int64(runlog.FieldDurationMS, time.Since(started).Milliseconds()),
 	)
 }
 
 // emitToolCall 记录模型给出的工具名与完整参数。
 func (r *runner) emitToolCall(call llmcontract.ToolCall) {
-	r.emit(eventlog.EventToolCall,
+	r.emit(runlog.EventToolCall,
 		r.roundAttr(),
-		slog.String(eventlog.FieldToolCallID, call.ID),
-		slog.String(eventlog.FieldToolName, call.Name),
-		slog.String(eventlog.FieldArguments, string(call.Arguments)),
+		slog.String(runlog.FieldToolCallID, call.ID),
+		slog.String(runlog.FieldToolName, call.Name),
+		slog.String(runlog.FieldArguments, string(call.Arguments)),
 	)
 }
 
 // emitToolStart 记录工具真正开始执行；被跳过的调用不写这条事件。
 func (r *runner) emitToolStart(call llmcontract.ToolCall) {
-	r.emit(eventlog.EventToolStart,
+	r.emit(runlog.EventToolStart,
 		r.roundAttr(),
-		slog.String(eventlog.FieldToolCallID, call.ID),
-		slog.String(eventlog.FieldToolName, call.Name),
+		slog.String(runlog.FieldToolCallID, call.ID),
+		slog.String(runlog.FieldToolName, call.Name),
 	)
 }
 
@@ -120,16 +120,16 @@ func (r *runner) emitToolStart(call llmcontract.ToolCall) {
 func (r *runner) emitToolDone(call llmcontract.ToolCall, res llmcontract.ToolResult, started time.Time) {
 	attrs := []slog.Attr{
 		r.roundAttr(),
-		slog.String(eventlog.FieldToolCallID, call.ID),
-		slog.String(eventlog.FieldToolName, call.Name),
-		slog.Int64(eventlog.FieldDurationMS, time.Since(started).Milliseconds()),
+		slog.String(runlog.FieldToolCallID, call.ID),
+		slog.String(runlog.FieldToolName, call.Name),
+		slog.Int64(runlog.FieldDurationMS, time.Since(started).Milliseconds()),
 	}
 	if jobID := backgroundJobID(res); jobID != "" {
 		bg := append([]slog.Attr{}, attrs...)
-		bg = append(bg, slog.String(eventlog.FieldJobID, jobID), slog.String(eventlog.FieldStatus, "running"))
-		r.emit(eventlog.EventToolBackground, bg...)
+		bg = append(bg, slog.String(runlog.FieldJobID, jobID), slog.String(runlog.FieldStatus, "running"))
+		r.emit(runlog.EventToolBackground, bg...)
 	}
-	r.emit(eventlog.EventToolEnd, attrs...)
+	r.emit(runlog.EventToolEnd, attrs...)
 	r.emitToolResult(call, res)
 }
 
@@ -137,14 +137,14 @@ func (r *runner) emitToolDone(call llmcontract.ToolCall, res llmcontract.ToolRes
 func (r *runner) emitToolResult(call llmcontract.ToolCall, res llmcontract.ToolResult) {
 	resultAttrs := []slog.Attr{
 		r.roundAttr(),
-		slog.String(eventlog.FieldToolCallID, call.ID),
-		slog.String(eventlog.FieldToolName, call.Name),
-		slog.String(eventlog.FieldResult, res.Content),
+		slog.String(runlog.FieldToolCallID, call.ID),
+		slog.String(runlog.FieldToolName, call.Name),
+		slog.String(runlog.FieldResult, res.Content),
 	}
 	if res.IsError {
-		resultAttrs = append(resultAttrs, slog.String(eventlog.FieldError, eventTruncateUTF8(res.Content, eventlog.MaxPayloadBytes)))
+		resultAttrs = append(resultAttrs, slog.String(runlog.FieldError, eventTruncateUTF8(res.Content, runlog.MaxPayloadBytes)))
 	}
-	r.emit(eventlog.EventToolResult, resultAttrs...)
+	r.emit(runlog.EventToolResult, resultAttrs...)
 }
 
 // eventTruncateUTF8 按 UTF-8 字符边界截断事件载荷；maxBytes <=0 或未超长时原样返回。
@@ -178,16 +178,16 @@ func backgroundJobID(res llmcontract.ToolResult) string {
 
 // emitCompact 记录一次成功写入的上下文压缩摘要。
 func (r *runner) emitCompact(summary string) {
-	r.emit(eventlog.EventContextCompact, slog.String(eventlog.FieldSummary, summary))
+	r.emit(runlog.EventContextCompact, slog.String(runlog.FieldSummary, summary))
 }
 
 // emitTodo 记录待办进入或离开队列。
 func (r *runner) emitTodo(event string, item storecontract.TodoItem) {
 	r.emit(event,
 		r.roundAttr(),
-		slog.String(eventlog.FieldTodoID, item.ID),
-		slog.String(eventlog.FieldStatus, string(item.Status)),
-		slog.String(eventlog.FieldContent, item.Title),
+		slog.String(runlog.FieldTodoID, item.ID),
+		slog.String(runlog.FieldStatus, string(item.Status)),
+		slog.String(runlog.FieldContent, item.Title),
 	)
 }
 
@@ -209,7 +209,7 @@ func (r *runner) notePendingTodos(items []storecontract.TodoItem) {
 			continue
 		}
 		r.todoSeen[item.ID] = struct{}{}
-		r.emitTodo(eventlog.EventTodoIn, item)
+		r.emitTodo(runlog.EventTodoIn, item)
 	}
 }
 
@@ -217,11 +217,11 @@ func (r *runner) notePendingTodos(items []storecontract.TodoItem) {
 func (r *runner) emitCron(event string, entry storecontract.CronEntry) {
 	r.emit(event,
 		r.roundAttr(),
-		slog.String(eventlog.FieldCronID, entry.ID),
-		slog.String(eventlog.FieldTodoID, entry.TodoID),
-		slog.String(eventlog.FieldStatus, string(entry.Status)),
-		slog.String(eventlog.FieldFireAt, entry.FireAt.UTC().Format(time.RFC3339Nano)),
-		slog.String(eventlog.FieldContent, entry.Reason),
+		slog.String(runlog.FieldCronID, entry.ID),
+		slog.String(runlog.FieldTodoID, entry.TodoID),
+		slog.String(runlog.FieldStatus, string(entry.Status)),
+		slog.String(runlog.FieldFireAt, entry.FireAt.UTC().Format(time.RFC3339Nano)),
+		slog.String(runlog.FieldContent, entry.Reason),
 	)
 }
 
@@ -230,19 +230,19 @@ func (r *runner) emitUrgent(skipped []string) {
 	if skipped == nil {
 		skipped = []string{}
 	}
-	r.emit(eventlog.EventUrgentInterrupt,
+	r.emit(runlog.EventUrgentInterrupt,
 		r.roundAttr(),
-		slog.Any(eventlog.FieldSkippedToolCallIDs, skipped),
+		slog.Any(runlog.FieldSkippedToolCallIDs, skipped),
 	)
 }
 
 // emitJob 记录后台任务状态变化。
 func (r *runner) emitJob(j storecontract.Job) {
-	r.emit(eventlog.EventJobStatus,
+	r.emit(runlog.EventJobStatus,
 		r.roundAttr(),
-		slog.String(eventlog.FieldJobID, j.ID),
-		slog.String(eventlog.FieldToolCallID, j.ToolCallID),
-		slog.String(eventlog.FieldToolName, j.ToolName),
-		slog.String(eventlog.FieldStatus, string(j.Status)),
+		slog.String(runlog.FieldJobID, j.ID),
+		slog.String(runlog.FieldToolCallID, j.ToolCallID),
+		slog.String(runlog.FieldToolName, j.ToolName),
+		slog.String(runlog.FieldStatus, string(j.Status)),
 	)
 }

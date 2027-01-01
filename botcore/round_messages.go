@@ -5,7 +5,7 @@ import (
 	"strings"
 
 	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
-	"github.com/SongZihuan/hbot/botcore/eventlog"
+	"github.com/SongZihuan/hbot/botcore/runlog"
 )
 
 // emitSystemPrompt 在系统提示词相对上次记录发生变化时写入全文。
@@ -14,7 +14,7 @@ func (r *runner) emitSystemPrompt(system string) {
 		return
 	}
 	r.lastSystem = system
-	r.emit(eventlog.EventSystemPrompt, r.roundAttr(), slog.String(eventlog.FieldContent, system))
+	r.emit(runlog.EventSystemPrompt, r.roundAttr(), slog.String(runlog.FieldContent, system))
 }
 
 // emitRoundMessages 记录本轮新增消息与组装上下文所用的消息编号。
@@ -22,10 +22,10 @@ func (r *runner) emitSystemPrompt(system string) {
 // 这里只计算增量，不推进游标；游标要等本轮思考成功落盘后再提交，避免失败重试丢掉消息。
 func (r *runner) emitRoundMessages(msgs []llmcontract.Message) {
 	added, ids := r.collectRoundMessages(msgs)
-	r.emit(eventlog.EventRoundMessages,
+	r.emit(runlog.EventRoundMessages,
 		r.roundAttr(),
-		slog.Any(eventlog.FieldMessages, added),
-		slog.Any(eventlog.FieldMessageIDs, ids),
+		slog.Any(runlog.FieldMessages, added),
+		slog.Any(runlog.FieldMessageIDs, ids),
 	)
 }
 

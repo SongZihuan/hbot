@@ -57,7 +57,7 @@ linters:
             - "**/memory/**/*.go"
             - "**/llm/**/*.go"
             - "**/store/**/*.go"
-            - "**/eventlog/**/*.go"
+            - "**/runlog/**/*.go"
             - "**/common/**/*.go"
           deny:
             - pkg: "github.com/SongZihuan/hbot/contract"
