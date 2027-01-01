@@ -67,11 +67,6 @@ func Init(homeOverride, configOverride string, force bool) (string, error) {
 	return configPath, nil
 }
 
-// Validate loads and validates configuration without starting any bot.
-func Validate(homeOverride, configOverride string) (*config.Config, error) {
-	return config.Load(homeOverride, configOverride)
-}
-
 // OpenSecretStore loads or initializes keys and opens <homeDir>/data/secret.db.
 func OpenSecretStore(homeDir string) (*secret.Service, error) {
 	masterKey, privKey, err := config.EnsureSecretKeys(homeDir)
@@ -330,65 +325,4 @@ func RunWithOptions(ctx context.Context, opts RunOptions) error {
 	}
 	<-ctx.Done()
 	return a.Stop()
-}
-
-// SecretSet stores a credential in secret.db for (botID, scope).
-func SecretSet(homeOverride, configOverride, botID, scope, value string) error {
-	homeDir, _, err := config.ResolvePaths(homeOverride, configOverride)
-	if err != nil {
-		return err
-	}
-	s, err := OpenSecretStore(homeDir)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = s.Close() }()
-	return s.Set(botID, scope, value)
-}
-
-// SecretList lists credential scope names stored for botID.
-func SecretList(homeOverride, configOverride, botID string) ([]string, error) {
-	homeDir, _, err := config.ResolvePaths(homeOverride, configOverride)
-	if err != nil {
-		return nil, err
-	}
-	s, err := OpenSecretStore(homeDir)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = s.Close() }()
-	return s.ListNames(botID), nil
-}
-
-// SecretDelete removes a credential from secret.db.
-func SecretDelete(homeOverride, configOverride, botID, scope string) error {
-	homeDir, _, err := config.ResolvePaths(homeOverride, configOverride)
-	if err != nil {
-		return err
-	}
-	s, err := OpenSecretStore(homeDir)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = s.Close() }()
-	return s.Delete(botID, scope)
-}
-
-// ExportBundle exports a bot's light state bundle to outPath.
-func ExportBundle(homeOverride, configOverride, botID, outPath string) error {
-	cfg, err := config.Load(homeOverride, configOverride)
-	if err != nil {
-		return err
-	}
-	return bots.ExportBundle(cfg.BotDir(botID), outPath)
-}
-
-// ImportBundle imports a bot's light state bundle from inPath.
-func ImportBundle(homeOverride, configOverride, botID, inPath string) error {
-	homeDir, _, err := config.ResolvePaths(homeOverride, configOverride)
-	if err != nil {
-		return err
-	}
-	target := (&config.Config{HomeDir: homeDir}).BotDir(botID)
-	return bots.ImportBundle(inPath, target)
 }

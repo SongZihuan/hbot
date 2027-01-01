@@ -7,7 +7,6 @@ require (
 	github.com/SongZihuan/hbot/irc v0.0.0
 	github.com/SongZihuan/hbot/secret v0.0.0
 	github.com/SongZihuan/hbot/telegram v0.0.0
-	github.com/ergochat/irc-go v0.7.0
 	github.com/gofrs/flock v0.12.1
 	github.com/kardianos/service v1.3.0
 	github.com/knadh/koanf/parsers/yaml v1.1.1
@@ -24,6 +23,7 @@ require (
 	github.com/buger/jsonparser v1.1.2 // indirect
 	github.com/coder/websocket v1.8.16 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
+	github.com/ergochat/irc-go v0.7.0 // indirect
 	github.com/fsnotify/fsnotify v1.9.0 // indirect
 	github.com/go-logr/logr v1.4.2 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect

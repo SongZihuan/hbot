@@ -15,25 +15,8 @@ import (
 // bundleTopEntries 列出轻状态包导出/导入白名单。
 var bundleTopEntries = []string{"manifest.json", "state.db", "memory"}
 
-// ExportBundle packs a bot's light state bundle into outTarGz.
-// Runtime lock files, SQLite WAL sidecars, and secret credentials are excluded.
-func ExportBundle(botDir, outTarGz string) error {
-	if err := os.MkdirAll(filepath.Dir(outTarGz), 0o700); err != nil {
-		return fmt.Errorf("bots: create output dir: %w", err)
-	}
-	outFile, err := os.OpenFile(outTarGz, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
-	if err != nil {
-		return fmt.Errorf("bots: create bundle: %w", err)
-	}
-	exportErr := ExportBundleToWriter(botDir, outFile)
-	closeErr := outFile.Close()
-	if exportErr != nil {
-		return exportErr
-	}
-	return closeErr
-}
-
 // ExportBundleToWriter streams a bot's light state bundle (.tar.gz) to w.
+// Runtime lock files, SQLite WAL sidecars, and secret credentials are excluded.
 func ExportBundleToWriter(botDir string, w io.Writer) error {
 	if _, err := os.Stat(botDir); err != nil {
 		return fmt.Errorf("bots: stat bot dir: %w", err)
@@ -108,16 +91,6 @@ func ExportBundleToWriter(botDir string, w io.Writer) error {
 		return closeTW
 	}
 	return closeGW
-}
-
-// ImportBundle extracts a light state bundle archive from inTarGz into botDir.
-func ImportBundle(inTarGz, botDir string) error {
-	f, err := os.Open(inTarGz)
-	if err != nil {
-		return fmt.Errorf("bots: open bundle: %w", err)
-	}
-	defer func() { _ = f.Close() }()
-	return ImportBundleFromReader(f, botDir)
 }
 
 // ImportBundleFromReader extracts a streamed .tar.gz light state bundle into botDir,

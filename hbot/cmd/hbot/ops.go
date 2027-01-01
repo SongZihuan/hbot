@@ -9,31 +9,11 @@ import (
 
 	clientcfg "github.com/SongZihuan/hbot/hbot/internal/client/config"
 	clientops "github.com/SongZihuan/hbot/hbot/internal/client/ops"
-	"github.com/SongZihuan/hbot/hbot/internal/server/app"
 	"github.com/spf13/cobra"
 )
 
-func newOpsCmd(homeOverride, configOverride *string) *cobra.Command {
+func newOpsCmd() *cobra.Command {
 	var opsURLFlag, opsTokenFlag, clientConfigFlag string
-	var forceLocal bool
-
-	resolveRemote := func() (*clientops.Client, bool, error) {
-		if forceLocal {
-			return nil, false, nil
-		}
-		_, urlStr, tok, err := clientcfg.ResolveOps(clientConfigFlag, opsURLFlag, opsTokenFlag)
-		if err != nil {
-			return nil, false, err
-		}
-		if urlStr == "" {
-			return nil, false, nil
-		}
-		cli, err := clientops.New(urlStr, tok, 0)
-		if err != nil {
-			return nil, false, err
-		}
-		return cli, true, nil
-	}
 
 	requireRemote := func() (*clientops.Client, error) {
 		_, urlStr, tok, err := clientcfg.ResolveOps(clientConfigFlag, opsURLFlag, opsTokenFlag)
@@ -48,14 +28,13 @@ func newOpsCmd(homeOverride, configOverride *string) *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "ops",
-		Short: "Local offline or remote HTTP operations and bot state management",
+		Short: "Remote HTTP operations and bot state management",
 		Args:  cobra.NoArgs,
 		RunE:  func(c *cobra.Command, _ []string) error { return c.Help() },
 	}
 	cmd.PersistentFlags().StringVar(&opsURLFlag, "url", "", "Remote Ops server URL (overrides HBOT_OPS_URL / client.yaml)")
 	cmd.PersistentFlags().StringVar(&opsTokenFlag, "token", "", "Remote Ops admin token (overrides HBOT_OPS_TOKEN / client.yaml)")
 	cmd.PersistentFlags().StringVar(&clientConfigFlag, "client-config", "", "Path to client.yaml (default ~/.hbot/client.yaml)")
-	cmd.PersistentFlags().BoolVar(&forceLocal, "local", false, "Force local offline file mode even if client.yaml is configured")
 
 	var pairCode, pairLabel string
 	pairCmd := &cobra.Command{
@@ -128,13 +107,13 @@ func newOpsCmd(homeOverride, configOverride *string) *cobra.Command {
 	}
 	logsCmd.Flags().IntVarP(&logLines, "lines", "n", 50, "Number of trailing log lines to show")
 
-	botCmd := newOpsBotCmd(homeOverride, configOverride, resolveRemote, requireRemote)
+	botCmd := newOpsBotCmd(requireRemote)
 
-	secretCmd := &cobra.Command{Use: "secret", Short: "Manage isolated credentials in secret store"}
+	secretCmd := &cobra.Command{Use: "secret", Short: "Manage isolated credentials in remote secret store"}
 	var secretRestart bool
 	secretSetCmd := &cobra.Command{
 		Use:   "set <bot_id> <scope>",
-		Short: "Store a credential read from stdin (sealed with X25519 when remote)",
+		Short: "Store a credential read from stdin sealed with X25519",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(c *cobra.Command, args []string) error {
 			data, err := io.ReadAll(bufio.NewReader(c.InOrStdin()))
@@ -145,30 +124,18 @@ func newOpsCmd(homeOverride, configOverride *string) *cobra.Command {
 			if val == "" {
 				return fmt.Errorf("empty secret on stdin")
 			}
-			cli, remote, err := resolveRemote()
+			cli, err := requireRemote()
 			if err != nil {
 				return err
 			}
-			if remote {
-				if err := cli.SetSecret(c.Context(), args[0], args[1], val); err != nil {
-					return err
-				}
-				if _, err = fmt.Fprintf(c.OutOrStdout(), "stored remote secret %s/%s\n", args[0], args[1]); err != nil {
-					return err
-				}
-			} else {
-				if err := app.SecretSet(*homeOverride, *configOverride, args[0], args[1], val); err != nil {
-					return err
-				}
-				if _, err = fmt.Fprintf(c.OutOrStdout(), "stored secret %s/%s\n", args[0], args[1]); err != nil {
-					return err
-				}
+			if err := cli.SetSecret(c.Context(), args[0], args[1], val); err != nil {
+				return err
+			}
+			if _, err = fmt.Fprintf(c.OutOrStdout(), "stored remote secret %s/%s\n", args[0], args[1]); err != nil {
+				return err
 			}
 			if !secretRestart {
 				return nil
-			}
-			if !remote {
-				return fmt.Errorf("secret stored; --restart requires remote Ops")
 			}
 			if err := cli.RestartBot(c.Context(), args[0]); err != nil {
 				return err
@@ -177,7 +144,7 @@ func newOpsCmd(homeOverride, configOverride *string) *cobra.Command {
 			return err
 		},
 	}
-	secretSetCmd.Flags().BoolVar(&secretRestart, "restart", false, "Restart the bot after storing the secret (remote Ops)")
+	secretSetCmd.Flags().BoolVar(&secretRestart, "restart", false, "Restart the bot after storing the secret")
 	secretCmd.AddCommand(
 		secretSetCmd,
 		&cobra.Command{
@@ -185,16 +152,11 @@ func newOpsCmd(homeOverride, configOverride *string) *cobra.Command {
 			Short: "List stored credential scopes (names only)",
 			Args:  cobra.ExactArgs(1),
 			RunE: func(c *cobra.Command, args []string) error {
-				cli, remote, err := resolveRemote()
+				cli, err := requireRemote()
 				if err != nil {
 					return err
 				}
-				var scopes []string
-				if remote {
-					scopes, err = cli.ListSecrets(c.Context(), args[0])
-				} else {
-					scopes, err = app.SecretList(*homeOverride, *configOverride, args[0])
-				}
+				scopes, err := cli.ListSecrets(c.Context(), args[0])
 				if err != nil {
 					return err
 				}
@@ -209,14 +171,11 @@ func newOpsCmd(homeOverride, configOverride *string) *cobra.Command {
 			Short: "Delete a stored credential",
 			Args:  cobra.ExactArgs(2),
 			RunE: func(c *cobra.Command, args []string) error {
-				cli, remote, err := resolveRemote()
+				cli, err := requireRemote()
 				if err != nil {
 					return err
 				}
-				if remote {
-					return cli.DeleteSecret(c.Context(), args[0], args[1])
-				}
-				return app.SecretDelete(*homeOverride, *configOverride, args[0], args[1])
+				return cli.DeleteSecret(c.Context(), args[0], args[1])
 			},
 		},
 	)
@@ -228,14 +187,11 @@ func newOpsCmd(homeOverride, configOverride *string) *cobra.Command {
 			Short: "Export a bot light state bundle",
 			Args:  cobra.ExactArgs(2),
 			RunE: func(c *cobra.Command, args []string) error {
-				cli, remote, err := resolveRemote()
+				cli, err := requireRemote()
 				if err != nil {
 					return err
 				}
-				if remote {
-					return cli.ExportBundle(c.Context(), args[0], args[1])
-				}
-				return app.ExportBundle(*homeOverride, *configOverride, args[0], args[1])
+				return cli.ExportBundle(c.Context(), args[0], args[1])
 			},
 		},
 		&cobra.Command{
@@ -243,14 +199,11 @@ func newOpsCmd(homeOverride, configOverride *string) *cobra.Command {
 			Short: "Import a bot light state bundle",
 			Args:  cobra.ExactArgs(2),
 			RunE: func(c *cobra.Command, args []string) error {
-				cli, remote, err := resolveRemote()
+				cli, err := requireRemote()
 				if err != nil {
 					return err
 				}
-				if remote {
-					return cli.ImportBundle(c.Context(), args[0], args[1])
-				}
-				return app.ImportBundle(*homeOverride, *configOverride, args[0], args[1])
+				return cli.ImportBundle(c.Context(), args[0], args[1])
 			},
 		},
 	)

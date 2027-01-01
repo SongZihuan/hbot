@@ -26,11 +26,8 @@ func run(cmd *cobra.Command, args []string) int {
 	return 0
 }
 
-// newRootCmd 组装 hbot 根命令及其 server、ops、chat、version 子命令。
+// newRootCmd 组装 hbot 根命令及其 server、ops、version 子命令。
 func newRootCmd() *cobra.Command {
-	var homeDir string
-	var configPath string
-
 	root := &cobra.Command{
 		Use:   "hbot",
 		Short: "Minimal open-source digital employee runtime and control plane",
@@ -39,8 +36,6 @@ func newRootCmd() *cobra.Command {
 		// 当前子命令都没有自己的 PersistentPreRun；若以后新增，cobra 默认只执行最近的一个钩子。
 		PersistentPreRun: silenceUsageAfterFlagParse,
 	}
-	root.PersistentFlags().StringVar(&homeDir, "home", "", "HBot home directory (default ~/.hbot)")
-	root.PersistentFlags().StringVar(&configPath, "config", "", "Path to config.yaml")
 
 	versionCmd := &cobra.Command{
 		Use:   "version",
@@ -50,7 +45,7 @@ func newRootCmd() *cobra.Command {
 		},
 	}
 
-	root.AddCommand(newServerCmd(&homeDir, &configPath), newOpsCmd(&homeDir, &configPath), newChatCmd(), versionCmd)
+	root.AddCommand(newServerCmd(), newOpsCmd(), versionCmd)
 	silenceCommandErrors(root)
 	return root
 }
