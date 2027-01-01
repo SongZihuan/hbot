@@ -1,4 +1,4 @@
-package engine
+package job
 
 import (
 	"context"
@@ -9,8 +9,8 @@ import (
 	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
 )
 
-// memJobStore 是基于内存的 [storecontract.JobStore] 默认回退实现，供未提供 SQLite [storecontract.JobStore] 的测试或自定义存储使用。
-type memJobStore struct {
+// MemStore 是基于内存的 [storecontract.JobStore] 默认回退实现，供未提供 SQLite [storecontract.JobStore] 的测试或自定义存储使用。
+type MemStore struct {
 	// todo 是用于投递后台任务完成与中断事件的统一待办队列端口。
 	todo storecontract.TodoStore
 	// mu 保护 nextSeq、jobs 与 order。
@@ -23,16 +23,16 @@ type memJobStore struct {
 	order []string
 }
 
-// newMemJobStore 构造内存版 [storecontract.JobStore]。
-func newMemJobStore(todo storecontract.TodoStore) *memJobStore {
-	return &memJobStore{
+// NewMemStore 构造内存版 [storecontract.JobStore]。
+func NewMemStore(todo storecontract.TodoStore) *MemStore {
+	return &MemStore{
 		todo: todo,
 		jobs: make(map[string]storecontract.Job),
 	}
 }
 
 // CreateJob 在内存中创建一条 [storecontract.JobRunning] 记录。
-func (s *memJobStore) CreateJob(_ context.Context, in storecontract.JobCreateInput) (storecontract.Job, error) {
+func (s *MemStore) CreateJob(_ context.Context, in storecontract.JobCreateInput) (storecontract.Job, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := in.Now
@@ -59,7 +59,7 @@ func (s *memJobStore) CreateJob(_ context.Context, in storecontract.JobCreateInp
 }
 
 // GetJob 按 ID 查询单条后台任务。
-func (s *memJobStore) GetJob(_ context.Context, id string) (storecontract.Job, error) {
+func (s *MemStore) GetJob(_ context.Context, id string) (storecontract.Job, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	job, ok := s.jobs[id]
@@ -70,7 +70,7 @@ func (s *memJobStore) GetJob(_ context.Context, id string) (storecontract.Job, e
 }
 
 // ListJobs 按创建顺序返回后台任务；status 为空时返回全部状态。
-func (s *memJobStore) ListJobs(_ context.Context, status storecontract.JobStatus) ([]storecontract.Job, error) {
+func (s *MemStore) ListJobs(_ context.Context, status storecontract.JobStatus) ([]storecontract.Job, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var out []storecontract.Job
@@ -84,7 +84,7 @@ func (s *memJobStore) ListJobs(_ context.Context, status storecontract.JobStatus
 }
 
 // CompleteJob 将运行中任务更新为终态，并在指定 Todo 时写入统一待办队列。
-func (s *memJobStore) CompleteJob(ctx context.Context, in storecontract.JobCompleteInput) (storecontract.Job, bool, error) {
+func (s *MemStore) CompleteJob(ctx context.Context, in storecontract.JobCompleteInput) (storecontract.Job, bool, error) {
 	s.mu.Lock()
 	job, ok := s.jobs[in.ID]
 	if !ok {
@@ -125,7 +125,7 @@ func (s *memJobStore) CompleteJob(ctx context.Context, in storecontract.JobCompl
 }
 
 // InterruptRunningJobs 把全部运行中任务标记为 [storecontract.JobInterrupted] 并写入中断待办事件。
-func (s *memJobStore) InterruptRunningJobs(ctx context.Context, now time.Time) ([]storecontract.Job, int, error) {
+func (s *MemStore) InterruptRunningJobs(ctx context.Context, now time.Time) ([]storecontract.Job, int, error) {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}

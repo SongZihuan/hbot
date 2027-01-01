@@ -14,6 +14,7 @@ import (
 	mcpcontract "github.com/SongZihuan/hbot/botcore/common/mcp"
 	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
 	"github.com/SongZihuan/hbot/botcore/cron"
+	"github.com/SongZihuan/hbot/botcore/job"
 	"github.com/SongZihuan/hbot/botcore/memory"
 	"github.com/SongZihuan/hbot/botcore/timeline"
 	"github.com/SongZihuan/hbot/botcore/todo"
@@ -95,7 +96,7 @@ type Engine struct {
 	// todo 是内聚的统一待办队列服务，同时实现内置 todo__* 工具集。
 	todo *todo.Service
 	// jobs 是内聚的后台任务管理器，同时实现内置 job__* 工具集。
-	jobs *jobManager
+	jobs *job.Manager
 	// cron 是内聚的定时唤醒调度器，同时实现内置 cron__* 工具集。
 	cron *cron.Manager
 	// timeline 是内聚的时间线与上下文管理器。
@@ -174,11 +175,11 @@ func New(deps Deps) (*Engine, error) {
 		wakeCh:            make(chan struct{}, 1),
 	}
 	sink := roundEventSink{eng: eng}
-	jobMgr := newJobManager(resolveJobStore(deps), jobOptions{
-		maxJobs: cfg.MaxBackgroundJobs,
-		wakeCh:  domainWakeCh,
-		events:  sink,
-		logger:  logger,
+	jobMgr := job.New(resolveJobStore(deps), job.Options{
+		MaxJobs: cfg.MaxBackgroundJobs,
+		WakeCh:  domainWakeCh,
+		Events:  sink,
+		Logger:  logger,
 	})
 	cronMgr := cron.New(resolveCronStore(deps), cron.Options{
 		CancelTimeout: cfg.ActionTimeout,
@@ -258,7 +259,7 @@ func resolveJobStore(deps Deps) storecontract.JobStore {
 	if js, ok := deps.Todo.(storecontract.JobStore); ok {
 		return js
 	}
-	return newMemJobStore(deps.Todo)
+	return job.NewMemStore(deps.Todo)
 }
 
 // resolveCronStore 选定定时唤醒持久化存储：优先使用显式依赖，其次复用实现接口的 Todo，最后回退内存实现。
