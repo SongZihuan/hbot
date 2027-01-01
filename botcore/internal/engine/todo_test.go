@@ -8,7 +8,7 @@ import (
 	"time"
 
 	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
-	mcpcontract "github.com/SongZihuan/hbot/botcore/common/mcp"
+	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
 )
 
 func TestTodoServiceLifecycleAndTools(t *testing.T) {
@@ -17,13 +17,13 @@ func TestTodoServiceLifecycleAndTools(t *testing.T) {
 	svc := newTodoService(st, nil)
 
 	// 外部观察入队与幂等去重。
-	item1, newly1, err := svc.enqueueObservation(ctx, mcpcontract.Observation{
+	item1, newly1, err := svc.enqueueObservation(ctx, storecontract.ObservationRecord{
 		EndpointID: "im", EventID: "e1", EventName: "msg.received", Text: "hello",
 	})
-	if err != nil || !newly1 || item1.ID == "" || item1.Status != TodoPending {
+	if err != nil || !newly1 || item1.ID == "" || item1.Status != storecontract.TodoPending {
 		t.Fatalf("enqueue 1: item=%+v newly=%v err=%v", item1, newly1, err)
 	}
-	if _, newlyDup, err := svc.enqueueObservation(ctx, mcpcontract.Observation{
+	if _, newlyDup, err := svc.enqueueObservation(ctx, storecontract.ObservationRecord{
 		EndpointID: "im", EventID: "e1", EventName: "msg.received", Text: "dup",
 	}); err != nil || newlyDup {
 		t.Fatalf("expected duplicate ignored, newly=%v err=%v", newlyDup, err)
@@ -47,7 +47,7 @@ func TestTodoServiceLifecycleAndTools(t *testing.T) {
 	if err != nil || res.IsError {
 		t.Fatalf("todo__create failed: %+v err=%v", res, err)
 	}
-	var created TodoItem
+	var created storecontract.TodoItem
 	if err := json.Unmarshal([]byte(res.Content), &created); err != nil {
 		t.Fatalf("decode created: %v", err)
 	}
@@ -88,12 +88,12 @@ func TestTodoCompleteAndAbandonCancelLinkedCronsOnly(t *testing.T) {
 	svc := newTodoService(st, nil)
 	svc.setCron(cronMgr)
 
-	tDone, _ := st.CreateTodo(ctx, TodoCreateInput{ID: "T1", Title: "done task"})
-	tAbandon, _ := st.CreateTodo(ctx, TodoCreateInput{ID: "T2", Title: "abandon task"})
+	tDone, _ := st.CreateTodo(ctx, storecontract.TodoCreateInput{ID: "T1", Title: "done task"})
+	tAbandon, _ := st.CreateTodo(ctx, storecontract.TodoCreateInput{ID: "T2", Title: "abandon task"})
 	future := time.Now().UTC().Add(time.Hour)
-	_, _ = cronStore.ScheduleCron(ctx, CronScheduleInput{ID: "defer-todo-T1", FireAt: future, Reason: "defer T1", TodoID: tDone.ID})
-	_, _ = cronStore.ScheduleCron(ctx, CronScheduleInput{ID: "linked-T2", FireAt: future, Reason: "linked T2", TodoID: tAbandon.ID})
-	_, _ = cronStore.ScheduleCron(ctx, CronScheduleInput{ID: "independent", FireAt: future, Reason: "keep me"})
+	_, _ = cronStore.ScheduleCron(ctx, storecontract.CronScheduleInput{ID: "defer-todo-T1", FireAt: future, Reason: "defer T1", TodoID: tDone.ID})
+	_, _ = cronStore.ScheduleCron(ctx, storecontract.CronScheduleInput{ID: "linked-T2", FireAt: future, Reason: "linked T2", TodoID: tAbandon.ID})
+	_, _ = cronStore.ScheduleCron(ctx, storecontract.CronScheduleInput{ID: "independent", FireAt: future, Reason: "keep me"})
 
 	res, _ := svc.Call(ctx, llmcontract.ToolCall{ID: "c1", Name: ToolTodoComplete, Arguments: json.RawMessage(`{"id":"T1"}`)})
 	if res.IsError {
@@ -103,7 +103,7 @@ func TestTodoCompleteAndAbandonCancelLinkedCronsOnly(t *testing.T) {
 	if res.IsError {
 		t.Fatalf("todo__abandon: %+v", res)
 	}
-	pending, _ := cronStore.ListCrons(ctx, CronPending)
+	pending, _ := cronStore.ListCrons(ctx, storecontract.CronPending)
 	if len(pending) != 1 || pending[0].ID != "independent" {
 		t.Fatalf("expected only independent cron pending, got %+v", pending)
 	}

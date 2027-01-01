@@ -1,6 +1,10 @@
 package engine
 
-import "context"
+import (
+	"context"
+
+	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
+)
 
 // recoverFailedFinish 处理终态落盘失败。
 //
@@ -9,7 +13,7 @@ import "context"
 // 若此时是后台超时落盘失败且工作协程已经结束，则改用协程的真实结果补写一次。
 func (m *jobManager) recoverFailedFinish(in jobFinishInput) {
 	stored, getErr := m.store.GetJob(context.Background(), in.handle.job.ID)
-	terminal := getErr == nil && stored.Status != JobRunning
+	terminal := getErr == nil && stored.Status != storecontract.JobRunning
 	if terminal {
 		m.noteJobFinished(stored)
 	}
@@ -20,7 +24,7 @@ func (m *jobManager) recoverFailedFinish(in jobFinishInput) {
 		return
 	}
 	var retry *jobFinishInput
-	if in.status == JobTimedOut && in.handle.workerResult != nil {
+	if in.status == storecontract.JobTimedOut && in.handle.workerResult != nil {
 		r := *in.handle.workerResult
 		retry = &r
 	}

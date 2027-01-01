@@ -8,23 +8,23 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/SongZihuan/hbot/botcore/internal/engine"
+	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
 )
 
 // jobSource 是后台任务事件写入统一待办队列时的 source 标识。
 const jobSource = "job"
 
-// CreateJob 在事务内生成递增 J<n> 编号并持久化一条 [engine.JobRunning] 记录。
-func (s *Store) CreateJob(ctx context.Context, in engine.JobCreateInput) (engine.Job, error) {
+// CreateJob 在事务内生成递增 J<n> 编号并持久化一条 [storecontract.JobRunning] 记录。
+func (s *Store) CreateJob(ctx context.Context, in storecontract.JobCreateInput) (storecontract.Job, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return engine.Job{}, fmt.Errorf("store: begin create job tx: %w", err)
+		return storecontract.Job{}, fmt.Errorf("store: begin create job tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
 	var maxSeq int64
 	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq), 0) FROM background_jobs`).Scan(&maxSeq); err != nil {
-		return engine.Job{}, fmt.Errorf("store: query max job seq: %w", err)
+		return storecontract.Job{}, fmt.Errorf("store: query max job seq: %w", err)
 	}
 	id := fmt.Sprintf("J%d", maxSeq+1)
 	now := in.Now
@@ -40,21 +40,21 @@ func (s *Store) CreateJob(ctx context.Context, in engine.JobCreateInput) (engine
 		  foreground_timeout_ns, background_timeout_ns, result, is_error,
 		  created_at, started_background_at, finished_at, updated_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, '', 0, ?, ?, '', ?)`,
-		id, in.ToolCallID, in.ToolName, in.Arguments, string(engine.JobRunning),
+		id, in.ToolCallID, in.ToolName, in.Arguments, string(storecontract.JobRunning),
 		int64(in.ForegroundTimeout), int64(in.BackgroundTimeout),
 		nowStr, nowStr, nowStr,
 	); err != nil {
-		return engine.Job{}, fmt.Errorf("store: insert background job: %w", err)
+		return storecontract.Job{}, fmt.Errorf("store: insert background job: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
-		return engine.Job{}, fmt.Errorf("store: commit create job tx: %w", err)
+		return storecontract.Job{}, fmt.Errorf("store: commit create job tx: %w", err)
 	}
-	return engine.Job{
+	return storecontract.Job{
 		ID:                  id,
 		ToolCallID:          in.ToolCallID,
 		ToolName:            in.ToolName,
 		Arguments:           in.Arguments,
-		Status:              engine.JobRunning,
+		Status:              storecontract.JobRunning,
 		ForegroundTimeout:   in.ForegroundTimeout,
 		BackgroundTimeout:   in.BackgroundTimeout,
 		CreatedAt:           now,
@@ -63,8 +63,8 @@ func (s *Store) CreateJob(ctx context.Context, in engine.JobCreateInput) (engine
 	}, nil
 }
 
-// GetJob 按 ID 查询单条后台任务；不存在时返回包裹 [engine.ErrNotFound] 的错误。
-func (s *Store) GetJob(ctx context.Context, id string) (engine.Job, error) {
+// GetJob 按 ID 查询单条后台任务；不存在时返回包裹 [storecontract.ErrNotFound] 的错误。
+func (s *Store) GetJob(ctx context.Context, id string) (storecontract.Job, error) {
 	row := s.db.QueryRowContext(ctx,
 		`SELECT id, tool_call_id, tool_name, arguments_json, status,
 		        foreground_timeout_ns, background_timeout_ns, result, is_error,
@@ -75,7 +75,7 @@ func (s *Store) GetJob(ctx context.Context, id string) (engine.Job, error) {
 }
 
 // ListJobs 按创建顺序返回后台任务；status 为空时返回全部状态。
-func (s *Store) ListJobs(ctx context.Context, status engine.JobStatus) ([]engine.Job, error) {
+func (s *Store) ListJobs(ctx context.Context, status storecontract.JobStatus) ([]storecontract.Job, error) {
 	const cols = `SELECT id, tool_call_id, tool_name, arguments_json, status,
 		foreground_timeout_ns, background_timeout_ns, result, is_error,
 		created_at, started_background_at, finished_at, updated_at
@@ -92,7 +92,7 @@ func (s *Store) ListJobs(ctx context.Context, status engine.JobStatus) ([]engine
 	}
 	defer func() { _ = rows.Close() }()
 
-	var out []engine.Job
+	var out []storecontract.Job
 	for rows.Next() {
 		job, err := scanJobRow(rows, "")
 		if err != nil {
@@ -109,10 +109,10 @@ func (s *Store) ListJobs(ctx context.Context, status engine.JobStatus) ([]engine
 // CompleteJob 在单事务内将运行中后台任务置为终态，并在指定 Todo 时原子写入统一待办队列。
 //
 // 若任务已处于终态，则幂等返回既有记录且 newlyNotified 为 false。
-func (s *Store) CompleteJob(ctx context.Context, in engine.JobCompleteInput) (engine.Job, bool, error) {
+func (s *Store) CompleteJob(ctx context.Context, in storecontract.JobCompleteInput) (storecontract.Job, bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return engine.Job{}, false, fmt.Errorf("store: begin complete job tx: %w", err)
+		return storecontract.Job{}, false, fmt.Errorf("store: begin complete job tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
@@ -123,9 +123,9 @@ func (s *Store) CompleteJob(ctx context.Context, in engine.JobCompleteInput) (en
 		 FROM background_jobs WHERE id = ?`, in.ID,
 	), in.ID)
 	if err != nil {
-		return engine.Job{}, false, err
+		return storecontract.Job{}, false, err
 	}
-	if job.Status != engine.JobRunning {
+	if job.Status != storecontract.JobRunning {
 		return job, false, nil
 	}
 
@@ -146,7 +146,7 @@ func (s *Store) CompleteJob(ctx context.Context, in engine.JobCompleteInput) (en
 		 WHERE id = ?`,
 		string(in.Status), in.Result, isErrInt, nowStr, nowStr, job.ID,
 	); err != nil {
-		return engine.Job{}, false, fmt.Errorf("store: update job %q: %w", job.ID, err)
+		return storecontract.Job{}, false, fmt.Errorf("store: update job %q: %w", job.ID, err)
 	}
 	job.Status = in.Status
 	job.Result = in.Result
@@ -158,19 +158,19 @@ func (s *Store) CompleteJob(ctx context.Context, in engine.JobCompleteInput) (en
 	if in.Todo != nil {
 		newly, err = insertJobTodoTx(ctx, tx, jobTodoInsert{jobID: job.ID, notice: *in.Todo, now: now})
 		if err != nil {
-			return engine.Job{}, false, err
+			return storecontract.Job{}, false, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return engine.Job{}, false, fmt.Errorf("store: commit complete job tx: %w", err)
+		return storecontract.Job{}, false, fmt.Errorf("store: commit complete job tx: %w", err)
 	}
 	return job, newly, nil
 }
 
-// InterruptRunningJobs 在单事务内把所有残留 running 任务标记为 [engine.JobInterrupted] 并写入待办队列。
+// InterruptRunningJobs 在单事务内把所有残留 running 任务标记为 [storecontract.JobInterrupted] 并写入待办队列。
 //
 // 再次调用时因任务状态已非 running 且待办表存在 (source, event_id) 唯一约束，不会重复产生中断事件。
-func (s *Store) InterruptRunningJobs(ctx context.Context, now time.Time) ([]engine.Job, int, error) {
+func (s *Store) InterruptRunningJobs(ctx context.Context, now time.Time) ([]storecontract.Job, int, error) {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	} else {
@@ -188,12 +188,12 @@ func (s *Store) InterruptRunningJobs(ctx context.Context, now time.Time) ([]engi
 		`SELECT id, tool_call_id, tool_name, arguments_json, status,
 		        foreground_timeout_ns, background_timeout_ns, result, is_error,
 		        created_at, started_background_at, finished_at, updated_at
-		 FROM background_jobs WHERE status = ? ORDER BY seq ASC`, string(engine.JobRunning),
+		 FROM background_jobs WHERE status = ? ORDER BY seq ASC`, string(storecontract.JobRunning),
 	)
 	if err != nil {
 		return nil, 0, fmt.Errorf("store: query running jobs: %w", err)
 	}
-	var running []engine.Job
+	var running []storecontract.Job
 	for rows.Next() {
 		job, err := scanJobRow(rows, "")
 		if err != nil {
@@ -214,7 +214,7 @@ func (s *Store) InterruptRunningJobs(ctx context.Context, now time.Time) ([]engi
 	newlyCount := 0
 	for i := range running {
 		job := &running[i]
-		job.Status = engine.JobInterrupted
+		job.Status = storecontract.JobInterrupted
 		job.Result = fmt.Sprintf("后台任务 %s（%s）因进程重启已中断，副作用不确定。", job.ID, job.ToolName)
 		job.IsError = true
 		job.FinishedAt = now
@@ -236,7 +236,7 @@ func (s *Store) InterruptRunningJobs(ctx context.Context, now time.Time) ([]engi
 		})
 		newly, err := insertJobTodoTx(ctx, tx, jobTodoInsert{
 			jobID: job.ID,
-			notice: engine.JobTodoNotice{
+			notice: storecontract.JobTodoNotice{
 				EventName: "job." + string(job.Status),
 				Title:     fmt.Sprintf("background job %s %s (%s)", job.ID, job.Status, job.ToolName),
 				Detail:    raw,
@@ -261,7 +261,7 @@ type jobTodoInsert struct {
 	// jobID 是后台任务 ID，作为 (source, event_id) 幂等键。
 	jobID string
 	// notice 是待写入的待办通知内容。
-	notice engine.JobTodoNotice
+	notice storecontract.JobTodoNotice
 	// now 是记录时间。
 	now time.Time
 }
@@ -278,7 +278,7 @@ func insertJobTodoTx(ctx context.Context, tx *sql.Tx, in jobTodoInsert) (bool, e
 		 (id, title, detail, source, event_name, event_id, status, resolution, created_at, updated_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?)`,
 		id, in.notice.Title, string(in.notice.Detail), jobSource, in.notice.EventName, in.jobID,
-		string(engine.TodoPending), nowStr, nowStr,
+		string(storecontract.TodoPending), nowStr, nowStr,
 	)
 	if err != nil {
 		return false, fmt.Errorf("store: insert job todo %q: %w", in.jobID, err)
@@ -290,9 +290,9 @@ func insertJobTodoTx(ctx context.Context, tx *sql.Tx, in jobTodoInsert) (bool, e
 	return affected > 0, nil
 }
 
-// scanJobRow 把查询行解码为 [engine.Job]。
-func scanJobRow(sc todoScanner, id string) (engine.Job, error) {
-	var job engine.Job
+// scanJobRow 把查询行解码为 [storecontract.Job]。
+func scanJobRow(sc todoScanner, id string) (storecontract.Job, error) {
+	var job storecontract.Job
 	var statusStr, createdStr, startedStr, finishedStr, updatedStr string
 	var fgNS, bgNS int64
 	var isErrInt int
@@ -302,12 +302,12 @@ func scanJobRow(sc todoScanner, id string) (engine.Job, error) {
 		&createdStr, &startedStr, &finishedStr, &updatedStr,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
-		return engine.Job{}, fmt.Errorf("%w: job %q", engine.ErrNotFound, id)
+		return storecontract.Job{}, fmt.Errorf("%w: job %q", storecontract.ErrNotFound, id)
 	}
 	if err != nil {
-		return engine.Job{}, fmt.Errorf("store: scan background job: %w", err)
+		return storecontract.Job{}, fmt.Errorf("store: scan background job: %w", err)
 	}
-	job.Status = engine.JobStatus(statusStr)
+	job.Status = storecontract.JobStatus(statusStr)
 	job.ForegroundTimeout = time.Duration(fgNS)
 	job.BackgroundTimeout = time.Duration(bgNS)
 	job.IsError = isErrInt != 0

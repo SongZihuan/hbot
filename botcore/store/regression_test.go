@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/SongZihuan/hbot/botcore/internal/engine"
+	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
 )
 
 func TestCreateTodoDoesNotOverwrite(t *testing.T) {
@@ -14,14 +14,14 @@ func TestCreateTodoDoesNotOverwrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = s.Close() }()
-	if _, err := s.CreateTodo(ctx, engine.TodoCreateInput{ID: "T2", Title: "指定任务"}); err != nil {
+	if _, err := s.CreateTodo(ctx, storecontract.TodoCreateInput{ID: "T2", Title: "指定任务"}); err != nil {
 		t.Fatal(err)
 	}
-	got, err := s.CreateTodo(ctx, engine.TodoCreateInput{Title: "自动任务"})
+	got, err := s.CreateTodo(ctx, storecontract.TodoCreateInput{Title: "自动任务"})
 	if err != nil || got.ID != "T3" {
 		t.Fatalf("generated id collision: %+v, %v", got, err)
 	}
-	if _, err := s.CreateTodo(ctx, engine.TodoCreateInput{ID: "T2", Title: "重复任务"}); err == nil {
+	if _, err := s.CreateTodo(ctx, storecontract.TodoCreateInput{ID: "T2", Title: "重复任务"}); err == nil {
 		t.Fatal("expected duplicate id error")
 	}
 	items, err := s.ListTodos(ctx, "")

@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/SongZihuan/hbot/botcore/internal/engine"
+	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
 )
 
 // GetEventCursor 读取指定端点事件流已保存的 cursor。
@@ -31,7 +31,7 @@ func (s *Store) GetEventCursor(ctx context.Context, endpointID, eventName string
 }
 
 // upsertCursorTx 在事务中写入或更新事件 cursor。
-func upsertCursorTx(ctx context.Context, tx *sql.Tx, cursor engine.CursorRecord) error {
+func upsertCursorTx(ctx context.Context, tx *sql.Tx, cursor storecontract.CursorRecord) error {
 	ts := cursor.UpdatedAt
 	if ts.IsZero() {
 		ts = time.Now().UTC()

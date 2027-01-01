@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
+	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
 )
 
 const (
@@ -56,7 +57,7 @@ type timelineManager struct {
 	// cfg 是已填充默认值的时间线参数。
 	cfg timelineConfig
 	// store 是持久化时间线与摘要存储端口。
-	store TimelineStore
+	store storecontract.TimelineStore
 	// logger 是结构化日志器。
 	logger *slog.Logger
 	// lastPendingKey 是最近一次已落盘的待办视图指纹，用于避免连续重复写入相同视图。
@@ -74,7 +75,7 @@ type timelineManager struct {
 }
 
 // newTimelineManager 构造 [timelineManager]。
-func newTimelineManager(cfg timelineConfig, store TimelineStore, logger *slog.Logger) *timelineManager {
+func newTimelineManager(cfg timelineConfig, store storecontract.TimelineStore, logger *slog.Logger) *timelineManager {
 	if cfg.timelineLimit <= 0 {
 		cfg.timelineLimit = 40
 	}
@@ -93,7 +94,7 @@ func newTimelineManager(cfg timelineConfig, store TimelineStore, logger *slog.Lo
 // thinkBuildInput 汇总单次思考请求组装所需的临时上下文参数。
 type thinkBuildInput struct {
 	// pending 是当前处于 pending 状态的待办列表。
-	pending []TodoItem
+	pending []storecontract.TodoItem
 	// reminded 是上一轮已被唤醒但仍未处理、需在本轮附带明确提醒的待办 ID 集合。
 	reminded map[string]struct{}
 	// tools 是本次允许模型调用的有序工具定义列表。
@@ -130,7 +131,7 @@ func (m *timelineManager) build(ctx context.Context, in thinkBuildInput) (llmcon
 	if err != nil {
 		return llmcontract.ThinkRequest{}, fmt.Errorf("engine: list active timeline: %w", err)
 	}
-	msgs = append(msgs, active...)
+	msgs = append(msgs, storeMessagesToLLM(active)...)
 	if len(in.pending) > 0 {
 		msgs = append(msgs, llmcontract.Message{
 			Role:      llmcontract.RoleUser,
@@ -147,24 +148,24 @@ func (m *timelineManager) build(ctx context.Context, in thinkBuildInput) (llmcon
 // 工具结果写入失败或进程中断时，事件内容会从后续上下文中消失。因此这里先把视图写入时间线，
 // 与上一次已落盘的视图相同时跳过。视图落盘失败时直接返回，调用方不会执行对应工具。
 // 助手内容与工具调用均为空时不写入空助手消息。
-func (m *timelineManager) commitThink(ctx context.Context, pending []TodoItem, thought string, calls []llmcontract.ToolCall) error {
+func (m *timelineManager) commitThink(ctx context.Context, pending []storecontract.TodoItem, thought string, calls []llmcontract.ToolCall) error {
 	if err := m.persistPendingSnapshot(ctx, pending); err != nil {
 		return err
 	}
 	if strings.TrimSpace(thought) == "" && len(calls) == 0 {
 		return nil
 	}
-	_, err := m.store.AppendTimeline(ctx, llmcontract.Message{
+	_, err := m.store.AppendTimeline(ctx, llmMessageToStore(llmcontract.Message{
 		Role:      llmcontract.RoleAssistant,
 		Content:   thought,
 		ToolCalls: calls,
 		CreatedAt: time.Now().UTC(),
-	})
+	}))
 	return err
 }
 
 // persistPendingSnapshot 把本次思考看到的待办视图作为 user 消息写入时间线；视图未变化时跳过。
-func (m *timelineManager) persistPendingSnapshot(ctx context.Context, pending []TodoItem) error {
+func (m *timelineManager) persistPendingSnapshot(ctx context.Context, pending []storecontract.TodoItem) error {
 	if len(pending) == 0 {
 		return nil
 	}
@@ -172,11 +173,11 @@ func (m *timelineManager) persistPendingSnapshot(ctx context.Context, pending []
 	if key == m.lastPendingKey {
 		return nil
 	}
-	if _, err := m.store.AppendTimeline(ctx, llmcontract.Message{
+	if _, err := m.store.AppendTimeline(ctx, llmMessageToStore(llmcontract.Message{
 		Role:      llmcontract.RoleUser,
 		Content:   formatPendingTodos(time.Now().Format(time.RFC3339), pending, nil),
 		CreatedAt: time.Now().UTC(),
-	}); err != nil {
+	})); err != nil {
 		return fmt.Errorf("engine: persist pending todo snapshot: %w", err)
 	}
 	m.lastPendingKey = key
@@ -184,7 +185,7 @@ func (m *timelineManager) persistPendingSnapshot(ctx context.Context, pending []
 }
 
 // pendingSnapshotKey 生成与当前时间无关的待办视图指纹。
-func pendingSnapshotKey(pending []TodoItem) string {
+func pendingSnapshotKey(pending []storecontract.TodoItem) string {
 	var b strings.Builder
 	for _, item := range pending {
 		fmt.Fprintf(&b, "%s\x00%s\x00%s\x00%s\x00%s\x00%s\x01",
@@ -196,11 +197,11 @@ func pendingSnapshotKey(pending []TodoItem) string {
 // appendToolResult 按字节上限截断工具输出并写入时间线。
 func (m *timelineManager) appendToolResult(ctx context.Context, tr llmcontract.ToolResult) error {
 	tr.Content = TruncateUTF8(tr.Content, m.cfg.maxToolOutputBytes)
-	_, err := m.store.AppendTimeline(ctx, llmcontract.Message{
+	_, err := m.store.AppendTimeline(ctx, llmMessageToStore(llmcontract.Message{
 		Role:       llmcontract.RoleTool,
 		ToolResult: &tr,
 		CreatedAt:  time.Now().UTC(),
-	})
+	}))
 	return err
 }
 
@@ -225,7 +226,7 @@ func (m *timelineManager) compact(ctx context.Context, model llmcontract.Model) 
 		if cut <= 0 {
 			return
 		}
-		if !m.compactOlder(ctx, model, active[:cut]) {
+		if !m.compactOlder(ctx, model, storeMessagesToLLM(active[:cut])) {
 			return
 		}
 	}
@@ -253,7 +254,7 @@ func (m *timelineManager) compactOlder(ctx context.Context, model llmcontract.Mo
 		steps += prevSum.StepCount
 	}
 	summary := TruncateUTF8(strings.TrimSpace(resp.Content), 2048)
-	if err := m.store.CompactTimeline(ctx, cutID, TimelineSummary{
+	if err := m.store.CompactTimeline(ctx, cutID, storecontract.TimelineSummary{
 		Summary:       summary,
 		CompactedUpTo: cutID,
 		StepCount:     steps,
@@ -267,7 +268,7 @@ func (m *timelineManager) compactOlder(ctx context.Context, model llmcontract.Mo
 }
 
 // buildCompactPrompt 构造合并旧摘要与待压缩时间线的提示词。
-func buildCompactPrompt(prevSum *TimelineSummary, older []llmcontract.Message) string {
+func buildCompactPrompt(prevSum *storecontract.TimelineSummary, older []llmcontract.Message) string {
 	var b strings.Builder
 	if prevSum != nil && strings.TrimSpace(prevSum.Summary) != "" {
 		b.WriteString("Previous summary:\n")
@@ -294,9 +295,9 @@ func buildCompactPrompt(prevSum *TimelineSummary, older []llmcontract.Message) s
 //
 // 参数：
 //   - nowStr：当前 RFC3339 时间文本。
-//   - pending：当前处于 [TodoPending] 状态的待办列表。
+//   - pending：当前处于 [storecontract.TodoPending] 状态的待办列表。
 //   - reminded：可选；命中集合的待办会在头行后附带 [unhandledTodoReminder] 提醒。
-func formatPendingTodos(nowStr string, pending []TodoItem, reminded map[string]struct{}) string {
+func formatPendingTodos(nowStr string, pending []storecontract.TodoItem, reminded map[string]struct{}) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "[now: %s]\n[Pending Todos: %d]\n", nowStr, len(pending))
 	limit := len(pending)

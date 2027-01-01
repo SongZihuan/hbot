@@ -9,6 +9,7 @@ import (
 	"time"
 
 	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
+	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
 )
 
 const (
@@ -18,10 +19,10 @@ const (
 	maxPinnedMemoryBytes = 8192
 )
 
-// memoryService 封装 [MemoryStore]，提供思考前上下文快照与内置 memory__* 工具集。
+// memoryService 封装 [storecontract.MemoryStore]，提供思考前上下文快照与内置 memory__* 工具集。
 type memoryService struct {
 	// store 是长期记忆文档持久化端口。
-	store MemoryStore
+	store storecontract.MemoryStore
 	// fgTimeout 是内置记忆工具的前台超时时长。
 	fgTimeout time.Duration
 	// logger 用于记录读取快照时的非致命警告。
@@ -29,7 +30,7 @@ type memoryService struct {
 }
 
 // newMemoryService 构造 [memoryService]。
-func newMemoryService(store MemoryStore, logger *slog.Logger) *memoryService {
+func newMemoryService(store storecontract.MemoryStore, logger *slog.Logger) *memoryService {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -183,7 +184,7 @@ func (s *memoryService) callWrite(ctx context.Context, call llmcontract.ToolCall
 
 // callEdit 处理 memory__edit 调用。
 func (s *memoryService) callEdit(ctx context.Context, call llmcontract.ToolCall) llmcontract.ToolResult {
-	var args MemoryEditInput
+	var args storecontract.MemoryEditInput
 	if err := json.Unmarshal(call.Arguments, &args); err != nil {
 		return toolErrResult(call, fmt.Sprintf("invalid arguments JSON: %v", err))
 	}
@@ -224,7 +225,7 @@ func (s *memoryService) callSearch(ctx context.Context, call llmcontract.ToolCal
 		return toolErrResult(call, err.Error())
 	}
 	if hits == nil {
-		hits = []MemoryHit{}
+		hits = []storecontract.MemoryHit{}
 	}
 	raw, _ := json.Marshal(hits)
 	return llmcontract.ToolResult{ToolCallID: call.ID, Name: call.Name, Content: string(raw)}

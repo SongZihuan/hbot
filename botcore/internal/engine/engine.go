@@ -12,6 +12,7 @@ import (
 
 	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
 	mcpcontract "github.com/SongZihuan/hbot/botcore/common/mcp"
+	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
 )
 
 const (
@@ -52,15 +53,15 @@ type Deps struct {
 	// Config 是核心运行参数。
 	Config Config
 	// Timeline 必填；时间线与滚动摘要持久化存储。
-	Timeline TimelineStore
+	Timeline storecontract.TimelineStore
 	// Todo 必填；统一持久化待办队列存储。
-	Todo TodoStore
-	// Jobs 可选；后台任务持久化存储，为空时优先复用实现 [JobStore] 的 Todo，否则回退内存实现。
-	Jobs JobStore
-	// Cron 可选；定时唤醒持久化存储，为空时优先复用实现 [CronStore] 的 Todo，否则回退内存实现。
-	Cron CronStore
+	Todo storecontract.TodoStore
+	// Jobs 可选；后台任务持久化存储，为空时优先复用实现 [storecontract.JobStore] 的 Todo，否则回退内存实现。
+	Jobs storecontract.JobStore
+	// Cron 可选；定时唤醒持久化存储，为空时优先复用实现 [storecontract.CronStore] 的 Todo，否则回退内存实现。
+	Cron storecontract.CronStore
 	// Memory 可选；长期记忆持久化存储，非空时自动注入快照并注册 memory__* 工具集。
-	Memory MemoryStore
+	Memory storecontract.MemoryStore
 	// Sources 可选；按名称注册 0..N 个独立后台事件源。
 	Sources map[string]mcpcontract.EventSource
 	// Model 必填；推理模型端口。
@@ -162,7 +163,7 @@ func New(deps Deps) (*Engine, error) {
 	todoSvc.fgTimeout = cfg.ActionTimeout
 	jobStore := deps.Jobs
 	if jobStore == nil {
-		if js, ok := deps.Todo.(JobStore); ok {
+		if js, ok := deps.Todo.(storecontract.JobStore); ok {
 			jobStore = js
 		} else {
 			jobStore = newMemJobStore(deps.Todo)
@@ -171,7 +172,7 @@ func New(deps Deps) (*Engine, error) {
 	jobMgr := newJobManager(jobStore, cfg.MaxBackgroundJobs, cfg.ActionTimeout, logger)
 	cronStore := deps.Cron
 	if cronStore == nil {
-		if cs, ok := deps.Todo.(CronStore); ok {
+		if cs, ok := deps.Todo.(storecontract.CronStore); ok {
 			cronStore = cs
 		} else {
 			cronStore = newMemCronStore(deps.Todo)

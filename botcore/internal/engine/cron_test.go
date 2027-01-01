@@ -8,6 +8,7 @@ import (
 	"time"
 
 	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
+	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
 )
 
 func TestCronToolsValidationAndLifecycle(t *testing.T) {
@@ -55,7 +56,7 @@ func TestCronToolsValidationAndLifecycle(t *testing.T) {
 	if listRes.IsError || !strings.Contains(listRes.Content, "job-1") || !strings.Contains(listRes.Content, "updated") {
 		t.Fatalf("cron__list: %+v", listRes)
 	}
-	var listed []CronEntry
+	var listed []storecontract.CronEntry
 	if err := json.Unmarshal([]byte(listRes.Content), &listed); err != nil || len(listed) != 1 {
 		t.Fatalf("expected 1 pending entry, got %+v err=%v", listed, err)
 	}

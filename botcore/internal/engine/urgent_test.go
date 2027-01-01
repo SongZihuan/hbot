@@ -12,11 +12,12 @@ import (
 
 	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
 	mcpcontract "github.com/SongZihuan/hbot/botcore/common/mcp"
+	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
 )
 
 func TestUrgentThinkPairsAllCallsAndSkipsRemainingInStep(t *testing.T) {
 	st := newMemStore()
-	_, _ = st.CreateTodo(context.Background(), TodoCreateInput{ID: "T1", Title: "multi calls"})
+	_, _ = st.CreateTodo(context.Background(), storecontract.TodoCreateInput{ID: "T1", Title: "multi calls"})
 
 	started := make(chan struct{})
 	emitUrgent := make(chan mcpcontract.Observation, 1)
@@ -69,7 +70,7 @@ func TestUrgentThinkPairsAllCallsAndSkipsRemainingInStep(t *testing.T) {
 				sawUrgent.Store(true)
 			}
 		}
-		pending, _ := st.ListTodos(context.Background(), TodoPending)
+		pending, _ := st.ListTodos(context.Background(), storecontract.TodoPending)
 		var tcs []llmcontract.ToolCall
 		for i, item := range pending {
 			tcs = append(tcs, llmcontract.ToolCall{
@@ -138,9 +139,9 @@ func TestUrgentThinkPairsAllCallsAndSkipsRemainingInStep(t *testing.T) {
 
 func TestPreExistingTodosAndDuplicatesDoNotInterruptForegroundTool(t *testing.T) {
 	st := newMemStore()
-	_, _ = st.CreateTodo(context.Background(), TodoCreateInput{ID: "T1", Title: "pre-existing 1"})
-	_, _ = st.CreateTodo(context.Background(), TodoCreateInput{ID: "T2", Title: "pre-existing 2"})
-	_, _, _ = st.EnqueueObservation(context.Background(), mcpcontract.Observation{EndpointID: "ext", EventID: "dup-1", EventName: "msg", Text: "already queued"})
+	_, _ = st.CreateTodo(context.Background(), storecontract.TodoCreateInput{ID: "T1", Title: "pre-existing 1"})
+	_, _ = st.CreateTodo(context.Background(), storecontract.TodoCreateInput{ID: "T2", Title: "pre-existing 2"})
+	_, _, _ = st.EnqueueObservation(context.Background(), storecontract.ObservationRecord{EndpointID: "ext", EventID: "dup-1", EventName: "msg", Text: "already queued"})
 
 	toolStarted := make(chan struct{})
 	dupSent := make(chan struct{})
@@ -188,7 +189,7 @@ func TestPreExistingTodosAndDuplicatesDoNotInterruptForegroundTool(t *testing.T)
 				idleEventDone.Store(true)
 			}
 		}
-		pending, _ := st.ListTodos(context.Background(), TodoPending)
+		pending, _ := st.ListTodos(context.Background(), storecontract.TodoPending)
 		var tcs []llmcontract.ToolCall
 		for i, item := range pending {
 			tcs = append(tcs, llmcontract.ToolCall{
@@ -228,7 +229,7 @@ func TestPreExistingTodosAndDuplicatesDoNotInterruptForegroundTool(t *testing.T)
 
 	// 等待进入空闲后推送新事件，应照常在下一轮处理。
 	waitUntil(t, 2*time.Second, func() bool {
-		pending, _ := st.ListTodos(context.Background(), TodoPending)
+		pending, _ := st.ListTodos(context.Background(), storecontract.TodoPending)
 		return len(pending) == 0
 	}, "expected queue idle")
 	emitIdle <- mcpcontract.Observation{EndpointID: "ext", EventID: "idle-1", EventName: "msg", Text: "arrived while idle"}

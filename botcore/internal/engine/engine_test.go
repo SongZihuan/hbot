@@ -14,18 +14,19 @@ import (
 
 	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
 	mcpcontract "github.com/SongZihuan/hbot/botcore/common/mcp"
+	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
 )
 
 type memStore struct {
 	mu        sync.Mutex
 	nextMsgID int64
 	msgs      []llmcontract.Message
-	sum       *TimelineSummary
+	sum       *storecontract.TimelineSummary
 
 	memories map[string]string
 
 	nextTodo  int64
-	todos     map[string]TodoItem
+	todos     map[string]storecontract.TodoItem
 	todoOrder []string
 	dedup     map[string]struct{}
 	listErr   error
@@ -35,30 +36,36 @@ type memStore struct {
 func newMemStore() *memStore {
 	return &memStore{
 		memories: make(map[string]string),
-		todos:    make(map[string]TodoItem),
+		todos:    make(map[string]storecontract.TodoItem),
 		dedup:    make(map[string]struct{}),
 	}
 }
 
-func (m *memStore) AppendTimeline(_ context.Context, msg llmcontract.Message) (int64, error) {
+func (m *memStore) AppendTimeline(_ context.Context, msg storecontract.TimelineMessage) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.nextMsgID++
-	msg.ID = m.nextMsgID
-	m.msgs = append(m.msgs, msg)
-	return msg.ID, nil
+	llmMsg := storeMessageToLLM(msg)
+	llmMsg.ID = m.nextMsgID
+	m.msgs = append(m.msgs, llmMsg)
+	return llmMsg.ID, nil
 }
 
-func (m *memStore) ListActiveTimeline(_ context.Context, limit int) ([]llmcontract.Message, error) {
+func (m *memStore) ListActiveTimeline(_ context.Context, limit int) ([]storecontract.TimelineMessage, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if limit > 0 && len(m.msgs) > limit {
-		return append([]llmcontract.Message(nil), m.msgs[len(m.msgs)-limit:]...), nil
+	src := m.msgs
+	if limit > 0 && len(src) > limit {
+		src = src[len(src)-limit:]
 	}
-	return append([]llmcontract.Message(nil), m.msgs...), nil
+	out := make([]storecontract.TimelineMessage, len(src))
+	for i, msg := range src {
+		out[i] = llmMessageToStore(msg)
+	}
+	return out, nil
 }
 
-func (m *memStore) CompactTimeline(_ context.Context, upToID int64, sum TimelineSummary) error {
+func (m *memStore) CompactTimeline(_ context.Context, upToID int64, sum storecontract.TimelineSummary) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	cp := sum
@@ -73,7 +80,7 @@ func (m *memStore) CompactTimeline(_ context.Context, upToID int64, sum Timeline
 	return nil
 }
 
-func (m *memStore) LoadSummary(_ context.Context) (*TimelineSummary, error) {
+func (m *memStore) LoadSummary(_ context.Context) (*storecontract.TimelineSummary, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.sum, nil
@@ -89,13 +96,13 @@ func (m *memStore) nextIDLocked() string {
 	}
 }
 
-func (m *memStore) EnqueueObservation(_ context.Context, obs mcpcontract.Observation) (TodoItem, bool, error) {
+func (m *memStore) EnqueueObservation(_ context.Context, obs storecontract.ObservationRecord) (storecontract.TodoItem, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if obs.EventID != "" {
 		k := obs.EndpointID + ":" + obs.EventID
 		if _, ok := m.dedup[k]; ok {
-			return TodoItem{}, false, nil
+			return storecontract.TodoItem{}, false, nil
 		}
 		m.dedup[k] = struct{}{}
 	}
@@ -108,14 +115,14 @@ func (m *memStore) EnqueueObservation(_ context.Context, obs mcpcontract.Observa
 	if len(obs.RawData) > 0 {
 		detail = string(obs.RawData)
 	}
-	item := TodoItem{
+	item := storecontract.TodoItem{
 		ID:        id,
 		Title:     obs.Text,
 		Detail:    detail,
 		Source:    obs.EndpointID,
 		EventName: obs.EventName,
 		EventID:   obs.EventID,
-		Status:    TodoPending,
+		Status:    storecontract.TodoPending,
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
@@ -124,16 +131,16 @@ func (m *memStore) EnqueueObservation(_ context.Context, obs mcpcontract.Observa
 	return item, true, nil
 }
 
-func (m *memStore) CreateTodo(_ context.Context, in TodoCreateInput) (TodoItem, error) {
+func (m *memStore) CreateTodo(_ context.Context, in storecontract.TodoCreateInput) (storecontract.TodoItem, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if strings.TrimSpace(in.Title) == "" {
-		return TodoItem{}, errors.New("title is required")
+		return storecontract.TodoItem{}, errors.New("title is required")
 	}
 	id := strings.TrimSpace(in.ID)
 	if id != "" {
 		if _, exists := m.todos[id]; exists {
-			return TodoItem{}, fmt.Errorf("todo %q already exists", id)
+			return storecontract.TodoItem{}, fmt.Errorf("todo %q already exists", id)
 		}
 	} else {
 		id = m.nextIDLocked()
@@ -143,21 +150,21 @@ func (m *memStore) CreateTodo(_ context.Context, in TodoCreateInput) (TodoItem, 
 		src = "self"
 	}
 	now := time.Now().UTC()
-	item := TodoItem{ID: id, Title: in.Title, Detail: in.Detail, Source: src, Status: TodoPending, CreatedAt: now, UpdatedAt: now}
+	item := storecontract.TodoItem{ID: id, Title: in.Title, Detail: in.Detail, Source: src, Status: storecontract.TodoPending, CreatedAt: now, UpdatedAt: now}
 	m.todos[id] = item
 	m.todoOrder = append(m.todoOrder, id)
 	return item, nil
 }
 
-func (m *memStore) UpdateTodo(_ context.Context, in TodoUpdateInput) (TodoItem, error) {
+func (m *memStore) UpdateTodo(_ context.Context, in storecontract.TodoUpdateInput) (storecontract.TodoItem, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	item, ok := m.todos[in.ID]
 	if !ok {
-		return TodoItem{}, fmt.Errorf("%w: todo %q", ErrNotFound, in.ID)
+		return storecontract.TodoItem{}, fmt.Errorf("%w: todo %q", storecontract.ErrNotFound, in.ID)
 	}
-	if item.Status != TodoPending {
-		return TodoItem{}, fmt.Errorf("todo %q is not pending", in.ID)
+	if item.Status != storecontract.TodoPending {
+		return storecontract.TodoItem{}, fmt.Errorf("todo %q is not pending", in.ID)
 	}
 	if in.Title != nil {
 		item.Title = *in.Title
@@ -170,15 +177,15 @@ func (m *memStore) UpdateTodo(_ context.Context, in TodoUpdateInput) (TodoItem, 
 	return item, nil
 }
 
-func (m *memStore) ResolveTodo(_ context.Context, in TodoResolveInput) (TodoItem, error) {
+func (m *memStore) ResolveTodo(_ context.Context, in storecontract.TodoResolveInput) (storecontract.TodoItem, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	item, ok := m.todos[in.ID]
 	if !ok {
-		return TodoItem{}, fmt.Errorf("%w: todo %q", ErrNotFound, in.ID)
+		return storecontract.TodoItem{}, fmt.Errorf("%w: todo %q", storecontract.ErrNotFound, in.ID)
 	}
-	if item.Status != TodoPending {
-		return TodoItem{}, fmt.Errorf("todo %q is not pending", in.ID)
+	if item.Status != storecontract.TodoPending {
+		return storecontract.TodoItem{}, fmt.Errorf("todo %q is not pending", in.ID)
 	}
 	item.Status = in.Status
 	item.Resolution = in.Resolution
@@ -187,24 +194,24 @@ func (m *memStore) ResolveTodo(_ context.Context, in TodoResolveInput) (TodoItem
 	return item, nil
 }
 
-func (m *memStore) GetTodo(_ context.Context, id string) (TodoItem, error) {
+func (m *memStore) GetTodo(_ context.Context, id string) (storecontract.TodoItem, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	item, ok := m.todos[id]
 	if !ok {
-		return TodoItem{}, fmt.Errorf("%w: todo %q", ErrNotFound, id)
+		return storecontract.TodoItem{}, fmt.Errorf("%w: todo %q", storecontract.ErrNotFound, id)
 	}
 	return item, nil
 }
 
-func (m *memStore) ListTodos(_ context.Context, status TodoStatus) ([]TodoItem, error) {
+func (m *memStore) ListTodos(_ context.Context, status storecontract.TodoStatus) ([]storecontract.TodoItem, error) {
 	m.listCalls.Add(1)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.listErr != nil {
 		return nil, m.listErr
 	}
-	var out []TodoItem
+	var out []storecontract.TodoItem
 	for _, id := range m.todoOrder {
 		it := m.todos[id]
 		if status == "" || it.Status == status {
@@ -237,7 +244,7 @@ func (m *memStore) WriteMemory(_ context.Context, name, content string) (string,
 	return "wrote " + name, nil
 }
 
-func (m *memStore) EditMemory(_ context.Context, in MemoryEditInput) (string, error) {
+func (m *memStore) EditMemory(_ context.Context, in storecontract.MemoryEditInput) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	orig, ok := m.memories[in.Name]
@@ -255,13 +262,13 @@ func (m *memStore) AppendMemory(_ context.Context, name, content string) (string
 	return "appended " + name, nil
 }
 
-func (m *memStore) SearchMemory(_ context.Context, query string, _ int) ([]MemoryHit, error) {
+func (m *memStore) SearchMemory(_ context.Context, query string, _ int) ([]storecontract.MemoryHit, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	var hits []MemoryHit
+	var hits []storecontract.MemoryHit
 	for k, v := range m.memories {
 		if strings.Contains(v, query) {
-			hits = append(hits, MemoryHit{Name: k, Score: 1, Content: v})
+			hits = append(hits, storecontract.MemoryHit{Name: k, Score: 1, Content: v})
 		}
 	}
 	return hits, nil
@@ -319,9 +326,9 @@ func waitUntil(t *testing.T, timeout time.Duration, cond func() bool, msg string
 func TestSyncLoopKeepsWakingBlocksWhenEmptyAndWakesOnEvent(t *testing.T) {
 	st := newMemStore()
 	st.memories["AGENTS.md"] = "Always verify facts."
-	t1, _ := st.CreateTodo(context.Background(), TodoCreateInput{ID: "T1", Title: "complete me"})
-	t2, _ := st.CreateTodo(context.Background(), TodoCreateInput{ID: "T2", Title: "abandon me"})
-	t3, _ := st.CreateTodo(context.Background(), TodoCreateInput{ID: "T3", Title: "defer me"})
+	t1, _ := st.CreateTodo(context.Background(), storecontract.TodoCreateInput{ID: "T1", Title: "complete me"})
+	t2, _ := st.CreateTodo(context.Background(), storecontract.TodoCreateInput{ID: "T2", Title: "abandon me"})
+	t3, _ := st.CreateTodo(context.Background(), storecontract.TodoCreateInput{ID: "T3", Title: "defer me"})
 
 	var calls atomic.Int32
 	var sawMemSnap atomic.Bool
@@ -412,17 +419,17 @@ func TestSyncLoopKeepsWakingBlocksWhenEmptyAndWakesOnEvent(t *testing.T) {
 	if !sawMemSnap.Load() {
 		t.Fatal("expected AGENTS.md snapshot injected")
 	}
-	crons, err := eng.cron.store.ListCrons(context.Background(), CronPending)
+	crons, err := eng.cron.store.ListCrons(context.Background(), storecontract.CronPending)
 	if err != nil || len(crons) != 1 || crons[0].ID != deferCronID(t3.ID) || crons[0].TodoID != t3.ID {
 		t.Fatalf("expected deferred cron entry for %s, got %+v err=%v", t3.ID, crons, err)
 	}
-	if g, _ := st.GetTodo(context.Background(), "T1"); g.Status != TodoDone {
+	if g, _ := st.GetTodo(context.Background(), "T1"); g.Status != storecontract.TodoDone {
 		t.Fatalf("expected T1 done, got %+v", g)
 	}
-	if g, _ := st.GetTodo(context.Background(), "T2"); g.Status != TodoAbandoned {
+	if g, _ := st.GetTodo(context.Background(), "T2"); g.Status != storecontract.TodoAbandoned {
 		t.Fatalf("expected T2 abandoned, got %+v", g)
 	}
-	if g, _ := st.GetTodo(context.Background(), "T3"); g.Status != TodoDeferred {
+	if g, _ := st.GetTodo(context.Background(), "T3"); g.Status != storecontract.TodoDeferred {
 		t.Fatalf("expected T3 deferred, got %+v", g)
 	}
 }
@@ -430,7 +437,7 @@ func TestSyncLoopKeepsWakingBlocksWhenEmptyAndWakesOnEvent(t *testing.T) {
 // 验证：同一步内的工具严格按序串行执行，且结果按 tool_call_id 顺序配对落盘。
 func TestSyncLoopExecutesToolsSeriallyInOrder(t *testing.T) {
 	st := newMemStore()
-	_, _ = st.CreateTodo(context.Background(), TodoCreateInput{ID: "T1", Title: "serial"})
+	_, _ = st.CreateTodo(context.Background(), storecontract.TodoCreateInput{ID: "T1", Title: "serial"})
 
 	var mu sync.Mutex
 	var events []string
@@ -479,7 +486,7 @@ func TestSyncLoopExecutesToolsSeriallyInOrder(t *testing.T) {
 
 	waitUntil(t, 2*time.Second, func() bool {
 		g, _ := st.GetTodo(context.Background(), "T1")
-		return g.Status == TodoDone
+		return g.Status == storecontract.TodoDone
 	}, "expected T1 completed")
 	cancel()
 	if err := <-done; err != nil {
@@ -514,7 +521,7 @@ func TestSyncLoopExecutesToolsSeriallyInOrder(t *testing.T) {
 // 验证：思考期间新到的待办不会丢失，并会在后续思考中被处理。
 func TestSyncLoopRetainsTodosArrivingDuringThink(t *testing.T) {
 	st := newMemStore()
-	_, _ = st.CreateTodo(context.Background(), TodoCreateInput{ID: "T1", Title: "first"})
+	_, _ = st.CreateTodo(context.Background(), storecontract.TodoCreateInput{ID: "T1", Title: "first"})
 
 	think1Entered := make(chan struct{})
 	releaseThink1 := make(chan struct{})
@@ -588,7 +595,7 @@ func TestSyncLoopRecoversAllTodosAndFailsOnStartupLoadError(t *testing.T) {
 	ctx := context.Background()
 	st := newMemStore()
 	for i := 1; i <= 65; i++ {
-		_, err := st.CreateTodo(ctx, TodoCreateInput{ID: fmt.Sprintf("T%d", i), Title: fmt.Sprintf("item-%d", i)})
+		_, err := st.CreateTodo(ctx, storecontract.TodoCreateInput{ID: fmt.Sprintf("T%d", i), Title: fmt.Sprintf("item-%d", i)})
 		if err != nil {
 			t.Fatalf("CreateTodo %d: %v", i, err)
 		}
@@ -598,7 +605,7 @@ func TestSyncLoopRecoversAllTodosAndFailsOnStartupLoadError(t *testing.T) {
 	model := funcModel{fn: func(_ context.Context, req llmcontract.ThinkRequest) (*llmcontract.ThinkResponse, error) {
 		calls.Add(1)
 		// 每轮直接通过 todo__list 获取全部并一次完成所有 pending。
-		pending, _ := st.ListTodos(ctx, TodoPending)
+		pending, _ := st.ListTodos(ctx, storecontract.TodoPending)
 		var tcs []llmcontract.ToolCall
 		for i, item := range pending {
 			tcs = append(tcs, llmcontract.ToolCall{
@@ -619,7 +626,7 @@ func TestSyncLoopRecoversAllTodosAndFailsOnStartupLoadError(t *testing.T) {
 	go func() { done <- eng.Run(runCtx) }()
 
 	waitUntil(t, 3*time.Second, func() bool {
-		left, _ := st.ListTodos(ctx, TodoPending)
+		left, _ := st.ListTodos(ctx, storecontract.TodoPending)
 		return len(left) == 0
 	}, "expected all 65 persisted todos recovered and completed")
 	cancel()
@@ -642,7 +649,7 @@ func TestSyncLoopRecoversAllTodosAndFailsOnStartupLoadError(t *testing.T) {
 // 验证：思考失败时保留待办并退避重试，恢复后仍能正常处理。
 func TestSyncLoopRetriesAfterThinkFailure(t *testing.T) {
 	st := newMemStore()
-	_, _ = st.CreateTodo(context.Background(), TodoCreateInput{ID: "T1", Title: "survive error"})
+	_, _ = st.CreateTodo(context.Background(), storecontract.TodoCreateInput{ID: "T1", Title: "survive error"})
 
 	var calls atomic.Int32
 	model := funcModel{fn: func(_ context.Context, _ llmcontract.ThinkRequest) (*llmcontract.ThinkResponse, error) {
@@ -669,7 +676,7 @@ func TestSyncLoopRetriesAfterThinkFailure(t *testing.T) {
 
 	waitUntil(t, 2*time.Second, func() bool {
 		g, _ := st.GetTodo(context.Background(), "T1")
-		return g.Status == TodoDone
+		return g.Status == storecontract.TodoDone
 	}, "expected todo completed after think retries")
 	cancel()
 	if err := <-done; err != nil {

@@ -8,6 +8,7 @@ import (
 
 	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
 	mcpcontract "github.com/SongZihuan/hbot/botcore/common/mcp"
+	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
 )
 
 const (
@@ -118,7 +119,7 @@ func (e *Engine) startSources(ctx context.Context) func() {
 //   - reminded：上一轮已唤醒但仍未处理、本轮需附带明确提醒的待办 ID 集合。
 //
 // 时间线持久化失败时立即返回，不执行对应工具，也不追加无法配对的工具结果。
-func (e *Engine) runStep(ctx context.Context, pending []TodoItem, reminded map[string]struct{}) error {
+func (e *Engine) runStep(ctx context.Context, pending []storecontract.TodoItem, reminded map[string]struct{}) error {
 	req, err := e.timeline.build(ctx, thinkBuildInput{
 		pending:  pending,
 		reminded: reminded,
@@ -152,7 +153,7 @@ func (e *Engine) runStep(ctx context.Context, pending []TodoItem, reminded map[s
 // wokenTodoIDs 收集本轮实际展示给模型的待办 ID 集合（最多 [maxPromptTodos] 条）。
 //
 // 供主循环在下一轮结束检查时识别哪些被唤醒的待办仍既未完成也未挂 cron 延后。
-func wokenTodoIDs(pending []TodoItem) map[string]struct{} {
+func wokenTodoIDs(pending []storecontract.TodoItem) map[string]struct{} {
 	limit := min(len(pending), maxPromptTodos)
 	if limit == 0 {
 		return nil
@@ -167,7 +168,7 @@ func wokenTodoIDs(pending []TodoItem) map[string]struct{} {
 // unhandledTodoIDs 筛选上一轮已唤醒且当前仍处于 pending 状态的待办 ID 集合。
 //
 // 这类待办不会被扣留、丢弃或转死信，而是在下一轮上下文中附带明确提醒。
-func unhandledTodoIDs(pending []TodoItem, prevWoken map[string]struct{}) map[string]struct{} {
+func unhandledTodoIDs(pending []storecontract.TodoItem, prevWoken map[string]struct{}) map[string]struct{} {
 	if len(prevWoken) == 0 || len(pending) == 0 {
 		return nil
 	}
@@ -261,7 +262,7 @@ func (e *Engine) observationSink() mcpcontract.ObservationSink {
 		if ctx.Err() != nil {
 			return false
 		}
-		_, newly, err := e.todo.enqueueObservation(ctx, obs)
+		_, newly, err := e.todo.enqueueObservation(ctx, mcpObservationToStore(obs))
 		if err != nil {
 			if ctx.Err() != nil {
 				return false

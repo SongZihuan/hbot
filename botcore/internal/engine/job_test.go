@@ -12,6 +12,7 @@ import (
 	"time"
 
 	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
+	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
 )
 
 func TestTimeoutPolicyValidationAndRegistrationErrors(t *testing.T) {
@@ -131,7 +132,7 @@ func TestBackgroundTimeoutStartsFromHandoff(t *testing.T) {
 		policy           llmcontract.ToolTimeoutPolicy
 		workDuration     time.Duration
 		expectFGError    bool
-		expectJobStatus  JobStatus
+		expectJobStatus  storecontract.JobStatus
 		expectResultText string
 	}{
 		{
@@ -145,7 +146,7 @@ func TestBackgroundTimeoutStartsFromHandoff(t *testing.T) {
 				MaxBackground:     time.Second,
 			},
 			workDuration:     120 * time.Millisecond,
-			expectJobStatus:  JobCompleted,
+			expectJobStatus:  storecontract.JobCompleted,
 			expectResultText: "survived-handoff",
 		},
 		{
@@ -158,7 +159,7 @@ func TestBackgroundTimeoutStartsFromHandoff(t *testing.T) {
 				DefaultBackground: 100 * time.Millisecond,
 				MaxBackground:     time.Second,
 			},
-			expectJobStatus:  JobTimedOut,
+			expectJobStatus:  storecontract.JobTimedOut,
 			expectResultText: "副作用不确定",
 		},
 		{
@@ -218,7 +219,7 @@ func TestBackgroundTimeoutStartsFromHandoff(t *testing.T) {
 			}
 			waitUntil(t, 2*time.Second, func() bool {
 				j, _ := js.GetJob(ctx, "J1")
-				return j.Status != JobRunning
+				return j.Status != storecontract.JobRunning
 			}, "expected J1 finished")
 			j, _ := js.GetJob(ctx, "J1")
 			if j.Status != tc.expectJobStatus || !strings.Contains(j.Result, tc.expectResultText) {
@@ -273,10 +274,10 @@ func TestBackgroundUnlimitedCanBeInspectedAndCancelledWithoutDuplicate(t *testin
 
 	// 取消后工作协程退出不得覆盖终态，也不得产生额外待办。
 	j, _ := js.GetJob(ctx, "J1")
-	if j.Status != JobCancelled {
+	if j.Status != storecontract.JobCancelled {
 		t.Fatalf("expected job remain cancelled, got %+v", j)
 	}
-	pending, _ := st.ListTodos(ctx, TodoPending)
+	pending, _ := st.ListTodos(ctx, storecontract.TodoPending)
 	if len(pending) != 0 {
 		t.Fatalf("expected no duplicate todo emitted after cancel, got %+v", pending)
 	}
@@ -342,7 +343,7 @@ func TestBackgroundConcurrencyLimitAndRaceFreeSlotAccounting(t *testing.T) {
 
 	close(release)
 	waitUntil(t, 2*time.Second, func() bool {
-		jobs, _ := js.ListJobs(ctx, JobRunning)
+		jobs, _ := js.ListJobs(ctx, storecontract.JobRunning)
 		return len(jobs) == 0
 	}, "expected active jobs drained")
 	// 释放名额后可以再次提交。

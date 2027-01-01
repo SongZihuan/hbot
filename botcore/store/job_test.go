@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SongZihuan/hbot/botcore/internal/engine"
+	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
 )
 
 func TestStoreJobLifecycleAndInterruptIdempotency(t *testing.T) {
@@ -18,18 +18,18 @@ func TestStoreJobLifecycleAndInterruptIdempotency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	j1, err := s.CreateJob(ctx, engine.JobCreateInput{
+	j1, err := s.CreateJob(ctx, storecontract.JobCreateInput{
 		ToolCallID:        "c1",
 		ToolName:          "op__long",
 		Arguments:         `{"x":1}`,
 		ForegroundTimeout: time.Second,
 		BackgroundTimeout: 5 * time.Minute,
 	})
-	if err != nil || j1.ID != "J1" || j1.Status != engine.JobRunning {
+	if err != nil || j1.ID != "J1" || j1.Status != storecontract.JobRunning {
 		t.Fatalf("CreateJob J1: %+v err=%v", j1, err)
 	}
 	const backgroundTimeoutUnlimited time.Duration = -1
-	j2, err := s.CreateJob(ctx, engine.JobCreateInput{
+	j2, err := s.CreateJob(ctx, storecontract.JobCreateInput{
 		ToolCallID:        "c2",
 		ToolName:          "op__stuck",
 		ForegroundTimeout: 0,
@@ -39,24 +39,24 @@ func TestStoreJobLifecycleAndInterruptIdempotency(t *testing.T) {
 		t.Fatalf("CreateJob J2: %+v err=%v", j2, err)
 	}
 
-	notice := engine.JobTodoNotice{
+	notice := storecontract.JobTodoNotice{
 		EventName: "job.completed",
 		Title:     "background job J1 completed (op__long)",
 		Detail:    json.RawMessage(`{"job_id":"J1","result":"ok"}`),
 	}
-	doneJ1, newly, err := s.CompleteJob(ctx, engine.JobCompleteInput{
+	doneJ1, newly, err := s.CompleteJob(ctx, storecontract.JobCompleteInput{
 		ID:     j1.ID,
-		Status: engine.JobCompleted,
+		Status: storecontract.JobCompleted,
 		Result: "ok",
 		Todo:   &notice,
 	})
-	if err != nil || !newly || doneJ1.Status != engine.JobCompleted {
+	if err != nil || !newly || doneJ1.Status != storecontract.JobCompleted {
 		t.Fatalf("CompleteJob J1: %+v newly=%v err=%v", doneJ1, newly, err)
 	}
 	// 幂等重复完成不得再次入队。
-	_, newlyDup, err := s.CompleteJob(ctx, engine.JobCompleteInput{
+	_, newlyDup, err := s.CompleteJob(ctx, storecontract.JobCompleteInput{
 		ID:     j1.ID,
-		Status: engine.JobFailed,
+		Status: storecontract.JobFailed,
 		Result: "dup",
 		Todo:   &notice,
 	})
@@ -88,7 +88,7 @@ func TestStoreJobLifecycleAndInterruptIdempotency(t *testing.T) {
 		t.Fatalf("InterruptRunningJobs 2: %+v count=%d err=%v", interrupted2, count2, err)
 	}
 
-	todos, err := s2.ListTodos(ctx, engine.TodoPending)
+	todos, err := s2.ListTodos(ctx, storecontract.TodoPending)
 	if err != nil || len(todos) != 2 {
 		t.Fatalf("expected 2 pending job todos (J1 completed + J2 interrupted), got %+v err=%v", todos, err)
 	}
