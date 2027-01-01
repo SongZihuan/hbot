@@ -15,6 +15,7 @@ import (
 	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
 	mcpcontract "github.com/SongZihuan/hbot/botcore/common/mcp"
 	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
+	"github.com/SongZihuan/hbot/botcore/todo"
 )
 
 type memStore struct {
@@ -344,20 +345,20 @@ func TestSyncLoopKeepsWakingBlocksWhenEmptyAndWakesOnEvent(t *testing.T) {
 			return &llmcontract.ThinkResponse{Content: "thinking without resolving"}, nil
 		case 2:
 			// 只读 todo__list 也不会移出队列。
-			return &llmcontract.ThinkResponse{ToolCalls: []llmcontract.ToolCall{{ID: "l1", Name: ToolTodoList}}}, nil
+			return &llmcontract.ThinkResponse{ToolCalls: []llmcontract.ToolCall{{ID: "l1", Name: todo.ToolList}}}, nil
 		case 3:
 			// 分别通过三种结局清空 T1、T2、T3。
 			return &llmcontract.ThinkResponse{ToolCalls: []llmcontract.ToolCall{
-				{ID: "r1", Name: ToolTodoComplete, Arguments: json.RawMessage(`{"id":"` + t1.ID + `","notes":"ok"}`)},
-				{ID: "r2", Name: ToolTodoAbandon, Arguments: json.RawMessage(`{"id":"` + t2.ID + `","reason":"nope"}`)},
-				{ID: "r3", Name: ToolTodoDefer, Arguments: json.RawMessage(`{"id":"` + t3.ID + `","after":"30m","reason":"later"}`)},
+				{ID: "r1", Name: todo.ToolComplete, Arguments: json.RawMessage(`{"id":"` + t1.ID + `","notes":"ok"}`)},
+				{ID: "r2", Name: todo.ToolAbandon, Arguments: json.RawMessage(`{"id":"` + t2.ID + `","reason":"nope"}`)},
+				{ID: "r3", Name: todo.ToolDefer, Arguments: json.RawMessage(`{"id":"` + t3.ID + `","after":"30m","reason":"later"}`)},
 			}}, nil
 		default:
 			for _, msg := range req.Messages {
 				if msg.Role == llmcontract.RoleUser && strings.Contains(msg.Content, "wake-after-sleep") {
 					sawWokenEvent.Store(true)
 					return &llmcontract.ThinkResponse{ToolCalls: []llmcontract.ToolCall{
-						{ID: "r4", Name: ToolTodoComplete, Arguments: json.RawMessage(`{"id":"T4"}`)},
+						{ID: "r4", Name: todo.ToolComplete, Arguments: json.RawMessage(`{"id":"T4"}`)},
 					}}, nil
 				}
 			}
@@ -449,7 +450,7 @@ func TestSyncLoopExecutesToolsSeriallyInOrder(t *testing.T) {
 			{ID: "c1", Name: "op__step1"},
 			{ID: "c2", Name: "op__step2"},
 			{ID: "c3", Name: "op__step3"},
-			{ID: "c4", Name: ToolTodoComplete, Arguments: json.RawMessage(`{"id":"T1"}`)},
+			{ID: "c4", Name: todo.ToolComplete, Arguments: json.RawMessage(`{"id":"T1"}`)},
 		}}, nil
 	}}
 	opTS := funcToolset{
@@ -534,14 +535,14 @@ func TestSyncLoopRetainsTodosArrivingDuringThink(t *testing.T) {
 			close(think1Entered)
 			<-releaseThink1
 			return &llmcontract.ThinkResponse{ToolCalls: []llmcontract.ToolCall{
-				{ID: "c1", Name: ToolTodoComplete, Arguments: json.RawMessage(`{"id":"T1"}`)},
+				{ID: "c1", Name: todo.ToolComplete, Arguments: json.RawMessage(`{"id":"T1"}`)},
 			}}, nil
 		}
 		for _, m := range req.Messages {
 			if m.Role == llmcontract.RoleUser && strings.Contains(m.Content, "during-think-event") {
 				sawSecond.Store(true)
 				return &llmcontract.ThinkResponse{ToolCalls: []llmcontract.ToolCall{
-					{ID: "c2", Name: ToolTodoComplete, Arguments: json.RawMessage(`{"id":"T2"}`)},
+					{ID: "c2", Name: todo.ToolComplete, Arguments: json.RawMessage(`{"id":"T2"}`)},
 				}}, nil
 			}
 		}
@@ -610,7 +611,7 @@ func TestSyncLoopRecoversAllTodosAndFailsOnStartupLoadError(t *testing.T) {
 		for i, item := range pending {
 			tcs = append(tcs, llmcontract.ToolCall{
 				ID:        fmt.Sprintf("done-%d-%d", calls.Load(), i),
-				Name:      ToolTodoComplete,
+				Name:      todo.ToolComplete,
 				Arguments: json.RawMessage(`{"id":"` + item.ID + `"}`),
 			})
 		}
@@ -657,7 +658,7 @@ func TestSyncLoopRetriesAfterThinkFailure(t *testing.T) {
 			return nil, errors.New("temporary outage")
 		}
 		return &llmcontract.ThinkResponse{ToolCalls: []llmcontract.ToolCall{
-			{ID: "c1", Name: ToolTodoComplete, Arguments: json.RawMessage(`{"id":"T1"}`)},
+			{ID: "c1", Name: todo.ToolComplete, Arguments: json.RawMessage(`{"id":"T1"}`)},
 		}}, nil
 	}}
 

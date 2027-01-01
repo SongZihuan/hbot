@@ -13,6 +13,7 @@ import (
 
 	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
 	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
+	"github.com/SongZihuan/hbot/botcore/todo"
 )
 
 func TestTimeoutPolicyValidationAndRegistrationErrors(t *testing.T) {
@@ -129,7 +130,7 @@ func TestForegroundCompletionAndTimeoutOverrides(t *testing.T) {
 	// 内置仅前台工具不允许设置后台超时。
 	fgOnly := *foregroundOnlyPolicy(200 * time.Millisecond)
 	r := jm.executeTool(ctx, toolExecInput{
-		call:   llmcontract.ToolCall{ID: "fg", Name: ToolTodoList, Arguments: json.RawMessage(`{"background_timeout":"5s"}`)},
+		call:   llmcontract.ToolCall{ID: "fg", Name: todo.ToolList, Arguments: json.RawMessage(`{"background_timeout":"5s"}`)},
 		invoke: ts.Call,
 		policy: fgOnly,
 	}).result
