@@ -34,13 +34,12 @@ type ServerConfig struct {
 
 // Config is the root host configuration stored at ~/.hbot/config.yaml.
 //
-// 新布局下该文件只保留底座项。Bots 在 Load 后填入已成功加载的定义；
-// 旧版把 bots 写在 config.yaml 里的文件仍会被识别。BotErrors 记录
-// 单个 Bot 定义加载失败的原因，不影响 Server 启动。
+// 该文件只保留底座项。Bots 在 Load 后从 bot.d/<bot_id>.yaml 填入已成功加载的定义；
+// BotErrors 记录单个 Bot 定义加载失败的原因，不影响 Server 启动。
 type Config struct {
 	HomeDir   string            `koanf:"home_dir" yaml:"home_dir"`
 	Server    ServerConfig      `koanf:"server" yaml:"server,omitempty"`
-	Bots      []BotConfig       `koanf:"bots" yaml:"bots,omitempty"`
+	Bots      []BotConfig       `koanf:"-" yaml:"-"`
 	BotErrors map[string]string `koanf:"-" yaml:"-"`
 }
 
@@ -203,6 +202,9 @@ func Load(homeOverride, configOverride string) (*Config, error) {
 	if err := k.Load(file.Provider(configPath), yaml.Parser()); err != nil {
 		return nil, fmt.Errorf("config: load %s: %w", configPath, err)
 	}
+	if k.Exists("bots") {
+		return nil, fmt.Errorf("config: %s: top-level \"bots\" is no longer supported; move bot definitions to %s/<bot_id>.yaml", configPath, BotConfigDirName)
+	}
 	var cfg Config
 	if err := k.Unmarshal("", &cfg); err != nil {
 		return nil, fmt.Errorf("config: unmarshal %s: %w", configPath, err)
@@ -213,8 +215,7 @@ func Load(homeOverride, configOverride string) (*Config, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
-	legacy := cfg.Bots
-	if err := cfg.attachBotConfigs(legacy); err != nil {
+	if err := cfg.attachBotConfigs(); err != nil {
 		return nil, err
 	}
 	return &cfg, nil

@@ -25,12 +25,6 @@ func TestBundleExportImportRoundTrip(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(src, "memory", "notes.md"), []byte("# Notes\nhi"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(src, "todo.json"), []byte(`{"items":{}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(src, "clock.json"), []byte(`{"alarms":{}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	// Sidecars and locks must NOT be exported.
 	if err := os.WriteFile(filepath.Join(src, ".lock"), []byte("locked"), 0o600); err != nil {
 		t.Fatal(err)
@@ -46,7 +40,7 @@ func TestBundleExportImportRoundTrip(t *testing.T) {
 		t.Fatalf("ImportBundle: %v", err)
 	}
 
-	for _, rel := range []string{"manifest.json", "state.db", "todo.json", "clock.json", filepath.Join("memory", "notes.md")} {
+	for _, rel := range []string{"manifest.json", "state.db", filepath.Join("memory", "notes.md")} {
 		if _, err := os.Stat(filepath.Join(dst, rel)); err != nil {
 			t.Fatalf("expected %s after import: %v", rel, err)
 		}

@@ -12,8 +12,8 @@ import (
 	"strings"
 )
 
-// bundleTopEntries 列出轻状态包导出/导入白名单；保留 todo.json、workboard.json 与 clock.json 以兼容旧版数据自动迁移。
-var bundleTopEntries = []string{"manifest.json", "state.db", "memory", "todo.json", "workboard.json", "clock.json"}
+// bundleTopEntries 列出轻状态包导出/导入白名单。
+var bundleTopEntries = []string{"manifest.json", "state.db", "memory"}
 
 // ExportBundle packs a bot's light state bundle into outTarGz.
 // Runtime lock files, SQLite WAL sidecars, and secret credentials are excluded.
@@ -179,7 +179,7 @@ func ImportBundleFromReader(r io.Reader, botDir string) error {
 }
 
 func isAllowedBundlePath(rel string) bool {
-	if rel == "manifest.json" || rel == "state.db" || rel == "memory" || rel == "todo.json" || rel == "workboard.json" || rel == "clock.json" {
+	if rel == "manifest.json" || rel == "state.db" || rel == "memory" {
 		return true
 	}
 	return strings.HasPrefix(rel, "memory"+string(os.PathSeparator))

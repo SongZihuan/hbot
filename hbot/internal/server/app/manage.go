@@ -15,7 +15,7 @@ func (a *App) GetBot(id string) (config.BotConfig, error) {
 
 // PushBot 校验并原子写入 bot.d/<bot_id>.yaml，然后只热重启该 Bot。
 //
-// 校验失败时不落盘。同名时 bot.d 覆盖 config.yaml 的 bots:。重建失败时定义已保存，该 Bot 标为 failed。
+// 校验失败时不落盘。重建失败时定义已保存，该 Bot 标为 failed。
 func (a *App) PushBot(id string, raw []byte) error {
 	bc, err := config.ParseBotYAML(raw, id)
 	if err != nil {
@@ -34,8 +34,6 @@ func (a *App) PushBot(id string, raw []byte) error {
 }
 
 // DeleteBot 停止指定 Bot 并删除 bot.d 中的定义，保留 bots/<bot_id>/ 运行时状态。
-//
-// 若 config.yaml 仍有同名 bots:，本次运行保持卸载；Server 重启后旧条目会再次加载。
 func (a *App) DeleteBot(id string) error {
 	if err := config.ValidateBotID(id); err != nil {
 		return err

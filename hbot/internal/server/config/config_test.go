@@ -65,17 +65,21 @@ func TestSaveDefaultAndLoad(t *testing.T) {
 func TestLoadEventLogConfig(t *testing.T) {
 	home := t.TempDir()
 	cfgPath := filepath.Join(home, DefaultConfigFileName)
-	raw := `home_dir: ` + home + `
-bots:
-  - id: default
-    event_log_retain_days: -1
-    event_log_disabled: true
-    llm:
-      provider: openai
-      model: gpt-4o-mini
-`
-	if err := os.WriteFile(cfgPath, []byte(raw), 0o600); err != nil {
+	if err := os.WriteFile(cfgPath, []byte("home_dir: "+home+"\n"), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
+	}
+	if err := os.MkdirAll(BotConfigDir(home), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	botRaw := `id: default
+event_log_retain_days: -1
+event_log_disabled: true
+llm:
+  provider: openai
+  model: gpt-4o-mini
+`
+	if err := os.WriteFile(BotConfigPath(home, "default"), []byte(botRaw), 0o600); err != nil {
+		t.Fatalf("write bot config: %v", err)
 	}
 	cfg, err := Load(home, cfgPath)
 	if err != nil {
@@ -89,18 +93,22 @@ bots:
 func TestLoadIRCConfigRequiresAddrAndNick(t *testing.T) {
 	home := t.TempDir()
 	cfgPath := filepath.Join(home, DefaultConfigFileName)
-	raw := `home_dir: ` + home + `
-bots:
-  - id: default
-    llm:
-      provider: openai
-      model: gpt-4o-mini
-    irc:
-      enabled: true
-      nick: hbot
-`
-	if err := os.WriteFile(cfgPath, []byte(raw), 0o600); err != nil {
+	if err := os.WriteFile(cfgPath, []byte("home_dir: "+home+"\n"), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
+	}
+	if err := os.MkdirAll(BotConfigDir(home), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	botRaw := `id: default
+llm:
+  provider: openai
+  model: gpt-4o-mini
+irc:
+  enabled: true
+  nick: hbot
+`
+	if err := os.WriteFile(BotConfigPath(home, "default"), []byte(botRaw), 0o600); err != nil {
+		t.Fatalf("write bot config: %v", err)
 	}
 	cfg, err := Load(home, cfgPath)
 	if err != nil {
@@ -113,19 +121,17 @@ bots:
 		t.Fatalf("expected bot error for irc.enabled without addr, got %+v", cfg.BotErrors)
 	}
 
-	raw = `home_dir: ` + home + `
-bots:
-  - id: default
-    llm:
-      provider: openai
-      model: gpt-4o-mini
-    irc:
-      enabled: true
-      addr: 127.0.0.1:6667
-      nick: hbot
+	botRaw = `id: default
+llm:
+  provider: openai
+  model: gpt-4o-mini
+irc:
+  enabled: true
+  addr: 127.0.0.1:6667
+  nick: hbot
 `
-	if err := os.WriteFile(cfgPath, []byte(raw), 0o600); err != nil {
-		t.Fatalf("write config: %v", err)
+	if err := os.WriteFile(BotConfigPath(home, "default"), []byte(botRaw), 0o600); err != nil {
+		t.Fatalf("write bot config: %v", err)
 	}
 	cfg, err = Load(home, cfgPath)
 	if err != nil {
@@ -136,37 +142,12 @@ bots:
 	}
 }
 
-func TestLoadIgnoresLegacyStarterClockField(t *testing.T) {
-	home := t.TempDir()
-	cfgPath := filepath.Join(home, DefaultConfigFileName)
-	raw := `home_dir: ` + home + `
-bots:
-  - id: default
-    llm:
-      provider: openai
-      model: gpt-4o-mini
-    starter:
-      clock: true
-`
-	if err := os.WriteFile(cfgPath, []byte(raw), 0o600); err != nil {
-		t.Fatalf("write legacy config: %v", err)
-	}
-	cfg, err := Load(home, cfgPath)
-	if err != nil {
-		t.Fatalf("expected legacy starter.clock field ignored without error, got %v", err)
-	}
-	if len(cfg.Bots) != 1 || cfg.Bots[0].ID != "default" {
-		t.Fatalf("unexpected cfg: %+v", cfg)
-	}
-}
-
 func TestLoadAllowsEmptyBots(t *testing.T) {
 	home := t.TempDir()
 	cfgPath := filepath.Join(home, DefaultConfigFileName)
 	raw := `home_dir: ` + home + `
 server:
   ops_addr: 127.0.0.1:9090
-bots: []
 `
 	if err := os.WriteFile(cfgPath, []byte(raw), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
@@ -209,28 +190,6 @@ func TestLoadBotDirAndIsolateBrokenFile(t *testing.T) {
 	}
 	if strings.TrimSpace(cfg.BotErrors["broken"]) == "" {
 		t.Fatalf("expected broken bot error, got %+v", cfg.BotErrors)
-	}
-}
-
-func TestLoadLegacyBotsInConfigYAML(t *testing.T) {
-	home := t.TempDir()
-	cfgPath := filepath.Join(home, DefaultConfigFileName)
-	raw := `home_dir: ` + home + `
-bots:
-  - id: default
-    llm:
-      provider: openai
-      model: gpt-4o-mini
-`
-	if err := os.WriteFile(cfgPath, []byte(raw), 0o600); err != nil {
-		t.Fatalf("write legacy config: %v", err)
-	}
-	cfg, err := Load(home, cfgPath)
-	if err != nil {
-		t.Fatalf("legacy Load: %v", err)
-	}
-	if len(cfg.Bots) != 1 || cfg.Bots[0].ID != "default" {
-		t.Fatalf("expected legacy bot to load, got %+v", cfg.Bots)
 	}
 }
 

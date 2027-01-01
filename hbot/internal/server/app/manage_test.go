@@ -14,12 +14,20 @@ func TestPushBotValidationFailureDoesNotWrite(t *testing.T) {
 	defer func() { _ = a.Stop() }()
 
 	path := filepath.Join(a.cfg.HomeDir, "bot.d", "alpha.yaml")
-	err := a.PushBot("alpha", []byte("id: alpha\nllm:\n  provider: nope\n  model: x\n"))
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read existing alpha.yaml: %v", err)
+	}
+	err = a.PushBot("alpha", []byte("id: alpha\nllm:\n  provider: nope\n  model: x\n"))
 	if err == nil {
 		t.Fatal("expected push validation to fail")
 	}
-	if _, statErr := os.Stat(path); !os.IsNotExist(statErr) {
-		t.Fatalf("invalid push must not write %s, stat=%v", path, statErr)
+	afterRaw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read alpha.yaml after rejected push: %v", err)
+	}
+	if string(afterRaw) != string(before) {
+		t.Fatalf("invalid push must not overwrite %s", path)
 	}
 	after := botsByID(a.ListBots())
 	if after["alpha"].State != "running" || after["beta"].State != "running" {
@@ -208,21 +216,4 @@ func TestListBotsConcurrentWithPushDelete(t *testing.T) {
 		t.Fatalf("DeleteBot: %v", err)
 	}
 	<-done
-}
-
-func TestPushBotOverridesLegacyConfig(t *testing.T) {
-	a := startTwoHealthyBots(t)
-	defer func() { _ = a.Stop() }()
-
-	raw := []byte("id: alpha\nllm:\n  provider: openai\n  model: gpt-4o\n")
-	if err := a.PushBot("alpha", raw); err != nil {
-		t.Fatalf("PushBot: %v", err)
-	}
-	got, err := a.GetBot("alpha")
-	if err != nil {
-		t.Fatalf("GetBot: %v", err)
-	}
-	if got.LLM.Model != "gpt-4o" {
-		t.Fatalf("bot.d should override legacy config.yaml, got model %q", got.LLM.Model)
-	}
 }

@@ -107,7 +107,7 @@ func TestBuildServiceEnvReplacesEphemeralFNM(t *testing.T) {
 func TestRunEmptyBotsKeepsOpsUp(t *testing.T) {
 	home := t.TempDir()
 	opsAddr := freeTCPAddr(t)
-	writeHostConfig(t, home, opsAddr, "bots: []\n")
+	writeHostConfig(t, home, opsAddr)
 
 	st, bots := runHostUntilReady(t, home)
 	if st.State != "running" {
@@ -127,16 +127,16 @@ func TestRunEmptyBotsKeepsOpsUp(t *testing.T) {
 func TestRunFailedBotKeepsHealthyBotAndOps(t *testing.T) {
 	home := t.TempDir()
 	opsAddr := freeTCPAddr(t)
-	writeHostConfig(t, home, opsAddr, `
-bots:
-  - id: healthy
-    llm:
-      provider: openai
-      model: gpt-4o-mini
-  - id: broken
-    llm:
-      provider: openai
-      model: gpt-4o-mini
+	writeHostConfig(t, home, opsAddr)
+	writeHostBot(t, home, "healthy", `id: healthy
+llm:
+  provider: openai
+  model: gpt-4o-mini
+`)
+	writeHostBot(t, home, "broken", `id: broken
+llm:
+  provider: openai
+  model: gpt-4o-mini
 `)
 	if err := app.SecretSet(home, filepath.Join(home, "config.yaml"), "healthy", "llm", "sk-test-healthy"); err != nil {
 		t.Fatalf("SecretSet: %v", err)
@@ -207,11 +207,22 @@ func runHostUntilReady(t *testing.T, home string) (Status, []app.BotInfo) {
 	return st, listOpsBots(t, st.OpsAddr, token)
 }
 
-func writeHostConfig(t *testing.T, home, opsAddr, body string) {
+func writeHostConfig(t *testing.T, home, opsAddr string) {
 	t.Helper()
-	raw := "home_dir: " + home + "\nserver:\n  ops_addr: " + opsAddr + "\n" + body
+	raw := "home_dir: " + home + "\nserver:\n  ops_addr: " + opsAddr + "\n"
 	if err := os.WriteFile(filepath.Join(home, "config.yaml"), []byte(raw), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
+	}
+}
+
+func writeHostBot(t *testing.T, home, id, body string) {
+	t.Helper()
+	dir := filepath.Join(home, "bot.d")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatalf("mkdir bot.d: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, id+".yaml"), []byte(body), 0o600); err != nil {
+		t.Fatalf("write bot %s: %v", id, err)
 	}
 }
 

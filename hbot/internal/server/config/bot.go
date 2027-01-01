@@ -96,42 +96,24 @@ func BotConfigPath(homeDir, botID string) string {
 	return filepath.Join(BotConfigDir(homeDir), botID+".yaml")
 }
 
-// attachBotConfigs 合并 bot.d 与旧版 config.yaml 中的 bots 列表。
+// attachBotConfigs 从 bot.d 加载全部独立 Bot 定义。
 //
-// 单个 Bot 定义损坏时只记入 BotErrors，不让 Load 失败。同名时 bot.d 优先。
+// 单个 Bot 定义损坏时只记入 BotErrors，不让 Load 失败。
 // bot.d 存在但无法读取时返回错误，避免把全部文件型 Bot 静默丢掉。
-func (c *Config) attachBotConfigs(legacy []BotConfig) error {
+func (c *Config) attachBotConfigs() error {
 	c.Bots = nil
 	c.BotErrors = make(map[string]string)
-	seen := make(map[string]struct{})
 
 	items, err := readBotConfigDir(c.HomeDir)
 	if err != nil {
 		return err
 	}
 	for _, item := range items {
-		seen[item.id] = struct{}{}
 		if item.err != nil {
 			c.BotErrors[item.id] = item.err.Error()
 			continue
 		}
 		c.Bots = append(c.Bots, item.cfg)
-	}
-	for i := range legacy {
-		bc := legacy[i]
-		id := strings.TrimSpace(bc.ID)
-		if id == "" {
-			id = fmt.Sprintf("legacy-%d", i)
-		}
-		if _, exists := seen[id]; exists {
-			continue
-		}
-		seen[id] = struct{}{}
-		if err := ValidateBot(&bc); err != nil {
-			c.BotErrors[id] = err.Error()
-			continue
-		}
-		c.Bots = append(c.Bots, bc)
 	}
 	sort.Slice(c.Bots, func(i, j int) bool { return c.Bots[i].ID < c.Bots[j].ID })
 	return nil
