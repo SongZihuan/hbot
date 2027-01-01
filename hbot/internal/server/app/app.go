@@ -45,6 +45,7 @@ type App struct {
 	logger  *slog.Logger
 
 	mu      sync.Mutex
+	opMu    sync.Mutex // 串行化单个 Bot 的启动、停止与状态包导入导出，避免与 App.Start 交错
 	runCtx  context.Context
 	botCfgs map[string]config.BotConfig
 	failed  map[string]string // 启动失败的 bot_id -> 原因；成功启动后删除
@@ -160,6 +161,9 @@ func (a *App) Stop() error {
 	a.stopped = true
 	a.mu.Unlock()
 
+	a.opMu.Lock()
+	defer a.opMu.Unlock()
+
 	mgrErr := a.mgr.StopAll()
 	secErr := a.secrets.Close()
 	if mgrErr != nil {
@@ -207,6 +211,8 @@ func (a *App) ExportBotBundle(botID string, w io.Writer) error {
 	if _, err := a.lookupBotConfig(botID); err != nil {
 		return err
 	}
+	a.opMu.Lock()
+	defer a.opMu.Unlock()
 	wasRunning := a.mgr.IsRunning(botID)
 	if wasRunning {
 		if err := a.mgr.Stop(botID); err != nil {
@@ -215,9 +221,7 @@ func (a *App) ExportBotBundle(botID string, w io.Writer) error {
 	}
 	exportErr := bots.ExportBundleToWriter(a.cfg.BotDir(botID), w)
 	if wasRunning {
-		if restartErr := a.StartBot(botID); restartErr != nil && exportErr == nil {
-			exportErr = restartErr
-		}
+		return a.restartAfterBundleLocked(botID, exportErr)
 	}
 	return exportErr
 }
@@ -228,6 +232,8 @@ func (a *App) ImportBotBundle(botID string, r io.Reader) error {
 	if _, err := a.lookupBotConfig(botID); err != nil {
 		return err
 	}
+	a.opMu.Lock()
+	defer a.opMu.Unlock()
 	wasRunning := a.mgr.IsRunning(botID)
 	if wasRunning {
 		if err := a.mgr.Stop(botID); err != nil {
@@ -236,11 +242,26 @@ func (a *App) ImportBotBundle(botID string, r io.Reader) error {
 	}
 	importErr := bots.ImportBundleFromReader(r, a.cfg.BotDir(botID))
 	if wasRunning {
-		if restartErr := a.StartBot(botID); restartErr != nil && importErr == nil {
-			importErr = restartErr
-		}
+		return a.restartAfterBundleLocked(botID, importErr)
 	}
 	return importErr
+}
+
+// restartAfterBundleLocked 在已持有 [App.opMu] 时，于状态包操作后重新启动 Bot。
+//
+// prev 是导出或导入本身的错误；重启失败时仅在 prev 为空时返回重启错误。
+func (a *App) restartAfterBundleLocked(botID string, prev error) error {
+	bc, err := a.lookupBotConfig(botID)
+	if err != nil {
+		if prev == nil {
+			return err
+		}
+		return prev
+	}
+	if restartErr := a.startBotLocked(bc); restartErr != nil && prev == nil {
+		return restartErr
+	}
+	return prev
 }
 
 // Run starts all configured bots and blocks until ctx is cancelled.
