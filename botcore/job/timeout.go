@@ -1,4 +1,4 @@
-package engine
+package job
 
 import (
 	"bytes"
@@ -12,10 +12,10 @@ import (
 )
 
 const (
-	// jobParamForegroundTimeout 是模型覆盖前台超时的控制参数名。
-	jobParamForegroundTimeout = "foreground_timeout"
-	// jobParamBackgroundTimeout 是模型覆盖后台超时的控制参数名。
-	jobParamBackgroundTimeout = "background_timeout"
+	// paramForegroundTimeout 是模型覆盖前台超时的控制参数名。
+	paramForegroundTimeout = "foreground_timeout"
+	// paramBackgroundTimeout 是模型覆盖后台超时的控制参数名。
+	paramBackgroundTimeout = "background_timeout"
 )
 
 // resolvedToolCall 保存解析并剥离超时控制参数后的调用与有效超时。
@@ -51,7 +51,7 @@ func resolveToolCall(call llmcontract.ToolCall, spec llmcontract.ToolSpec, polic
 	var fg, bg time.Duration
 	var fgChanged, bgChanged bool
 	var err error
-	if schemaDeclaresProperty(spec.InputSchema, jobParamForegroundTimeout) {
+	if schemaDeclaresProperty(spec.InputSchema, paramForegroundTimeout) {
 		fg = policy.DefaultForeground
 	} else {
 		fg, fgChanged, err = extractForegroundOverride(obj, policy)
@@ -59,7 +59,7 @@ func resolveToolCall(call llmcontract.ToolCall, spec llmcontract.ToolSpec, polic
 			return resolvedToolCall{}, err
 		}
 	}
-	if schemaDeclaresProperty(spec.InputSchema, jobParamBackgroundTimeout) {
+	if schemaDeclaresProperty(spec.InputSchema, paramBackgroundTimeout) {
 		bg = policy.DefaultBackground
 	} else {
 		bg, bgChanged, err = extractBackgroundOverride(obj, policy)
@@ -70,7 +70,7 @@ func resolveToolCall(call llmcontract.ToolCall, spec llmcontract.ToolSpec, polic
 	out.fg = fg
 	out.bg = bg
 	if out.fg == 0 && out.bg == 0 {
-		return resolvedToolCall{}, fmt.Errorf("%s and %s cannot both be 0", jobParamForegroundTimeout, jobParamBackgroundTimeout)
+		return resolvedToolCall{}, fmt.Errorf("%s and %s cannot both be 0", paramForegroundTimeout, paramBackgroundTimeout)
 	}
 	if fgChanged || bgChanged {
 		clean, err := json.Marshal(obj)
@@ -84,46 +84,46 @@ func resolveToolCall(call llmcontract.ToolCall, spec llmcontract.ToolSpec, polic
 
 // extractForegroundOverride 提取、剥离并校验可选的前台超时覆盖值。
 func extractForegroundOverride(obj map[string]json.RawMessage, policy llmcontract.ToolTimeoutPolicy) (fg time.Duration, changed bool, err error) {
-	raw, ok := obj[jobParamForegroundTimeout]
+	raw, ok := obj[paramForegroundTimeout]
 	if !ok {
 		return policy.DefaultForeground, false, nil
 	}
-	delete(obj, jobParamForegroundTimeout)
+	delete(obj, paramForegroundTimeout)
 	if isJSONNull(raw) {
 		return policy.DefaultForeground, true, nil
 	}
 	d, err := parseTimeoutValue(raw)
 	if err != nil {
-		return 0, true, fmt.Errorf("invalid %s: %w", jobParamForegroundTimeout, err)
+		return 0, true, fmt.Errorf("invalid %s: %w", paramForegroundTimeout, err)
 	}
 	if d < 0 {
-		return 0, true, fmt.Errorf("%s must be >= 0 (got %s)", jobParamForegroundTimeout, d)
+		return 0, true, fmt.Errorf("%s must be >= 0 (got %s)", paramForegroundTimeout, d)
 	}
 	if d > policy.MaxForeground {
-		return 0, true, fmt.Errorf("%s %s exceeds max %s", jobParamForegroundTimeout, d, policy.MaxForeground)
+		return 0, true, fmt.Errorf("%s %s exceeds max %s", paramForegroundTimeout, d, policy.MaxForeground)
 	}
 	return d, true, nil
 }
 
 // extractBackgroundOverride 提取、剥离并校验可选的后台超时覆盖值。
 func extractBackgroundOverride(obj map[string]json.RawMessage, policy llmcontract.ToolTimeoutPolicy) (bg time.Duration, changed bool, err error) {
-	raw, ok := obj[jobParamBackgroundTimeout]
+	raw, ok := obj[paramBackgroundTimeout]
 	if !ok {
 		return policy.DefaultBackground, false, nil
 	}
-	delete(obj, jobParamBackgroundTimeout)
+	delete(obj, paramBackgroundTimeout)
 	if isJSONNull(raw) {
 		return policy.DefaultBackground, true, nil
 	}
 	d, err := parseTimeoutValue(raw)
 	if err != nil {
-		return 0, true, fmt.Errorf("invalid %s: %w", jobParamBackgroundTimeout, err)
+		return 0, true, fmt.Errorf("invalid %s: %w", paramBackgroundTimeout, err)
 	}
 	if d < llmcontract.BackgroundTimeoutUnlimited {
-		return 0, true, fmt.Errorf("%s must be >= 0 or -1 (got %s)", jobParamBackgroundTimeout, d)
+		return 0, true, fmt.Errorf("%s must be >= 0 or -1 (got %s)", paramBackgroundTimeout, d)
 	}
-	if jobBgExceeds(d, policy.MaxBackground) {
-		return 0, true, fmt.Errorf("%s %s exceeds max %s", jobParamBackgroundTimeout, jobFormatTimeoutValue(d), jobFormatTimeoutLimit(policy.MaxBackground))
+	if bgExceeds(d, policy.MaxBackground) {
+		return 0, true, fmt.Errorf("%s %s exceeds max %s", paramBackgroundTimeout, formatTimeoutValue(d), formatTimeoutLimit(policy.MaxBackground))
 	}
 	return d, true, nil
 }
@@ -198,8 +198,8 @@ func isJSONNull(raw json.RawMessage) bool {
 	return bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
 }
 
-// jobBgExceeds 判断后台超时 value 是否超过上限 maxVal（-1 视为无穷大）。
-func jobBgExceeds(value, maxVal time.Duration) bool {
+// bgExceeds 判断后台超时 value 是否超过上限 maxVal（-1 视为无穷大）。
+func bgExceeds(value, maxVal time.Duration) bool {
 	if maxVal == llmcontract.BackgroundTimeoutUnlimited {
 		return false
 	}
@@ -209,16 +209,16 @@ func jobBgExceeds(value, maxVal time.Duration) bool {
 	return value > maxVal
 }
 
-// jobFormatTimeoutValue 把后台超时时长格式化为可读文本。
-func jobFormatTimeoutValue(d time.Duration) string {
+// formatTimeoutValue 把后台超时时长格式化为可读文本。
+func formatTimeoutValue(d time.Duration) string {
 	if d == llmcontract.BackgroundTimeoutUnlimited {
 		return "unlimited(-1)"
 	}
 	return d.String()
 }
 
-// jobFormatTimeoutLimit 把后台超时上限格式化为可读文本。
-func jobFormatTimeoutLimit(d time.Duration) string {
+// formatTimeoutLimit 把后台超时上限格式化为可读文本。
+func formatTimeoutLimit(d time.Duration) string {
 	if d == llmcontract.BackgroundTimeoutUnlimited {
 		return "unlimited(-1)"
 	}

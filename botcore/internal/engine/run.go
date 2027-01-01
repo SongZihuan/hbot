@@ -9,10 +9,13 @@ import (
 	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
 	mcpcontract "github.com/SongZihuan/hbot/botcore/common/mcp"
 	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
+	"github.com/SongZihuan/hbot/botcore/job"
 	"github.com/SongZihuan/hbot/botcore/timeline"
 )
 
 const (
+	// defaultMaxBackgroundJobs 是未配置 MaxBackgroundJobs 时的默认并发后台任务上限。
+	defaultMaxBackgroundJobs = 8
 	// defaultRetryBackoff 是未配置 RetryBackoff 时的基础失败退避时长。
 	defaultRetryBackoff = time.Second
 	// maxBackoffShift 限制指数退避移位上限（最高 16 倍基础退避）。
@@ -24,8 +27,8 @@ const (
 // 唤醒顺序固定为 drainWake -> listPending -> 为空时 waitWake；
 // 后台事件源必须先写持久化待办队列再发 wakeCh 信号，因此检查与睡眠之间不会丢失唤醒。
 func (e *Engine) runLoop(ctx context.Context) error {
-	e.jobs.resetForRun(ctx)
-	defer e.jobs.shutdown()
+	e.jobs.ResetForRun(ctx)
+	defer e.jobs.Shutdown()
 	if err := e.startupRecover(ctx); err != nil {
 		if ctx.Err() != nil {
 			return nil
@@ -82,11 +85,11 @@ func (e *Engine) runLoop(ctx context.Context) error {
 
 // startupRecover 在主循环启动前恢复中断后台任务并预加载持久化待办队列。
 func (e *Engine) startupRecover(ctx context.Context) error {
-	interrupted, err := e.jobs.recoverInterrupted(ctx)
+	interrupted, err := e.jobs.RecoverInterrupted(ctx)
 	for _, j := range interrupted {
 		e.emitJob(j)
 	}
-	e.jobs.endRecovery()
+	e.jobs.EndRecovery()
 	if err != nil {
 		return err
 	}
@@ -224,16 +227,16 @@ func (e *Engine) runToolCalls(ctx context.Context, calls []llmcontract.ToolCall)
 		var res llmcontract.ToolResult
 		e.emitToolCall(tc)
 		toolStarted := time.Now()
-		skipped := urgentTriggered || hasUrgentSignal(urgentCh)
+		skipped := urgentTriggered || job.HasUrgentSignal(urgentCh)
 		if skipped {
 			urgentTriggered = true
 			skippedIDs = append(skippedIDs, tc.ID)
-			res = skippedToolResult(tc)
+			res = job.SkippedToolResult(tc)
 		} else {
 			e.emitToolStart(tc)
 			out := e.executeTool(ctx, tc, urgentCh)
-			res = out.result
-			if out.urgent {
+			res = out.Result
+			if out.Urgent {
 				urgentTriggered = true
 			}
 			e.emitToolDone(tc, res, toolStarted)
@@ -260,27 +263,27 @@ func (e *Engine) runToolCalls(ctx context.Context, calls []llmcontract.ToolCall)
 }
 
 // executeTool 按工具前后台超时策略与突发思考信号执行单个工具调用，并补齐配对字段 tool_call_id 与 name。
-func (e *Engine) executeTool(ctx context.Context, call llmcontract.ToolCall, urgentCh <-chan struct{}) execOutcome {
+func (e *Engine) executeTool(ctx context.Context, call llmcontract.ToolCall, urgentCh <-chan struct{}) job.ExecOutcome {
 	ts, spec, ok := e.resolveTool(call.Name)
 	if !ok {
-		return execOutcome{
-			result: toolErrResult(call, "no toolset found for tool "+call.Name),
-			urgent: hasUrgentSignal(urgentCh),
+		return job.ExecOutcome{
+			Result: toolErrResult(call, "no toolset found for tool "+call.Name),
+			Urgent: job.HasUrgentSignal(urgentCh),
 		}
 	}
 	policy, err := e.effectiveToolPolicy(spec)
 	if err != nil {
-		return execOutcome{
-			result: toolErrResult(call, err.Error()),
-			urgent: hasUrgentSignal(urgentCh),
+		return job.ExecOutcome{
+			Result: toolErrResult(call, err.Error()),
+			Urgent: job.HasUrgentSignal(urgentCh),
 		}
 	}
-	return e.jobs.executeTool(ctx, toolExecInput{
-		call:     call,
-		spec:     spec,
-		invoke:   ts.Call,
-		policy:   policy,
-		urgentCh: urgentCh,
+	return e.jobs.Execute(ctx, job.ExecInput{
+		Call:     call,
+		Spec:     spec,
+		Invoke:   ts.Call,
+		Policy:   policy,
+		UrgentCh: urgentCh,
 	})
 }
 
