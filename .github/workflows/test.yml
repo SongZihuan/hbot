@@ -195,7 +195,7 @@ jobs:
             header="$(head -n 1 "${profile}")"
             while IFS= read -r pkg; do
               [ -n "${pkg}" ] || continue
-              pkg_profile="${RUNNER_TEMP}/cover-pkg.out"
+              pkg_profile="${RUNNER_TEMP}/pkg-scratch.coverprofile"
               {
                 printf '%s\n' "${header}"
                 awk -v p="${pkg}" 'NR > 1 { f = $1; sub(/\/[^\/]+:.*$/, "", f); if (f == p) print }' "${profile}"
