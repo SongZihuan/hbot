@@ -10,12 +10,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/SongZihuan/hbot/hbot/internal/server/app"
+	"github.com/SongZihuan/hbot/hbot/internal/server/botruntime"
+	"github.com/SongZihuan/hbot/hbot/internal/server/config"
 	"github.com/SongZihuan/hbot/hbot/internal/server/opsapi"
 )
 
 func runDefaultApp(ctx context.Context, home, configPath string, logWriter io.Writer) error {
-	a, err := app.New(app.RunOptions{
+	rt, err := botruntime.New(botruntime.Options{
 		HomeDir:    home,
 		ConfigPath: configPath,
 		LogWriter:  logWriter,
@@ -23,14 +24,14 @@ func runDefaultApp(ctx context.Context, home, configPath string, logWriter io.Wr
 	if err != nil {
 		return err
 	}
-	defer func() { _ = a.Stop() }()
+	defer func() { _ = rt.Close() }()
 
-	tokens, err := opsapi.OpenTokenStore(a.Config().OpsTokensPath())
+	tokens, err := opsapi.OpenTokenStore(rt.Config().OpsTokensPath())
 	if err != nil {
 		return err
 	}
 	pair := opsapi.NewPairManager(tokens)
-	opsAddr := a.Config().Server.OpsAddr
+	opsAddr := rt.Config().Server.OpsAddr
 	opsLn, err := net.Listen("tcp", opsAddr)
 	if err != nil {
 		return fmt.Errorf("host: listen ops %s: %w", opsAddr, err)
@@ -40,10 +41,10 @@ func runDefaultApp(ctx context.Context, home, configPath string, logWriter io.Wr
 	opsSrv := &http.Server{
 		Addr: opsAddr,
 		Handler: opsapi.NewHandler(opsapi.Options{
-			Controller: a,
+			Controller: rt,
 			Tokens:     tokens,
 			Pair:       pair,
-			Version:    app.Version,
+			Version:    config.Version,
 			OpsAddr:    opsAddr,
 			StartedAt:  time.Now().UTC(),
 			ReadLogs: func(_ context.Context, lines int, w io.Writer) error {
@@ -58,13 +59,13 @@ func runDefaultApp(ctx context.Context, home, configPath string, logWriter io.Wr
 		}
 	}()
 
-	if err := a.Start(ctx); err != nil {
+	if err := rt.Start(ctx); err != nil {
 		shutdownOpsServer(opsSrv, opsLn)
 		return err
 	}
 	<-ctx.Done()
 	shutdownOpsServer(opsSrv, opsLn)
-	return a.Stop()
+	return rt.Close()
 }
 
 func shutdownOpsServer(srv *http.Server, ln net.Listener) {

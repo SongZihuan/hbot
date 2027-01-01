@@ -1,4 +1,4 @@
-package bots_test
+package botruntime_test
 
 import (
 	"bytes"
@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/SongZihuan/hbot/hbot/internal/server/bots"
+	"github.com/SongZihuan/hbot/hbot/internal/server/botruntime"
 )
 
 func TestBundleExportImportRoundTrip(t *testing.T) {
@@ -34,10 +34,10 @@ func TestBundleExportImportRoundTrip(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	if err := bots.ExportBundleToWriter(src, &buf); err != nil {
+	if err := botruntime.ExportBundleToWriter(src, &buf); err != nil {
 		t.Fatalf("ExportBundleToWriter: %v", err)
 	}
-	if err := bots.ImportBundleFromReader(&buf, dst); err != nil {
+	if err := botruntime.ImportBundleFromReader(&buf, dst); err != nil {
 		t.Fatalf("ImportBundleFromReader: %v", err)
 	}
 

@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/SongZihuan/hbot/hbot/internal/common/localipc"
-	"github.com/SongZihuan/hbot/hbot/internal/server/app"
+	"github.com/SongZihuan/hbot/hbot/internal/server/botruntime"
 	"github.com/SongZihuan/hbot/hbot/internal/server/host"
 	"github.com/SongZihuan/hbot/hbot/internal/server/opsapi"
 )
@@ -143,7 +143,7 @@ llm:
 	setTestSecret(t, home, "healthy", "llm", "sk-test-healthy")
 
 	_, bots := runHostUntilReady(t, home, opsAddr)
-	byID := make(map[string]app.BotInfo, len(bots))
+	byID := make(map[string]botruntime.BotInfo, len(bots))
 	for _, b := range bots {
 		byID[b.ID] = b
 	}
@@ -156,7 +156,7 @@ llm:
 	}
 }
 
-func runHostUntilReady(t *testing.T, home, opsAddr string) (string, []app.BotInfo) {
+func runHostUntilReady(t *testing.T, home, opsAddr string) (string, []botruntime.BotInfo) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -207,10 +207,10 @@ func waitOpsReady(t *testing.T, opsAddr string) {
 	t.Fatalf("ops healthz at %s did not become ready", opsAddr)
 }
 
-func waitBotsSettled(t *testing.T, opsAddr, token string) []app.BotInfo {
+func waitBotsSettled(t *testing.T, opsAddr, token string) []botruntime.BotInfo {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
-	var bots []app.BotInfo
+	var bots []botruntime.BotInfo
 	for time.Now().Before(deadline) {
 		bots = listOpsBots(t, opsAddr, token)
 		settled := true
@@ -230,7 +230,7 @@ func waitBotsSettled(t *testing.T, opsAddr, token string) []app.BotInfo {
 
 func setTestSecret(t *testing.T, home, botID, scope, value string) {
 	t.Helper()
-	store, err := app.OpenSecretStore(home)
+	store, err := botruntime.OpenSecretStore(home)
 	if err != nil {
 		t.Fatalf("OpenSecretStore: %v", err)
 	}
@@ -302,7 +302,7 @@ func redeemPair(t *testing.T, opsAddr, code string) string {
 	return redeemed.Token
 }
 
-func listOpsBots(t *testing.T, opsAddr, token string) []app.BotInfo {
+func listOpsBots(t *testing.T, opsAddr, token string) []botruntime.BotInfo {
 	t.Helper()
 	req, err := http.NewRequest(http.MethodGet, "http://"+opsAddr+"/v1/ops/bots", nil)
 	if err != nil {
@@ -315,7 +315,7 @@ func listOpsBots(t *testing.T, opsAddr, token string) []app.BotInfo {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	var payload struct {
-		Bots []app.BotInfo `json:"bots"`
+		Bots []botruntime.BotInfo `json:"bots"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
 		t.Fatalf("decode bots: %v", err)

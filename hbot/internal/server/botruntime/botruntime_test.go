@@ -1,4 +1,4 @@
-package app_test
+package botruntime_test
 
 import (
 	"context"
@@ -10,23 +10,23 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SongZihuan/hbot/hbot/internal/server/app"
+	"github.com/SongZihuan/hbot/hbot/internal/server/botruntime"
 )
 
 func TestRestartBotLeavesSiblingRunning(t *testing.T) {
-	a := startTwoHealthyBots(t)
-	defer func() { _ = a.Stop() }()
+	rt := startTwoHealthyBots(t)
+	defer func() { _ = rt.Close() }()
 
-	before := botsByID(a.ListBots())
+	before := botsByID(rt.ListBots())
 	if before["alpha"].State != "running" || before["beta"].State != "running" {
-		t.Fatalf("expected both bots running, got %+v", a.ListBots())
+		t.Fatalf("expected both bots running, got %+v", rt.ListBots())
 	}
 	startedBeta := before["beta"].StartedAt
 
-	if err := a.RestartBot("alpha"); err != nil {
+	if err := rt.RestartBot("alpha"); err != nil {
 		t.Fatalf("RestartBot alpha: %v", err)
 	}
-	after := botsByID(a.ListBots())
+	after := botsByID(rt.ListBots())
 	if after["alpha"].State != "running" {
 		t.Fatalf("expected alpha running after restart, got %+v", after["alpha"])
 	}
@@ -38,7 +38,7 @@ func TestRestartBotLeavesSiblingRunning(t *testing.T) {
 	}
 }
 
-func startTwoHealthyBots(t *testing.T) *app.App {
+func startTwoHealthyBots(t *testing.T) *botruntime.Runtime {
 	t.Helper()
 	home := t.TempDir()
 	cfgPath := filepath.Join(home, "config.yaml")
@@ -55,15 +55,15 @@ llm:
 `)
 	setTestSecret(t, home, "alpha", "llm", "sk-test-alpha")
 	setTestSecret(t, home, "beta", "llm", "sk-test-beta")
-	a, err := app.New(app.RunOptions{HomeDir: home, ConfigPath: cfgPath, LogWriter: io.Discard})
+	rt, err := botruntime.New(botruntime.Options{HomeDir: home, ConfigPath: cfgPath, LogWriter: io.Discard})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	if err := a.Start(context.Background()); err != nil {
-		_ = a.Stop()
+	if err := rt.Start(context.Background()); err != nil {
+		_ = rt.Close()
 		t.Fatalf("Start: %v", err)
 	}
-	return a
+	return rt
 }
 
 func TestStartIsolatesBrokenBotConfigFile(t *testing.T) {
@@ -122,17 +122,17 @@ llm:
 			setTestSecret(t, home, "healthy", "llm", "sk-test-healthy")
 			tc.setup(t, home)
 
-			a, err := app.New(app.RunOptions{HomeDir: home, ConfigPath: cfgPath, LogWriter: io.Discard})
+			rt, err := botruntime.New(botruntime.Options{HomeDir: home, ConfigPath: cfgPath, LogWriter: io.Discard})
 			if err != nil {
 				t.Fatalf("New should succeed despite isolated bot failure: %v", err)
 			}
-			defer func() { _ = a.Stop() }()
-			if err := a.Start(context.Background()); err != nil {
+			defer func() { _ = rt.Close() }()
+			if err := rt.Start(context.Background()); err != nil {
 				t.Fatalf("Start should isolate %s failure: %v", tc.badID, err)
 			}
-			byID := botsByID(a.ListBots())
+			byID := botsByID(rt.ListBots())
 			if byID["healthy"].State != "running" {
-				t.Fatalf("expected healthy running, got %+v", a.ListBots())
+				t.Fatalf("expected healthy running, got %+v", rt.ListBots())
 			}
 			bad := byID[tc.badID]
 			if bad.State != "failed" || strings.TrimSpace(bad.LastError) == "" {
@@ -144,7 +144,7 @@ llm:
 
 func setTestSecret(t *testing.T, home, botID, scope, value string) {
 	t.Helper()
-	store, err := app.OpenSecretStore(home)
+	store, err := botruntime.OpenSecretStore(home)
 	if err != nil {
 		t.Fatalf("OpenSecretStore: %v", err)
 	}
@@ -173,8 +173,8 @@ func writeTestBot(t *testing.T, home, id, body string) {
 	}
 }
 
-func botsByID(list []app.BotInfo) map[string]app.BotInfo {
-	out := make(map[string]app.BotInfo, len(list))
+func botsByID(list []botruntime.BotInfo) map[string]botruntime.BotInfo {
+	out := make(map[string]botruntime.BotInfo, len(list))
 	for _, b := range list {
 		out[b.ID] = b
 	}

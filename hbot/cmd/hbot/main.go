@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/SongZihuan/hbot/hbot/internal/server/app"
+	"github.com/SongZihuan/hbot/hbot/internal/server/config"
 	"github.com/spf13/cobra"
 )
 
@@ -40,7 +40,7 @@ func newRootCmd() *cobra.Command {
 		Use:   "version",
 		Short: "Print hbot version",
 		Run: func(_ *cobra.Command, _ []string) {
-			fmt.Println("hbot " + app.Version)
+			fmt.Println("hbot " + config.Version)
 		},
 	}
 

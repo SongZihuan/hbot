@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SongZihuan/hbot/hbot/internal/server/app"
+	"github.com/SongZihuan/hbot/hbot/internal/server/botruntime"
 	"github.com/SongZihuan/hbot/hbot/internal/server/config"
 	"github.com/SongZihuan/hbot/hbot/internal/server/opsapi"
 	"github.com/SongZihuan/hbot/secret"
@@ -26,12 +26,12 @@ const (
 
 type fakeController struct {
 	secrets *secret.Service
-	bots    []app.BotInfo
+	bots    []botruntime.BotInfo
 	bundle  []byte
 }
 
 func (f *fakeController) Secrets() *secret.Service { return f.secrets }
-func (f *fakeController) ListBots() []app.BotInfo {
+func (f *fakeController) ListBots() []botruntime.BotInfo {
 	return f.bots
 }
 func (f *fakeController) StartBot(string) error   { return nil }
@@ -79,7 +79,7 @@ func TestOpsAPIPairSealedSecretBundleAndRevoke(t *testing.T) {
 	pair := opsapi.NewPairManager(tokStore)
 	ctrl := &fakeController{
 		secrets: secStore,
-		bots:    []app.BotInfo{{ID: "b1", Provider: "openai", Model: "gpt-4o-mini", State: "running"}},
+		bots:    []botruntime.BotInfo{{ID: "b1", Provider: "openai", Model: "gpt-4o-mini", State: "running"}},
 		bundle:  []byte("gz-bytes"),
 	}
 

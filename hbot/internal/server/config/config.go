@@ -14,12 +14,25 @@ import (
 )
 
 const (
+	Version               = "0.2.0-dev"
 	DefaultConfigFileName = "config.yaml"
 	// DefaultOpsAddr 是 server.ops_addr 的默认监听地址。
 	DefaultOpsAddr = "127.0.0.1:8788"
 	EnvConfigPath  = "HBOT_CONFIG"
 	EnvHomeDir     = "HBOT_HOME"
 )
+
+// Init initializes ~/.hbot/ and writes default config.yaml.
+func Init(homeOverride, configOverride string, force bool) (string, error) {
+	homeDir, configPath, err := ResolvePaths(homeOverride, configOverride)
+	if err != nil {
+		return "", err
+	}
+	if err := SaveDefault(homeDir, configPath, force); err != nil {
+		return "", err
+	}
+	return configPath, nil
+}
 
 // ServerConfig 保存宿主进程级配置（如 Ops 控制面监听地址）。
 type ServerConfig struct {

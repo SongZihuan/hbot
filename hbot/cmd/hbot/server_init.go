@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"github.com/SongZihuan/hbot/hbot/internal/server/app"
+	"github.com/SongZihuan/hbot/hbot/internal/server/config"
 	"github.com/spf13/cobra"
 )
 
@@ -14,7 +14,7 @@ func newServerInitCmd(flags *serverFlags) *cobra.Command {
 		Short: "Initialize server home directory and default config.yaml",
 		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
-			path, err := app.Init(flags.homeDir, flags.configPath, forceInit)
+			path, err := config.Init(flags.homeDir, flags.configPath, forceInit)
 			if err != nil {
 				return err
 			}

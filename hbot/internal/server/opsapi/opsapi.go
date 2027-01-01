@@ -7,16 +7,16 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SongZihuan/hbot/hbot/internal/server/app"
+	"github.com/SongZihuan/hbot/hbot/internal/server/botruntime"
 	"github.com/SongZihuan/hbot/hbot/internal/server/config"
 	"github.com/SongZihuan/hbot/secret"
 )
 
 // Controller defines the server-side operations exposed by /v1/ops/*.
-// *app.App satisfies this interface.
+// *botruntime.Runtime satisfies this interface.
 type Controller interface {
 	Secrets() *secret.Service
-	ListBots() []app.BotInfo
+	ListBots() []botruntime.BotInfo
 	StartBot(id string) error
 	StopBot(id string) error
 	RestartBot(id string) error
@@ -44,7 +44,7 @@ type StatusResponse struct {
 	Version       string        `json:"version"`
 	StartedAt     time.Time     `json:"started_at"`
 	OpsAddr       string        `json:"ops_addr,omitempty"`
-	Bots          []app.BotInfo `json:"bots"`
+	Bots          []botruntime.BotInfo `json:"bots"`
 	SealPublicKey string        `json:"seal_public_key,omitempty"`
 }
 
@@ -52,7 +52,7 @@ type StatusResponse struct {
 func NewHandler(opts Options) http.Handler {
 	version := strings.TrimSpace(opts.Version)
 	if version == "" {
-		version = app.Version
+		version = config.Version
 	}
 	startedAt := opts.StartedAt
 	if startedAt.IsZero() {
