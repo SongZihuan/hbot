@@ -62,29 +62,6 @@ func (e *Engine) emitCron(event string, entry storecontract.CronEntry) {
 	)
 }
 
-// noteSchedule 记录一次成功的 cron 安排。
-func (m *cronManager) noteSchedule(entry storecontract.CronEntry) {
-	if m == nil || m.engine == nil {
-		return
-	}
-	m.engine.emitCron(eventCronSchedule, entry)
-}
-
-// noteFired 记录到点触发，并把因此新入队的待办记为 todo_in。
-func (m *cronManager) noteFired(ctx context.Context, fired []storecontract.CronEntry) {
-	if m == nil || m.engine == nil {
-		return
-	}
-	for _, entry := range fired {
-		m.engine.emitCron(eventCronFire, entry)
-	}
-	pending, err := m.engine.todo.listPending(ctx)
-	if err != nil {
-		return
-	}
-	m.engine.notePendingTodos(pending)
-}
-
 // emitUrgent 记录突发打断及因此跳过的工具调用编号。
 func (e *Engine) emitUrgent(skipped []string) {
 	if skipped == nil {
@@ -105,28 +82,5 @@ func (e *Engine) emitJob(job storecontract.Job) {
 		slog.String(fieldToolName, job.ToolName),
 		slog.String(fieldStatus, string(job.Status)),
 	)
-}
-
-// noteJobs 把一组后台任务状态写入事件日志。
-func (m *jobManager) noteJobs(jobs []storecontract.Job) {
-	if m == nil || m.engine == nil {
-		return
-	}
-	for _, job := range jobs {
-		m.engine.emitJob(job)
-	}
-}
-
-// noteJobFinished 记录后台任务终态，并把因此新入队的待办记为 todo_in。
-func (m *jobManager) noteJobFinished(job storecontract.Job) {
-	if m == nil || m.engine == nil {
-		return
-	}
-	m.engine.emitJob(job)
-	pending, err := m.engine.todo.listPending(context.Background())
-	if err != nil {
-		return
-	}
-	m.engine.notePendingTodos(pending)
 }
 

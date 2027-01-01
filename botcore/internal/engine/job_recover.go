@@ -2,9 +2,34 @@ package engine
 
 import (
 	"context"
+	"log/slog"
 
 	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
 )
+
+// signalWake 非阻塞向外部唤醒通道发送信号。
+func (m *jobManager) signalWake() {
+	if m.wakeCh == nil {
+		return
+	}
+	select {
+	case m.wakeCh <- struct{}{}:
+	default:
+	}
+}
+
+// emitJob 通过事件槽记录一条后台任务状态变化事件。
+func (m *jobManager) emitJob(job storecontract.Job) {
+	if m.events == nil {
+		return
+	}
+	m.events.Emit("job_status",
+		slog.String("job_id", job.ID),
+		slog.String("tool_call_id", job.ToolCallID),
+		slog.String("tool_name", job.ToolName),
+		slog.String("status", string(job.Status)),
+	)
+}
 
 // recoverFailedFinish 处理终态落盘失败。
 //
@@ -15,7 +40,7 @@ func (m *jobManager) recoverFailedFinish(in jobFinishInput) {
 	stored, getErr := m.store.GetJob(context.Background(), in.handle.job.ID)
 	terminal := getErr == nil && stored.Status != storecontract.JobRunning
 	if terminal {
-		m.noteJobFinished(stored)
+		m.emitJob(stored)
 	}
 
 	m.mu.Lock()

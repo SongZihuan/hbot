@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
 	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
 )
 
@@ -125,4 +126,18 @@ func normalizeCronPayload(raw string) json.RawMessage {
 		return nil
 	}
 	return encoded
+}
+
+// cronToolJSONResult 将返回值序列化为成功工具结果。
+func cronToolJSONResult(call llmcontract.ToolCall, v any) llmcontract.ToolResult {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return cronToolErrResult(call, err.Error())
+	}
+	return llmcontract.ToolResult{ToolCallID: call.ID, Name: call.Name, Content: string(raw)}
+}
+
+// cronToolErrResult 构造定时工具业务错误结果。
+func cronToolErrResult(call llmcontract.ToolCall, msg string) llmcontract.ToolResult {
+	return llmcontract.ToolResult{ToolCallID: call.ID, Name: call.Name, Content: msg, IsError: true}
 }

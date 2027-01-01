@@ -60,16 +60,6 @@ type timelineManager struct {
 	logger *slog.Logger
 	// lastPendingKey 是最近一次已落盘的待办视图指纹，用于避免连续重复写入相同视图。
 	lastPendingKey string
-	// lastSystem 是最近一次已写入事件日志的系统提示词全文。
-	lastSystem string
-	// lastLoggedMsgID 是最近一次成功落盘的 round_messages 已覆盖的最大时间线消息编号。
-	lastLoggedMsgID int64
-	// lastSummary 是最近一次成功落盘时写入 round_messages 的滚动摘要。
-	lastSummary string
-	// lastPendingView 是最近一次成功落盘时待办临时视图的指纹，不含时钟行。
-	lastPendingView string
-	// events 是可选的结构化运行事件槽。
-	events llmcontract.EventSink
 }
 
 // newTimelineManager 构造 [timelineManager]。
@@ -203,7 +193,7 @@ func pendingSnapshotKey(pending []storecontract.TodoItem) string {
 func (m *timelineManager) appendToolResult(ctx context.Context, msg storecontract.TimelineMessage) error {
 	if msg.ToolResult != nil {
 		tr := *msg.ToolResult
-		tr.Content = TruncateUTF8(tr.Content, m.cfg.maxToolOutputBytes)
+		tr.Content = timelineTruncateUTF8(tr.Content, m.cfg.maxToolOutputBytes)
 		msg.ToolResult = &tr
 	}
 	if msg.Role == "" {
@@ -220,31 +210,36 @@ func (m *timelineManager) appendToolResult(ctx context.Context, msg storecontrac
 //
 // 读取全部未压缩记录而不是最近一段，保证被标记为已压缩的每条记录都进入过摘要，
 // 即使待办长期未关闭、压缩被推迟导致时间线积压，也不会丢失未摘要的历史。
-func (m *timelineManager) compact(ctx context.Context, model llmcontract.Model) {
+// 返回本次成功写入的摘要列表，供上层记录运行事件。
+func (m *timelineManager) compact(ctx context.Context, model llmcontract.Model) []string {
 	if m.cfg.compactThreshold <= 0 || model == nil {
-		return
+		return nil
 	}
+	var summaries []string
 	for ctx.Err() == nil {
 		active, err := m.store.ListActiveTimeline(ctx, 0)
 		if err != nil {
 			m.logger.Warn("engine: list active timeline for compaction failed", "err", err)
-			return
+			return summaries
 		}
 		if len(active) <= m.cfg.compactThreshold {
-			return
+			return summaries
 		}
 		cut := len(active) / 2
 		if cut <= 0 {
-			return
+			return summaries
 		}
-		if !m.compactOlder(ctx, model, active[:cut]) {
-			return
+		summary, ok := m.compactOlder(ctx, model, active[:cut])
+		if !ok {
+			return summaries
 		}
+		summaries = append(summaries, summary)
 	}
+	return summaries
 }
 
-// compactOlder 用 model 摘要 older 并把其中最晚一条及更早的记录标记为已压缩；失败返回 false。
-func (m *timelineManager) compactOlder(ctx context.Context, model llmcontract.Model, older []storecontract.TimelineMessage) bool {
+// compactOlder 用 model 摘要 older 并把其中最晚一条及更早的记录标记为已压缩；失败返回 ("", false)。
+func (m *timelineManager) compactOlder(ctx context.Context, model llmcontract.Model, older []storecontract.TimelineMessage) (string, bool) {
 	cutID := older[len(older)-1].ID
 	prevSum, _ := m.store.LoadSummary(ctx)
 	prompt := buildCompactPrompt(prevSum, older)
@@ -258,13 +253,13 @@ func (m *timelineManager) compactOlder(ctx context.Context, model llmcontract.Mo
 	})
 	if err != nil || resp == nil || strings.TrimSpace(resp.Content) == "" {
 		m.logger.Warn("engine: timeline compaction skipped", "err", err)
-		return false
+		return "", false
 	}
 	steps := 1
 	if prevSum != nil {
 		steps += prevSum.StepCount
 	}
-	summary := TruncateUTF8(strings.TrimSpace(resp.Content), 2048)
+	summary := timelineTruncateUTF8(strings.TrimSpace(resp.Content), 2048)
 	if err := m.store.CompactTimeline(ctx, cutID, storecontract.TimelineSummary{
 		Summary:       summary,
 		CompactedUpTo: cutID,
@@ -272,10 +267,9 @@ func (m *timelineManager) compactOlder(ctx context.Context, model llmcontract.Mo
 		UpdatedAt:     time.Now().UTC(),
 	}); err != nil {
 		m.logger.Warn("engine: persist compacted summary failed", "err", err)
-		return false
+		return "", false
 	}
-	m.emitCompact(summary)
-	return true
+	return summary, true
 }
 
 // buildCompactPrompt 构造合并旧摘要与待压缩时间线的提示词。
@@ -293,9 +287,9 @@ func buildCompactPrompt(prevSum *storecontract.TimelineSummary, older []storecon
 		if msg.ToolResult != nil {
 			b.WriteString(msg.ToolResult.Name)
 			b.WriteString(" => ")
-			b.WriteString(TruncateUTF8(msg.ToolResult.Content, 300))
+			b.WriteString(timelineTruncateUTF8(msg.ToolResult.Content, 300))
 		} else {
-			b.WriteString(TruncateUTF8(msg.Content, 400))
+			b.WriteString(timelineTruncateUTF8(msg.Content, 400))
 		}
 		b.WriteByte('\n')
 	}
@@ -335,7 +329,7 @@ func formatPendingTodos(nowStr string, pending []storecontract.TodoItem, reminde
 			b.WriteByte('\n')
 		}
 		if detail := strings.TrimSpace(item.Detail); detail != "" && detail != strings.TrimSpace(item.Title) {
-			b.WriteString(TruncateUTF8(detail, maxTodoDetailPromptBytes))
+			b.WriteString(timelineTruncateUTF8(detail, maxTodoDetailPromptBytes))
 			b.WriteByte('\n')
 		}
 	}
@@ -345,8 +339,8 @@ func formatPendingTodos(nowStr string, pending []storecontract.TodoItem, reminde
 	return strings.TrimSpace(b.String())
 }
 
-// TruncateUTF8 按 UTF-8 字符边界截断 s；maxBytes <=0 或未超长时原样返回。
-func TruncateUTF8(s string, maxBytes int) string {
+// timelineTruncateUTF8 按 UTF-8 字符边界截断 s；maxBytes <=0 或未超长时原样返回。
+func timelineTruncateUTF8(s string, maxBytes int) string {
 	if maxBytes <= 0 || len(s) <= maxBytes {
 		return s
 	}

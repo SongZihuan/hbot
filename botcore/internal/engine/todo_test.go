@@ -84,7 +84,7 @@ func TestTodoCompleteAndAbandonCancelLinkedCronsOnly(t *testing.T) {
 	ctx := context.Background()
 	st := newMemStore()
 	cronStore := newMemCronStore(st)
-	cronMgr := newCronManager(cronStore, time.Minute, 5*time.Millisecond, nil)
+	cronMgr := newCronManager(cronStore, cronOptions{cancelTimeout: time.Minute, retryBackoff: 5 * time.Millisecond})
 	svc := newTodoService(st, nil)
 	coord := &todoCoordinatorToolset{todo: svc, cron: cronMgr, fgTimeout: time.Minute}
 

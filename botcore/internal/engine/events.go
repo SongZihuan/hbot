@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
 )
@@ -54,25 +55,21 @@ const (
 	maxEventPayloadBytes = 64 * 1024
 )
 
-// attachEvents 把事件槽接到时间线、待办、cron 与后台任务，供各节点埋点。
-func (e *Engine) attachEvents(sink llmcontract.EventSink) {
-	if e == nil {
+// roundEventSink 把领域后台协程产生的事件自动附带当前 round_id 后转发给 [Engine]。
+type roundEventSink struct {
+	// eng 是接收事件的引擎实例。
+	eng *Engine
+}
+
+// Emit 在 attrs 前补上当前 round_id 并转交给底层事件槽。
+func (s roundEventSink) Emit(event string, attrs ...slog.Attr) {
+	if s.eng == nil || s.eng.events == nil {
 		return
 	}
-	e.events = sink
-	if e.timeline != nil {
-		e.timeline.events = sink
-	}
-	if e.todo != nil {
-		e.todo.events = sink
-		e.todo.engine = e
-	}
-	if e.cron != nil {
-		e.cron.engine = e
-	}
-	if e.jobs != nil {
-		e.jobs.engine = e
-	}
+	all := make([]slog.Attr, 0, len(attrs)+1)
+	all = append(all, s.eng.roundAttr())
+	all = append(all, attrs...)
+	s.eng.emit(event, all...)
 }
 
 // emit 在事件槽为空时直接返回，保证观测失败不影响主流程。
@@ -107,12 +104,10 @@ func (e *Engine) roundAttr() slog.Attr {
 
 // emitSystemPrompt 在系统提示词相对上次记录发生变化时写入全文。
 func (e *Engine) emitSystemPrompt(system string) {
-	if e.timeline != nil && e.timeline.lastSystem == system {
+	if e.lastSystem == system {
 		return
 	}
-	if e.timeline != nil {
-		e.timeline.lastSystem = system
-	}
+	e.lastSystem = system
 	e.emit(eventSystemPrompt, e.roundAttr(), slog.String(fieldContent, system))
 }
 
@@ -132,13 +127,9 @@ func (e *Engine) emitRoundMessages(msgs []llmcontract.Message) {
 func (e *Engine) collectRoundMessages(msgs []llmcontract.Message) ([]llmcontract.Message, []int64) {
 	ids := make([]int64, 0, len(msgs))
 	var added []llmcontract.Message
-	var last int64
-	var lastSummary, lastPending string
-	if e.timeline != nil {
-		last = e.timeline.lastLoggedMsgID
-		lastSummary = e.timeline.lastSummary
-		lastPending = e.timeline.lastPendingView
-	}
+	last := e.lastLoggedMsgID
+	lastSummary := e.lastSummary
+	lastPending := e.lastPendingView
 	for _, msg := range msgs {
 		if msg.ID > 0 {
 			ids = append(ids, msg.ID)
@@ -165,7 +156,7 @@ func (e *Engine) collectRoundMessages(msgs []llmcontract.Message) ([]llmcontract
 
 // commitRoundMessages 在本轮思考成功后推进已记录的消息游标与临时消息指纹。
 func (e *Engine) commitRoundMessages(msgs []llmcontract.Message) {
-	if e == nil || e.timeline == nil {
+	if e == nil {
 		return
 	}
 	var last int64
@@ -174,18 +165,18 @@ func (e *Engine) commitRoundMessages(msgs []llmcontract.Message) {
 			last = msg.ID
 		}
 	}
-	e.timeline.lastLoggedMsgID = last
-	e.timeline.lastSummary = ""
-	e.timeline.lastPendingView = ""
+	e.lastLoggedMsgID = last
+	e.lastSummary = ""
+	e.lastPendingView = ""
 	for _, msg := range msgs {
 		if msg.ID != 0 {
 			continue
 		}
 		if isPendingView(msg) {
-			e.timeline.lastPendingView = pendingViewKey(msg.Content)
+			e.lastPendingView = pendingViewKey(msg.Content)
 			continue
 		}
-		e.timeline.lastSummary = msg.Content
+		e.lastSummary = msg.Content
 	}
 }
 
@@ -272,9 +263,21 @@ func (e *Engine) emitToolResult(call llmcontract.ToolCall, res llmcontract.ToolR
 		slog.String(fieldResult, res.Content),
 	}
 	if res.IsError {
-		resultAttrs = append(resultAttrs, slog.String(fieldError, TruncateUTF8(res.Content, maxEventPayloadBytes)))
+		resultAttrs = append(resultAttrs, slog.String(fieldError, eventTruncateUTF8(res.Content, maxEventPayloadBytes)))
 	}
 	e.emit(eventToolResult, resultAttrs...)
+}
+
+// eventTruncateUTF8 按 UTF-8 字符边界截断事件载荷；maxBytes <=0 或未超长时原样返回。
+func eventTruncateUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	n := maxBytes
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + "\n...[truncated]"
 }
 
 // backgroundJobID 从转后台回执中取出 job_id；job__status 查询结果不是回执，返回空。
@@ -295,9 +298,6 @@ func backgroundJobID(res llmcontract.ToolResult) string {
 }
 
 // emitCompact 记录一次成功写入的上下文压缩摘要。
-func (m *timelineManager) emitCompact(summary string) {
-	if m == nil || m.events == nil {
-		return
-	}
-	m.events.Emit(eventContextCompact, slog.String(fieldSummary, summary))
+func (e *Engine) emitCompact(summary string) {
+	e.emit(eventContextCompact, slog.String(fieldSummary, summary))
 }

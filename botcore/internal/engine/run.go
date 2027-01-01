@@ -25,19 +25,11 @@ const (
 func (e *Engine) runLoop(ctx context.Context) error {
 	e.jobs.resetForRun(ctx)
 	defer e.jobs.shutdown()
-	if err := e.jobs.recoverInterrupted(ctx); err != nil {
-		e.jobs.endRecovery()
+	if err := e.startupRecover(ctx); err != nil {
 		if ctx.Err() != nil {
 			return nil
 		}
 		return err
-	}
-	e.jobs.endRecovery()
-	if _, err := e.todo.listPending(ctx); err != nil {
-		if ctx.Err() != nil {
-			return nil
-		}
-		return fmt.Errorf("engine: load pending todos: %w", err)
 	}
 
 	stopSources := e.startSources(ctx)
@@ -62,7 +54,9 @@ func (e *Engine) runLoop(ctx context.Context) error {
 			failCount = 0
 			prevWoken = nil
 			if !compactedIdle {
-				e.timeline.compact(ctx, e.model)
+				for _, summary := range e.timeline.compact(ctx, e.model) {
+					e.emitCompact(summary)
+				}
 				compactedIdle = true
 			}
 			e.waitWake(ctx)
@@ -85,11 +79,38 @@ func (e *Engine) runLoop(ctx context.Context) error {
 	return nil
 }
 
+// startupRecover 在主循环启动前恢复中断后台任务并预加载持久化待办队列。
+func (e *Engine) startupRecover(ctx context.Context) error {
+	interrupted, err := e.jobs.recoverInterrupted(ctx)
+	for _, j := range interrupted {
+		e.emitJob(j)
+	}
+	e.jobs.endRecovery()
+	if err != nil {
+		return err
+	}
+	if _, err := e.todo.listPending(ctx); err != nil {
+		return fmt.Errorf("engine: load pending todos: %w", err)
+	}
+	return nil
+}
+
 // startSources 启动全部已注册后台事件源及引擎内定时调度协程，并返回取消并等待其退出的收尾函数。
 func (e *Engine) startSources(ctx context.Context) func() {
 	srcCtx, cancelSources := context.WithCancel(ctx)
 	var wg sync.WaitGroup
-	wg.Add(1)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-srcCtx.Done():
+				return
+			case <-e.domainWakeCh:
+				e.signalWake()
+			}
+		}
+	}()
 	go func() {
 		defer wg.Done()
 		e.cron.run(srcCtx)
@@ -255,7 +276,8 @@ func (e *Engine) executeTool(ctx context.Context, call llmcontract.ToolCall, urg
 	}
 	return e.jobs.executeTool(ctx, toolExecInput{
 		call:     call,
-		toolset:  ts,
+		spec:     spec,
+		invoke:   ts.Call,
 		policy:   policy,
 		urgentCh: urgentCh,
 	})
@@ -263,13 +285,13 @@ func (e *Engine) executeTool(ctx context.Context, call llmcontract.ToolCall, urg
 
 // observationSink 返回供后台事件源使用的写入回调。
 //
-// 仅在持久化入队成功后才向容量为 1 的 wakeCh 非阻塞发信号，避免丢失新待办。
+// 仅在持久化入队成功后才补记 todo_in 并向容量为 1 的 wakeCh 非阻塞发信号，避免丢失新待办。
 func (e *Engine) observationSink() mcpcontract.ObservationSink {
 	return func(ctx context.Context, obs mcpcontract.Observation) bool {
 		if ctx.Err() != nil {
 			return false
 		}
-		_, newly, err := e.todo.enqueueObservation(ctx, mcpObservationToStore(obs))
+		item, newly, err := e.todo.enqueueObservation(ctx, mcpObservationToStore(obs))
 		if err != nil {
 			if ctx.Err() != nil {
 				return false
@@ -278,6 +300,7 @@ func (e *Engine) observationSink() mcpcontract.ObservationSink {
 			return true
 		}
 		if newly {
+			e.notePendingTodos([]storecontract.TodoItem{item})
 			e.signalWake()
 		}
 		return true
