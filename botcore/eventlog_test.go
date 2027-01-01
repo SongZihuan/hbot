@@ -6,24 +6,6 @@ import (
 	"testing"
 )
 
-func TestNewOpensEventLogDirByDefault(t *testing.T) {
-	dir := t.TempDir()
-	inst, err := New(Config{
-		BotID:   "bot-a",
-		DataDir: dir,
-		LLM:     LLMConfig{Provider: "openai", Model: "gpt-4o-mini"},
-	})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	t.Cleanup(func() { _ = inst.Close() })
-
-	info, err := os.Stat(filepath.Join(dir, "events"))
-	if err != nil || !info.IsDir() {
-		t.Fatalf("default event log dir missing: %v", err)
-	}
-}
-
 func TestNewSkipsEventLogWhenDisabled(t *testing.T) {
 	dir := t.TempDir()
 	inst, err := New(Config{

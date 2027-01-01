@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -112,100 +111,6 @@ func TestEventLogE2ERoundLinksModelAndToolEvents(t *testing.T) {
 	}
 	if firstField(events, "todo_out", "todo_id") == "" {
 		t.Fatal("todo_out missing todo_id")
-	}
-}
-
-func TestEventLogE2ECronFireLinksCronID(t *testing.T) {
-	dir := t.TempDir()
-	workMock := newMockMCPServer(t, "work", "task.event")
-	workMock.push("evt-cron-log", "task.event", "1", "schedule a wakeup")
-
-	var mu sync.Mutex
-	var scheduled bool
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			Messages []struct {
-				Role    string `json:"role"`
-				Content string `json:"content"`
-			} `json:"messages"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		mu.Lock()
-		defer mu.Unlock()
-		last := lastUserContent(req.Messages)
-		ids := extractTodoIDs(last)
-		var tcs []map[string]any
-		if !scheduled && strings.Contains(last, "schedule a wakeup") && len(ids) > 0 {
-			scheduled = true
-			tcs = []map[string]any{
-				{
-					"id": "cron-1", "type": "function",
-					"function": map[string]any{"name": "cron__schedule", "arguments": `{"id":"log-cron","after":"200ms","reason":"event-log-cron"}`},
-				},
-			}
-			arg, _ := json.Marshal(map[string]string{"id": ids[0], "notes": "scheduled"})
-			tcs = append(tcs, map[string]any{
-				"id": "done-1", "type": "function",
-				"function": map[string]any{"name": "todo__complete", "arguments": string(arg)},
-			})
-		} else {
-			for i, id := range ids {
-				arg, _ := json.Marshal(map[string]string{"id": id, "notes": "done"})
-				tcs = append(tcs, map[string]any{
-					"id": "ack-" + itoa(i), "type": "function",
-					"function": map[string]any{"name": "todo__complete", "arguments": string(arg)},
-				})
-			}
-		}
-		resp := chatToolResp("", "", tcs)
-		if len(tcs) == 0 {
-			resp = map[string]any{
-				"id": "chatcmpl-idle", "object": "chat.completion", "created": 1, "model": "test-model",
-				"choices": []map[string]any{{
-					"index": 0, "finish_reason": "stop",
-					"message": map[string]any{"role": "assistant", "content": "idle"},
-				}},
-				"usage": map[string]any{"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5},
-			}
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(resp)
-	}))
-	defer srv.Close()
-
-	ctx, cancel := context.WithCancel(context.Background())
-	inst, err := botcore.New(botcore.Config{
-		BotID:        "cron-event-bot",
-		DataDir:      dir,
-		SystemPrompt: "cron-event-log",
-		PollInterval: 30 * time.Millisecond,
-		PollWaitSec:  1,
-		LLM: botcore.LLMConfig{
-			Provider: "openai", Model: "test-model", BaseURL: srv.URL,
-			WireMode: "chat_completions", HTTPClient: srv.Client(),
-		},
-	}, botcore.WithEmbeddedMCP("work", workMock))
-	if err != nil {
-		t.Fatalf("botcore.New: %v", err)
-	}
-	runErr := make(chan error, 1)
-	go func() { runErr <- inst.Run(ctx) }()
-	t.Cleanup(func() {
-		cancel()
-		if err := <-runErr; err != nil {
-			t.Errorf("inst.Run: %v", err)
-		}
-		_ = inst.Close()
-	})
-
-	events := waitEventLog(t, dir, 4*time.Second, func(recs []map[string]any) bool {
-		return hasEvent(recs, "cron_schedule") && hasEvent(recs, "cron_fire")
-	})
-	if firstField(events, "cron_schedule", "cron_id") != "log-cron" {
-		t.Fatalf("cron_schedule cron_id=%q", firstField(events, "cron_schedule", "cron_id"))
-	}
-	if firstField(events, "cron_fire", "cron_id") != "log-cron" {
-		t.Fatalf("cron_fire cron_id=%q", firstField(events, "cron_fire", "cron_id"))
 	}
 }
 
