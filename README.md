@@ -52,7 +52,7 @@ flowchart TB
 - **引擎内定时唤醒（`cron`）**：取代独立 `clock` 模块，内置 `cron__schedule` / `cron__cancel` / `cron__list` / `cron__now` 并驱动 `todo__defer`；所有条目持久化在 schema v6 的 `cron_jobs` 表，后台协程零忙轮询，到点原子写入 `todos` 并唤醒主循环（前台工具执行期间触发突发思考）。旧版 `clock.json` 在首次升级时自动迁移并保留备份。
 - **纯双管标准 MCP 与起步套件**：默认内嵌 `telegram`（收发消息），随时可关闭并替换为外部 MCP。开发调试可另开 `irc` 通道，连接单独部署的 Ergo，详见 [docs/irc-dev-channel.md](./docs/irc-dev-channel.md)。
 - **凭据物理隔离**：顶层 `secret/` 按 `(bot_id, scope)` 在 SQLite WAL 中逐条 AES-256-GCM 加密保管密钥（AAD 绑定身份，支持 X25519 信封写入与外置主密钥），仅在 HTTP `RoundTripper` 边界注入，推理上下文永不可见。
-- **远程运维控制面**：`hbot/internal/server/opsapi` 提供默认关闭的 `/v1/ops/*` 远程控制面（`server.ops_addr`）、一次性内存配对码（`hbot server pair` → `hbot ops pair`）与 Admin Token 鉴权；支持单 Bot 启停/重启、定义 push/get/delete、X25519 密文写密钥、Hook 接管、日志查看与轻状态包流式迁移。
+- **远程运维控制面**：`hbot/internal/server/opsapi` 提供 `/v1/ops/*` 远程控制面（`server.ops_addr`，默认监听 `127.0.0.1:8788`，可改为其他地址）、一次性内存配对码（`hbot server pair` → `hbot ops pair`）与 Admin Token 鉴权；支持单 Bot 启停/重启、定义 push/get/delete、X25519 密文写密钥、Hook 接管、日志查看与轻状态包流式迁移。
 
 ## 仓库结构（扁平 `go.work` 六模块）
 
@@ -101,7 +101,7 @@ hbot server service uninstall
 hbot server pair
 ```
 
-配置布局：`~/.hbot/config.yaml` 只保留底座项（`home_dir`、`server.ops_addr`）。每个 Bot 的定义放在 `~/.hbot/bot.d/<bot_id>.yaml`。运行时状态仍在 `~/.hbot/bots/<bot_id>/`。
+配置布局：`~/.hbot/config.yaml` 只保留底座项（`home_dir`、`server.ops_addr`，默认监听 `127.0.0.1:8788`，可改为其他地址）。每个 Bot 的定义放在 `~/.hbot/bot.d/<bot_id>.yaml`。运行时状态仍在 `~/.hbot/bots/<bot_id>/`。
 
 某个 `bot.d` 文件损坏时，只把该 Bot 标为 failed，Server 与其他 Bot 继续运行。
 
