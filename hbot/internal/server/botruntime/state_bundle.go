@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -48,26 +49,28 @@ func (r *Runtime) ExportBotBundle(botID string, w io.Writer) error {
 // ImportBotBundle 先将 rd 解压到专用暂存目录校验，通过后用整目录 rename 原子替换 `bots/<id>` 并同步内存。
 //
 // 允许向尚无定义的 botID 导入，便于跨机迁移恢复。导入包缺少定义或定义无效时直接报错，
-// 不替换既有状态，也不会拿旧定义重启 Bot。重试时若原目录不存在而暂存区存在备份，会先恢复备份。
+// 不替换既有状态，也不会拿旧定义重启 Bot。若暂存区已存在该 Bot 的遗留备份目录，
+// 会直接报错并保持现有状态不变，需维护者手动检查处理后重试；新目录就位后若删除备份失败，
+// 仅记录警告日志并继续完成导入。
 func (r *Runtime) ImportBotBundle(botID string, rd io.Reader) error {
 	if err := config.ValidateBotID(botID); err != nil {
 		return err
 	}
 	unlock := r.lockBotOp(botID)
 	defer unlock()
+	botDir := r.cfg.BotDir(botID)
+	stagingDir := r.cfg.ImportStagingDir()
+	backupDir := filepath.Join(stagingDir, botID+".backup")
+	if err := ensureNoLeftoverBackup(backupDir); err != nil {
+		return err
+	}
 	wasRunning := r.isBotRunning(botID)
 	if wasRunning {
 		if err := r.stopActiveBot(botID); err != nil {
 			return err
 		}
 	}
-	botDir := r.cfg.BotDir(botID)
-	stagingDir := r.cfg.ImportStagingDir()
-	backupDir := filepath.Join(stagingDir, botID+".backup")
 	if err := prepareBundleDirs(botDir, stagingDir); err != nil {
-		return err
-	}
-	if err := recoverOrphanBackup(botDir, backupDir); err != nil {
 		return err
 	}
 	tmpDir, err := extractBundleToTemp(rd, stagingDir, botID)
@@ -87,7 +90,7 @@ func (r *Runtime) ImportBotBundle(botID string, rd io.Reader) error {
 	if err := removeSQLiteSidecars(statePath); err != nil {
 		return err
 	}
-	if err := swapBotDir(tmpDir, botDir, backupDir); err != nil {
+	if err := swapBotDir(tmpDir, botDir, backupDir, r.logger); err != nil {
 		return err
 	}
 	r.upsertBotConfig(rec.cfg)
@@ -199,17 +202,18 @@ func writeBundleFile(tw *tar.Writer, fullPath, relPath string, info fs.FileInfo)
 // ImportBundleFromReader 先将 `.tar.gz` 轻状态包解压到 stagingDir 校验，再整目录原子替换 botDir。
 //
 // 会拦截路径穿越条目并忽略不在白名单中的文件；若中途解压失败，botDir 保持原样。
-// 重试时若 botDir 不存在而 stagingDir 内留有对应备份，会先恢复备份再继续。
+// 若 stagingDir 内已存在对应的遗留备份目录，会直接报错且不做任何改动。
+// 新目录就位后若删除备份失败，仅记录警告日志并返回 nil。
 func ImportBundleFromReader(r io.Reader, botDir, stagingDir string) error {
 	if strings.TrimSpace(botDir) == "" || strings.TrimSpace(stagingDir) == "" {
 		return errors.New("botruntime: bot dir and staging dir are required")
 	}
-	if err := prepareBundleDirs(botDir, stagingDir); err != nil {
-		return err
-	}
 	name := filepath.Base(filepath.Clean(botDir))
 	backupDir := filepath.Join(stagingDir, name+".backup")
-	if err := recoverOrphanBackup(botDir, backupDir); err != nil {
+	if err := ensureNoLeftoverBackup(backupDir); err != nil {
+		return err
+	}
+	if err := prepareBundleDirs(botDir, stagingDir); err != nil {
 		return err
 	}
 	tmpDir, err := extractBundleToTemp(r, stagingDir, name)
@@ -217,7 +221,7 @@ func ImportBundleFromReader(r io.Reader, botDir, stagingDir string) error {
 		return err
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
-	return swapBotDir(tmpDir, botDir, backupDir)
+	return swapBotDir(tmpDir, botDir, backupDir, slog.Default())
 }
 
 // prepareBundleDirs 确保目标 Bot 的父目录与导入暂存目录均以 0700 存在。
@@ -230,32 +234,18 @@ func prepareBundleDirs(botDir, stagingDir string) error {
 	return nil
 }
 
-// recoverOrphanBackup 在重试导入前处理上次中断遗留的备份目录。
+// ensureNoLeftoverBackup 检查暂存区是否已存在遗留备份目录，存在时直接报错拒绝导入。
 //
-// 若目标 botDir 不存在而 backupDir 存在，先将 backupDir rename 回 botDir，
-// 绝不在原目录不存在时删除备份；仅当两者同时存在时才清理已多余的旧备份。
-func recoverOrphanBackup(botDir, backupDir string) error {
-	_, dstErr := os.Stat(botDir)
-	_, bakErr := os.Stat(backupDir)
-	if dstErr != nil && !errors.Is(dstErr, os.ErrNotExist) {
-		return fmt.Errorf("botruntime: stat bot dir %s: %w", botDir, dstErr)
-	}
-	if bakErr != nil && !errors.Is(bakErr, os.ErrNotExist) {
-		return fmt.Errorf("botruntime: stat backup dir %s: %w", backupDir, bakErr)
-	}
-	if errors.Is(bakErr, os.ErrNotExist) {
+// 不自动恢复或删除备份，避免覆盖现场；需由维护者手动检查处理后重试。
+func ensureNoLeftoverBackup(backupDir string) error {
+	_, err := os.Lstat(backupDir)
+	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	if errors.Is(dstErr, os.ErrNotExist) {
-		if err := os.Rename(backupDir, botDir); err != nil {
-			return fmt.Errorf("botruntime: restore backup %s to %s: %w", backupDir, botDir, err)
-		}
-		return nil
+	if err != nil {
+		return fmt.Errorf("botruntime: stat backup dir %s: %w", backupDir, err)
 	}
-	if err := os.RemoveAll(backupDir); err != nil {
-		return fmt.Errorf("botruntime: remove stale backup %s: %w", backupDir, err)
-	}
-	return nil
+	return fmt.Errorf("botruntime: leftover backup dir %s exists; please inspect and handle it manually before retrying import", backupDir)
 }
 
 // extractBundleToTemp 在 stagingDir 下创建临时目录并解压校验白名单条目。
@@ -291,10 +281,11 @@ func extractBundleToTemp(r io.Reader, stagingDir, botID string) (string, error) 
 	}
 }
 
-// swapBotDir 用目录 rename 一次性原子替换 botDir，任何一步失败时把备份目录 rename 回去。
+// swapBotDir 用目录 rename 一次性原子替换 botDir。
 //
-// 调用前应已通过 [recoverOrphanBackup] 恢复或清理历史遗留备份。
-func swapBotDir(newDir, botDir, backupDir string) error {
+// 新目录 rename 失败时会把已移走的旧目录 rename 回原位；新目录已经就位后若删除备份失败，
+// 仅通过 logger 记录警告日志（含备份路径）并返回 nil。
+func swapBotDir(newDir, botDir, backupDir string, logger *slog.Logger) error {
 	hadOld := false
 	if _, err := os.Stat(botDir); err == nil {
 		if err := os.Rename(botDir, backupDir); err != nil {
@@ -314,7 +305,7 @@ func swapBotDir(newDir, botDir, backupDir string) error {
 	}
 	if hadOld {
 		if err := os.RemoveAll(backupDir); err != nil {
-			return fmt.Errorf("botruntime: remove backup dir %s: %w", backupDir, err)
+			logger.Warn("botruntime: failed to remove backup dir after import; please inspect manually", "backup_dir", backupDir, "err", err)
 		}
 	}
 	return nil
