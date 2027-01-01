@@ -1,5 +1,3 @@
-// Package contract holds only the stdlib-only SEP-3415 MCP events wire-protocol
-// constants and payload definitions shared across MCP servers and botcore/internal/mcp.
 package contract
 
 import (
@@ -7,26 +5,35 @@ import (
 	"time"
 )
 
-// SEP-3415 io.modelcontextprotocol/events (Beta) protocol constants.
+// ExtensionEvents 定义 SEP-3415 io.modelcontextprotocol/events（Beta）协议扩展名。
+const ExtensionEvents = "io.modelcontextprotocol/events"
+
 const (
-	ExtensionEvents                = "io.modelcontextprotocol/events"
-	MethodEventsList               = "events/list"
-	MethodEventsPoll               = "events/poll"
-	MethodEventsSubscribe          = "events/subscribe"
-	MethodEventsUnsubscribe        = "events/unsubscribe"
+	// MethodEventsList 是 events/list 方法名。
+	MethodEventsList = "events/list"
+	// MethodEventsPoll 是 events/poll 方法名。
+	MethodEventsPoll = "events/poll"
+	// MethodEventsSubscribe 是 events/subscribe 方法名。
+	MethodEventsSubscribe = "events/subscribe"
+	// MethodEventsUnsubscribe 是 events/unsubscribe 方法名。
+	MethodEventsUnsubscribe = "events/unsubscribe"
+	// MethodEventsNotificationPrefix 是事件通知方法名前缀。
 	MethodEventsNotificationPrefix = "notifications/events/"
 )
 
-// EventDeliveryMode identifies how an MCP endpoint delivers events.
+// EventDeliveryMode 标识 MCP 端点投递事件的方式。
 type EventDeliveryMode string
 
 const (
-	EventDeliveryPoll    EventDeliveryMode = "poll"
-	EventDeliveryStream  EventDeliveryMode = "stream"
+	// EventDeliveryPoll 表示通过轮询投递事件。
+	EventDeliveryPoll EventDeliveryMode = "poll"
+	// EventDeliveryStream 表示通过流式连接投递事件。
+	EventDeliveryStream EventDeliveryMode = "stream"
+	// EventDeliveryWebhook 表示通过 Webhook 投递事件。
 	EventDeliveryWebhook EventDeliveryMode = "webhook"
 )
 
-// EventDef describes an event type advertised by events/list.
+// EventDef 描述通过 events/list 通告的事件类型。
 type EventDef struct {
 	Name          string              `json:"name"`
 	Description   string              `json:"description,omitempty"`
@@ -35,7 +42,7 @@ type EventDef struct {
 	DeliveryModes []EventDeliveryMode `json:"deliveryModes,omitempty"`
 }
 
-// EventEnvelope carries a single event occurrence along with its opaque cursor.
+// EventEnvelope 携带单次事件发生及其不透明游标。
 type EventEnvelope struct {
 	EventID   string          `json:"eventId"`
 	EventName string          `json:"eventName,omitempty"`
@@ -44,18 +51,18 @@ type EventEnvelope struct {
 	Data      json.RawMessage `json:"data,omitempty"`
 }
 
-// EventListParams is the request payload for events/list.
+// EventListParams 是 events/list 的请求载荷。
 type EventListParams struct {
 	Cursor string `json:"cursor,omitempty"`
 }
 
-// EventListResult is the response payload for events/list.
+// EventListResult 是 events/list 的响应载荷。
 type EventListResult struct {
 	Events     []EventDef `json:"events"`
 	NextCursor string     `json:"nextCursor,omitempty"`
 }
 
-// EventPollParams is the request payload for events/poll.
+// EventPollParams 是 events/poll 的请求载荷。
 type EventPollParams struct {
 	EventName   string         `json:"eventName"`
 	Cursor      string         `json:"cursor,omitempty"`
@@ -64,14 +71,14 @@ type EventPollParams struct {
 	Arguments   map[string]any `json:"arguments,omitempty"`
 }
 
-// EventPollResult is the response payload for events/poll.
+// EventPollResult 是 events/poll 的响应载荷。
 type EventPollResult struct {
 	Events     []EventEnvelope `json:"events"`
 	NextCursor string          `json:"nextCursor,omitempty"`
 	HasMore    bool            `json:"hasMore,omitempty"`
 }
 
-// EventSubscribeParams is the request payload for events/subscribe.
+// EventSubscribeParams 是 events/subscribe 的请求载荷。
 type EventSubscribeParams struct {
 	EventName   string         `json:"eventName"`
 	CallbackURL string         `json:"callbackUrl,omitempty"`
@@ -79,17 +86,17 @@ type EventSubscribeParams struct {
 	Arguments   map[string]any `json:"arguments,omitempty"`
 }
 
-// EventSubscribeResult is the response payload for events/subscribe.
+// EventSubscribeResult 是 events/subscribe 的响应载荷。
 type EventSubscribeResult struct {
 	SubscriptionID string `json:"subscriptionId"`
 }
 
-// EventUnsubscribeParams is the request payload for events/unsubscribe.
+// EventUnsubscribeParams 是 events/unsubscribe 的请求载荷。
 type EventUnsubscribeParams struct {
 	SubscriptionID string `json:"subscriptionId"`
 }
 
-// EventUnsubscribeResult is the response payload for events/unsubscribe.
+// EventUnsubscribeResult 是 events/unsubscribe 的响应载荷。
 type EventUnsubscribeResult struct {
 	Removed bool `json:"removed"`
 }
