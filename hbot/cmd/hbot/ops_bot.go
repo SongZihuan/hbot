@@ -10,12 +10,13 @@ import (
 
 // newOpsBotCmd 组装 `ops bot` 远程子命令组。
 func newOpsBotCmd(requireRemote opsClientFactory) *cobra.Command {
-	botCmd := &cobra.Command{Use: "bot", Short: "Manage configured bots"}
+	botCmd := &cobra.Command{Use: "bot", Short: "管理已配置的 Bot"}
 	botCmd.AddCommand(
 		newOpsBotListCmd(requireRemote),
 		newOpsBotStartCmd(requireRemote),
 		newOpsBotStopCmd(requireRemote),
 		newOpsBotRestartCmd(requireRemote),
+		newOpsBotCheckCmd(requireRemote),
 		newOpsBotPushCmd(requireRemote),
 		newOpsBotGetCmd(requireRemote),
 		newOpsBotDeleteCmd(requireRemote),
@@ -27,7 +28,7 @@ func newOpsBotCmd(requireRemote opsClientFactory) *cobra.Command {
 func newOpsBotListCmd(requireRemote opsClientFactory) *cobra.Command {
 	return &cobra.Command{
 		Use:   "list",
-		Short: "List configured bots and live status on the remote server",
+		Short: "列出远程服务端已配置的 Bot 及其运行状态",
 		RunE: func(c *cobra.Command, _ []string) error {
 			cli, err := requireRemote()
 			if err != nil {
@@ -49,7 +50,7 @@ func newOpsBotListCmd(requireRemote opsClientFactory) *cobra.Command {
 func newOpsBotStartCmd(requireRemote opsClientFactory) *cobra.Command {
 	return &cobra.Command{
 		Use:   "start <bot_id>",
-		Short: "Start a single bot on the remote server",
+		Short: "在远程服务端启动单个 Bot",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			cli, err := requireRemote()
@@ -69,7 +70,7 @@ func newOpsBotStartCmd(requireRemote opsClientFactory) *cobra.Command {
 func newOpsBotStopCmd(requireRemote opsClientFactory) *cobra.Command {
 	return &cobra.Command{
 		Use:   "stop <bot_id>",
-		Short: "Stop a single bot on the remote server",
+		Short: "在远程服务端停止单个 Bot",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			cli, err := requireRemote()
@@ -89,7 +90,7 @@ func newOpsBotStopCmd(requireRemote opsClientFactory) *cobra.Command {
 func newOpsBotRestartCmd(requireRemote opsClientFactory) *cobra.Command {
 	return &cobra.Command{
 		Use:   "restart <bot_id>",
-		Short: "Restart a single bot on the remote server (reloads secrets)",
+		Short: "在远程服务端重启单个 Bot（会重新加载密钥）",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			cli, err := requireRemote()
@@ -105,18 +106,47 @@ func newOpsBotRestartCmd(requireRemote opsClientFactory) *cobra.Command {
 	}
 }
 
-// newOpsBotPushCmd 创建 `ops bot push` 子命令，校验并推送 Bot 定义。
-func newOpsBotPushCmd(requireRemote opsClientFactory) *cobra.Command {
+// newOpsBotCheckCmd 创建 `ops bot check` 子命令，把 Bot 定义发到服务端远程校验而不写入数据库。
+func newOpsBotCheckCmd(requireRemote opsClientFactory) *cobra.Command {
 	return &cobra.Command{
-		Use:   "push <bot_id> [file|-]",
-		Short: "Validate and save a bot definition to state.db (restarts if running)",
+		Use:   "check <bot_id> [file|-]",
+		Short: "远程校验 Bot 定义（不写入数据库，也不启停 Bot）",
+		Long:  "将文件或标准输入中的 Bot 定义 YAML 发送到服务端进行远程校验。校验规则与 bot push 完全一致（包括字段格式、Bot ID、${secret.名称} 允许位置及引用密钥是否存在），只校验不写入数据库，也不启动或重启 Bot。",
 		Args:  cobra.RangeArgs(1, 2),
 		RunE: func(c *cobra.Command, args []string) error {
 			cli, err := requireRemote()
 			if err != nil {
 				return err
 			}
-			raw, err := readBotPushInput(c, args)
+			raw, err := readBotDefInput(c, args)
+			if err != nil {
+				return err
+			}
+			resp, err := cli.CheckBot(c.Context(), args[0], raw)
+			if err != nil {
+				return err
+			}
+			if !resp.Valid {
+				return fmt.Errorf("bot %s check failed: %s", args[0], resp.Error)
+			}
+			_, err = fmt.Fprintf(c.OutOrStdout(), "checked bot %s: ok\n", args[0])
+			return err
+		},
+	}
+}
+
+// newOpsBotPushCmd 创建 `ops bot push` 子命令，校验并推送 Bot 定义。
+func newOpsBotPushCmd(requireRemote opsClientFactory) *cobra.Command {
+	return &cobra.Command{
+		Use:   "push <bot_id> [file|-]",
+		Short: "校验并保存 Bot 定义到 state.db（若正在运行则重启）",
+		Args:  cobra.RangeArgs(1, 2),
+		RunE: func(c *cobra.Command, args []string) error {
+			cli, err := requireRemote()
+			if err != nil {
+				return err
+			}
+			raw, err := readBotDefInput(c, args)
 			if err != nil {
 				return err
 			}
@@ -133,7 +163,7 @@ func newOpsBotPushCmd(requireRemote opsClientFactory) *cobra.Command {
 func newOpsBotGetCmd(requireRemote opsClientFactory) *cobra.Command {
 	return &cobra.Command{
 		Use:   "get <bot_id>",
-		Short: "Print the current bot definition without secret values",
+		Short: "打印当前 Bot 定义（不含密钥值）",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			cli, err := requireRemote()
@@ -154,7 +184,7 @@ func newOpsBotGetCmd(requireRemote opsClientFactory) *cobra.Command {
 func newOpsBotDeleteCmd(requireRemote opsClientFactory) *cobra.Command {
 	return &cobra.Command{
 		Use:   "delete <bot_id>",
-		Short: "Stop a bot and remove its definition; runtime state is kept",
+		Short: "停止 Bot 并删除其定义（保留运行时状态）",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			cli, err := requireRemote()
@@ -170,8 +200,8 @@ func newOpsBotDeleteCmd(requireRemote opsClientFactory) *cobra.Command {
 	}
 }
 
-// readBotPushInput 从文件或标准输入读取待 push 的 Bot 定义。
-func readBotPushInput(c *cobra.Command, args []string) ([]byte, error) {
+// readBotDefInput 从文件或标准输入读取待 check 或 push 的 Bot 定义。
+func readBotDefInput(c *cobra.Command, args []string) ([]byte, error) {
 	if len(args) == 1 || args[1] == "-" {
 		return io.ReadAll(c.InOrStdin())
 	}

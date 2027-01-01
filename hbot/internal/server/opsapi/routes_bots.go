@@ -80,9 +80,40 @@ func registerBotRoutes(mux *http.ServeMux, opts Options) {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"id": id, "action": "delete", "ok": true})
 	})
+	registerBotCheckRoute(mux, opts)
 	registerBotActionRoute(mux, opts, "start", func(b BotManager, id string) error { return b.StartBot(id) })
 	registerBotActionRoute(mux, opts, "stop", func(b BotManager, id string) error { return b.StopBot(id) })
 	registerBotActionRoute(mux, opts, "restart", func(b BotManager, id string) error { return b.RestartBot(id) })
+}
+
+// registerBotCheckRoute 注册 `POST /v1/ops/bots/{id}/check` 远程校验路由。
+//
+// 复用 [BotManager.CheckBot] 的解析与校验规则，仅返回校验结果，不写库也不启停 Bot。
+func registerBotCheckRoute(mux *http.ServeMux, opts Options) {
+	mux.HandleFunc("POST /v1/ops/bots/{id}/check", func(w http.ResponseWriter, r *http.Request) {
+		if opts.Bots == nil {
+			writeError(w, http.StatusServiceUnavailable, "bot manager unavailable")
+			return
+		}
+		var req commonopsapi.BotCheckRequest
+		if err := decodeJSON(r, &req); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		id := r.PathValue("id")
+		if err := opts.Bots.CheckBot(id, []byte(req.DefinitionYAML)); err != nil {
+			writeJSON(w, http.StatusOK, commonopsapi.BotCheckResponse{
+				ID:    id,
+				Valid: false,
+				Error: err.Error(),
+			})
+			return
+		}
+		writeJSON(w, http.StatusOK, commonopsapi.BotCheckResponse{
+			ID:    id,
+			Valid: true,
+		})
+	})
 }
 
 // registerBotActionRoute 注册单个 Bot 的动作型 POST 路由（start / stop / restart）。

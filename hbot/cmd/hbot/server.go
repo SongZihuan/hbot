@@ -15,12 +15,12 @@ func newServerCmd() *cobra.Command {
 	flags := &serverFlags{}
 	cmd := &cobra.Command{
 		Use:   "server",
-		Short: "Manage hbot server and OS user service",
+		Short: "管理 hbot 服务端与操作系统用户服务",
 		Args:  cobra.NoArgs,
 		RunE:  func(c *cobra.Command, _ []string) error { return c.Help() },
 	}
-	cmd.PersistentFlags().StringVar(&flags.homeDir, "home", "", "HBot home directory (default ~/.hbot)")
-	cmd.PersistentFlags().StringVar(&flags.configPath, "config", "", "Path to config.yaml")
+	cmd.PersistentFlags().StringVar(&flags.homeDir, "home", "", "HBot 主目录路径（默认 ~/.hbot）")
+	cmd.PersistentFlags().StringVar(&flags.configPath, "config", "", "服务端配置文件 config.yaml 路径")
 
 	cmd.AddCommand(
 		newServerInitCmd(flags),

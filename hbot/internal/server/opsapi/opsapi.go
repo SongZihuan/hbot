@@ -18,6 +18,7 @@ type BotManager interface {
 	StopBot(id string) error
 	RestartBot(id string) error
 	GetBot(id string) (config.BotConfig, error)
+	CheckBot(id string, raw []byte) error
 	PushBot(id string, raw []byte) error
 	DeleteBot(id string) error
 }

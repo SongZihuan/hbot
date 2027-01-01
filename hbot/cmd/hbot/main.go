@@ -29,7 +29,7 @@ func run(cmd *cobra.Command, args []string) int {
 func newRootCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:   "hbot",
-		Short: "Minimal open-source digital employee runtime and control plane",
+		Short: "极简开源数字员工运行时与控制面",
 		// cobra 在参数和 flag 校验之后才跑 PersistentPreRun。这里再关掉用法，
 		// 未知 flag、缺参和参数个数错误仍会打印用法，RunE 里的运行时错误则不会。
 		// 当前子命令都没有自己的 PersistentPreRun；若以后新增，cobra 默认只执行最近的一个钩子。
@@ -38,7 +38,7 @@ func newRootCmd() *cobra.Command {
 
 	versionCmd := &cobra.Command{
 		Use:   "version",
-		Short: "Print hbot version",
+		Short: "打印 hbot 版本号",
 		Run: func(_ *cobra.Command, _ []string) {
 			fmt.Println("hbot " + config.Version)
 		},

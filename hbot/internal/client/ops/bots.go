@@ -52,6 +52,19 @@ func (c *Client) GetBot(ctx context.Context, id string) ([]byte, error) {
 	return c.doRaw(ctx, http.MethodGet, "/v1/ops/bots/"+url.PathEscape(id), nil)
 }
 
+// CheckBot 调用 POST /v1/ops/bots/{id}/check 远程校验 Bot 定义，不写入数据库也不启停 Bot。
+func (c *Client) CheckBot(ctx context.Context, id string, raw []byte) (opsapi.BotCheckResponse, error) {
+	var resp opsapi.BotCheckResponse
+	err := c.doJSON(ctx, jsonRequest{
+		method: http.MethodPost,
+		path:   "/v1/ops/bots/" + url.PathEscape(id) + "/check",
+		auth:   authRequired,
+		in:     opsapi.BotCheckRequest{DefinitionYAML: string(raw)},
+		out:    &resp,
+	})
+	return resp, err
+}
+
 // PushBot 把 YAML 定义 PUT 到 /v1/ops/bots/{id}；服务端先校验再写入数据库，若正在运行则热重启该 Bot。
 func (c *Client) PushBot(ctx context.Context, id string, raw []byte) error {
 	_, err := c.doRaw(ctx, http.MethodPut, "/v1/ops/bots/"+url.PathEscape(id), raw)

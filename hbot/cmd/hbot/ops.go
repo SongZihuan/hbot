@@ -33,13 +33,13 @@ func newOpsCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "ops",
-		Short: "Remote HTTP operations and bot state management",
+		Short: "远程 HTTP 运维与 Bot 状态管理",
 		Args:  cobra.NoArgs,
 		RunE:  func(c *cobra.Command, _ []string) error { return c.Help() },
 	}
-	cmd.PersistentFlags().StringVar(&flags.opsURL, "url", "", "Remote Ops server URL (overrides HBOT_OPS_URL / client.yaml)")
-	cmd.PersistentFlags().StringVar(&flags.opsToken, "token", "", "Remote Ops admin token (overrides HBOT_OPS_TOKEN / client.yaml)")
-	cmd.PersistentFlags().StringVar(&flags.clientConfig, "client-config", "", "Path to client.yaml (default ~/.hbot/client.yaml)")
+	cmd.PersistentFlags().StringVar(&flags.opsURL, "url", "", "远程 Ops 服务地址（覆盖 HBOT_OPS_URL / client.yaml）")
+	cmd.PersistentFlags().StringVar(&flags.opsToken, "token", "", "远程 Ops 管理员令牌（覆盖 HBOT_OPS_TOKEN / client.yaml）")
+	cmd.PersistentFlags().StringVar(&flags.clientConfig, "client-config", "", "客户端配置文件 client.yaml 路径（默认 ~/.hbot/client.yaml）")
 
 	cmd.AddCommand(
 		newOpsPairCmd(flags),

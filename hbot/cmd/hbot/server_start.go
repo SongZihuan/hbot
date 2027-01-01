@@ -9,7 +9,7 @@ import (
 func newServerStartCmd(flags *serverFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "start",
-		Short: "Start the hbot server in the foreground",
+		Short: "在前台启动 hbot 服务端",
 		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			dir, err := app.ResolveHome(flags.homeDir)

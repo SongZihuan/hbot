@@ -11,9 +11,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	clientops "github.com/SongZihuan/hbot/hbot/internal/client/ops"
+	"github.com/SongZihuan/hbot/hbot/internal/common/opsapi"
 	"github.com/SongZihuan/hbot/secret"
 )
 
@@ -99,5 +101,48 @@ func TestClientSealedSecretAndBundle(t *testing.T) {
 	}
 	if !bytes.Equal(uploaded, []byte("bundle-data")) {
 		t.Fatalf("unexpected uploaded bundle: %q", string(uploaded))
+	}
+}
+
+func TestClientCheckBot(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/ops/bots/{id}/check", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer tok-123" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		var req opsapi.BotCheckRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		id := r.PathValue("id")
+		if strings.Contains(req.DefinitionYAML, "invalid") {
+			_ = json.NewEncoder(w).Encode(opsapi.BotCheckResponse{
+				ID:    id,
+				Valid: false,
+				Error: "invalid provider",
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(opsapi.BotCheckResponse{
+			ID:    id,
+			Valid: true,
+		})
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	cli, err := clientops.New(srv.URL, "tok-123", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	okResp, err := cli.CheckBot(context.Background(), "alpha", []byte("id: alpha\n"))
+	if err != nil || !okResp.Valid || okResp.ID != "alpha" {
+		t.Fatalf("unexpected ok CheckBot: resp=%+v err=%v", okResp, err)
+	}
+	badResp, err := cli.CheckBot(context.Background(), "alpha", []byte("invalid"))
+	if err != nil || badResp.Valid || badResp.Error != "invalid provider" {
+		t.Fatalf("unexpected bad CheckBot: resp=%+v err=%v", badResp, err)
 	}
 }

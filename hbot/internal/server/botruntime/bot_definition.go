@@ -24,25 +24,40 @@ func (r *Runtime) GetBot(id string) (config.BotConfig, error) {
 	return rec.cfg, nil
 }
 
+// CheckBot 复用 [Runtime.PushBot] 的解析与校验规则检查 Bot 定义与密钥引用，不写入数据库也不启停 Bot。
+func (r *Runtime) CheckBot(id string, raw []byte) error {
+	_, err := r.validateBotDefinition(id, raw)
+	return err
+}
+
+// validateBotDefinition 校验 Bot ID、YAML 字段格式、`${secret.名称}` 位置以及所引用密钥是否全部存在。
+func (r *Runtime) validateBotDefinition(id string, raw []byte) (config.BotConfig, error) {
+	if err := config.ValidateBotID(id); err != nil {
+		return config.BotConfig{}, err
+	}
+	bc, err := config.ParseBotYAML(raw, id)
+	if err != nil {
+		return config.BotConfig{}, err
+	}
+	refs, err := config.ExtractSecretRefs(bc)
+	if err != nil {
+		return config.BotConfig{}, err
+	}
+	if missing := missingSecrets(r.secrets, bc.ID, refs); len(missing) > 0 {
+		return config.BotConfig{}, fmt.Errorf("botruntime: bot %q missing referenced secrets: %s", bc.ID, strings.Join(missing, ", "))
+	}
+	return bc, nil
+}
+
 // PushBot 校验 Bot 定义与所有 `${secret.名称}` 引用后先写入 `state.db`；写库成功后若该 Bot 正在运行再用新定义重启。
 //
 // 校验失败、存在非法位置的 `${secret.`、包含已删除旧字段（如 `secret_scope`/`auth_header`）、
 // 所引用密钥缺失或写库失败时直接报错，不中断正在运行的 Bot。
 // 若该 Bot 此前未运行，保存后保持 stopped，等待显式 `bot start`。
 func (r *Runtime) PushBot(id string, raw []byte) error {
-	if err := config.ValidateBotID(id); err != nil {
-		return err
-	}
-	bc, err := config.ParseBotYAML(raw, id)
+	bc, err := r.validateBotDefinition(id, raw)
 	if err != nil {
 		return err
-	}
-	refs, err := config.ExtractSecretRefs(bc)
-	if err != nil {
-		return err
-	}
-	if missing := missingSecrets(r.secrets, bc.ID, refs); len(missing) > 0 {
-		return fmt.Errorf("botruntime: bot %q missing referenced secrets: %s", bc.ID, strings.Join(missing, ", "))
 	}
 
 	unlock := r.lockBotOp(bc.ID)
