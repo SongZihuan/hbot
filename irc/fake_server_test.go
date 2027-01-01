@@ -15,8 +15,6 @@ type fakeIRC struct {
 	mu      sync.Mutex
 	clients map[string]net.Conn
 	inbox   map[string][]string
-	// silentSendErrors 为 true 时，对不存在的目标既不投递也不回 401/404，用来模拟确认窗口内无错误。
-	silentSendErrors bool
 }
 
 func startFakeIRC(t *testing.T) *fakeIRC {
@@ -109,15 +107,10 @@ func (s *fakeIRC) handle(conn net.Conn) {
 			target, text := splitCmd(rest)
 			text = strings.TrimPrefix(text, ":")
 			if text == "" {
-				if !s.silentSendErrors {
-					write(":fake.local 412 " + nick + " :No text to send")
-				}
+				write(":fake.local 412 " + nick + " :No text to send")
 				continue
 			}
 			if s.deliver(nick, target, text) {
-				continue
-			}
-			if s.silentSendErrors {
 				continue
 			}
 			if strings.HasPrefix(target, "#") || strings.HasPrefix(target, "&") {

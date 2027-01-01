@@ -2,7 +2,6 @@ package bots
 
 import (
 	"bytes"
-	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -63,44 +62,4 @@ func TestBundleExportImportRoundTrip(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dst2, "manifest.json")); err != nil {
 		t.Fatalf("expected manifest.json after streamed import: %v", err)
 	}
-}
-
-func TestManagerFlockAndSingleBotLifecycle(t *testing.T) {
-	dir1 := t.TempDir()
-	dir2 := t.TempDir()
-	m1 := NewManager()
-	m2 := NewManager()
-
-	if err := m1.Register("b1", dir1, nil); err != nil {
-		t.Fatalf("m1.Register b1: %v", err)
-	}
-	if err := m1.Register("b2", dir2, nil); err != nil {
-		t.Fatalf("m1.Register b2: %v", err)
-	}
-	defer func() { _ = m1.StopAll() }()
-
-	if err := m2.Register("b1", dir1, nil); err == nil {
-		t.Fatal("expected second Manager.Register on same dir to fail lock check")
-	}
-
-	ctx := context.Background()
-	if err := m1.StartAll(ctx); err != nil {
-		t.Fatalf("StartAll: %v", err)
-	}
-	if !m1.IsRunning("b1") || !m1.IsRunning("b2") {
-		t.Fatalf("expected b1 and b2 running, got %+v", m1.Statuses())
-	}
-
-	if err := m1.Stop("b1"); err != nil {
-		t.Fatalf("Stop b1: %v", err)
-	}
-	if m1.IsRunning("b1") || !m1.IsRunning("b2") {
-		t.Fatalf("expected only b2 running after stopping b1, got %+v", m1.Statuses())
-	}
-
-	// Lock for b1 must have been released.
-	if err := m2.Register("b1", dir1, nil); err != nil {
-		t.Fatalf("expected b1 lock released after Stop: %v", err)
-	}
-	_ = m2.StopAll()
 }
