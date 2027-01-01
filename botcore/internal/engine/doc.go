@@ -2,7 +2,7 @@
 //
 // 本包仅依赖 Go 标准库，不导入任何同级 internal 包或 contract。
 // 运行事件经可选的 [EventSink] 送出，不进入模型工具列表，也不改变思考与执行流程。
-// 外部适配器（internal/store、internal/llm、internal/mcp）
+// 外部适配器（store、llm、mcp）
 // 单向依赖本包导出的端口接口、值类型与哨兵错误，形成经典六边形架构。
 //
 // [Engine] 在 [New] 时装配 [TimelineStore]、[TodoStore]、[MemoryStore]、[EventSource]、[Model] 与 [Toolset] 端口。

@@ -7,7 +7,7 @@ import (
 	"net/http"
 
 	"github.com/SongZihuan/hbot/botcore/internal/engine"
-	mcpclient "github.com/SongZihuan/hbot/botcore/internal/mcp"
+	mcpclient "github.com/SongZihuan/hbot/botcore/mcp"
 )
 
 // 对外公开的哨兵错误，直接复用核心域定义并通过 errors.Is 透传。

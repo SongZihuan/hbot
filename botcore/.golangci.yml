@@ -46,14 +46,14 @@ linters:
       min-complexity: 4
     depguard:
       rules:
-        # 规则 1：跨模块边界——internal/engine 与 internal/llm 禁止依赖 contract
+        # 规则 1：跨模块边界——internal/engine 与 llm 禁止依赖 contract
         no_contract_in_engine_or_llm:
           files:
             - "**/internal/engine/**/*.go"
-            - "**/internal/llm/**/*.go"
+            - "**/llm/**/*.go"
           deny:
             - pkg: "github.com/SongZihuan/hbot/contract"
-              desc: "internal/engine 与 internal/llm 禁止依赖 contract"
+              desc: "internal/engine 与 llm 禁止依赖 contract"
 
         # 规则 2：禁止 botcore 导入平级起步模块、hbot 宿主以及配置加载/CLI 解析库
         no_peer_or_assembly_imports:

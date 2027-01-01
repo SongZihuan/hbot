@@ -6,11 +6,11 @@ import (
 	"log/slog"
 	"sync"
 
+	"github.com/SongZihuan/hbot/botcore/eventlog"
 	"github.com/SongZihuan/hbot/botcore/internal/engine"
-	"github.com/SongZihuan/hbot/botcore/internal/eventlog"
-	"github.com/SongZihuan/hbot/botcore/internal/llm"
-	mcpclient "github.com/SongZihuan/hbot/botcore/internal/mcp"
-	"github.com/SongZihuan/hbot/botcore/internal/store"
+	"github.com/SongZihuan/hbot/botcore/llm"
+	mcpclient "github.com/SongZihuan/hbot/botcore/mcp"
+	"github.com/SongZihuan/hbot/botcore/store"
 )
 
 // Instance 是单个自包含的单一主体 Bot 微内核运行时。
