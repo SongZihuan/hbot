@@ -4,7 +4,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/SongZihuan/hbot/hbot/internal/server/host"
+	"github.com/SongZihuan/hbot/hbot/internal/common/opsproto"
+	"github.com/SongZihuan/hbot/hbot/internal/server/serverhost"
 	"github.com/spf13/cobra"
 )
 
@@ -16,11 +17,11 @@ func newServerPairCmd(flags *serverFlags) *cobra.Command {
 		Short: "Issue a one-time pairing code via local control socket",
 		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
-			dir, err := host.ResolveHome(flags.homeDir)
+			dir, err := serverhost.ResolveHome(flags.homeDir)
 			if err != nil {
 				return err
 			}
-			res, err := host.Pair(c.Context(), dir, host.PairRequest{
+			res, err := serverhost.Pair(c.Context(), dir, opsproto.PairIssueRequest{
 				Label:     pairLabel,
 				RevokeOld: pairRevokeOld,
 			})

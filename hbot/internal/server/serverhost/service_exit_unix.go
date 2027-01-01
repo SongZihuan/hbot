@@ -1,5 +1,5 @@
 //go:build !windows
 
-package host
+package serverhost
 
 func requestServiceExit(error) {}

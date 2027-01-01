@@ -4,13 +4,13 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+
+	"github.com/SongZihuan/hbot/hbot/internal/common/opsproto"
 )
 
 // ListBots queries GET /v1/ops/bots.
-func (c *Client) ListBots(ctx context.Context) ([]BotInfo, error) {
-	var resp struct {
-		Bots []BotInfo `json:"bots"`
-	}
+func (c *Client) ListBots(ctx context.Context) ([]opsproto.BotInfo, error) {
+	var resp opsproto.BotListResponse
 	err := c.doJSON(ctx, http.MethodGet, "/v1/ops/bots", true, nil, &resp)
 	return resp.Bots, err
 }

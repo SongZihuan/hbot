@@ -1,4 +1,4 @@
-package host_test
+package serverhost_test
 
 import (
 	"bytes"
@@ -16,9 +16,9 @@ import (
 	"time"
 
 	"github.com/SongZihuan/hbot/hbot/internal/common/localipc"
+	"github.com/SongZihuan/hbot/hbot/internal/common/opsproto"
 	"github.com/SongZihuan/hbot/hbot/internal/server/botruntime"
-	"github.com/SongZihuan/hbot/hbot/internal/server/host"
-	"github.com/SongZihuan/hbot/hbot/internal/server/opsapi"
+	"github.com/SongZihuan/hbot/hbot/internal/server/serverhost"
 )
 
 func TestRunPairAndSingleInstanceLock(t *testing.T) {
@@ -26,14 +26,14 @@ func TestRunPairAndSingleInstanceLock(t *testing.T) {
 	opsAddr := freeTCPAddr(t)
 	writeHostConfig(t, home, opsAddr)
 
-	if _, err := host.Pair(context.Background(), home, host.PairRequest{Label: "before-start"}); !errors.Is(err, localipc.ErrNotRunning) {
+	if _, err := serverhost.Pair(context.Background(), home, opsproto.PairIssueRequest{Label: "before-start"}); !errors.Is(err, localipc.ErrNotRunning) {
 		t.Fatalf("expected ErrNotRunning before start, got %v", err)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- host.Run(ctx, home, filepath.Join(home, "config.yaml"), io.Discard)
+		done <- serverhost.Run(ctx, home, filepath.Join(home, "config.yaml"), io.Discard)
 	}()
 	stopped := false
 	t.Cleanup(func() {
@@ -53,12 +53,12 @@ func TestRunPairAndSingleInstanceLock(t *testing.T) {
 
 	waitOpsReady(t, opsAddr)
 
-	pairRes, err := host.Pair(context.Background(), home, host.PairRequest{Label: "laptop"})
+	pairRes, err := serverhost.Pair(context.Background(), home, opsproto.PairIssueRequest{Label: "laptop"})
 	if err != nil || pairRes.Code == "" {
 		t.Fatalf("Pair: res=%+v err=%v", pairRes, err)
 	}
 
-	if err := host.Run(context.Background(), home, filepath.Join(home, "config.yaml"), io.Discard); !errors.Is(err, localipc.ErrAlreadyRunning) {
+	if err := serverhost.Run(context.Background(), home, filepath.Join(home, "config.yaml"), io.Discard); !errors.Is(err, localipc.ErrAlreadyRunning) {
 		t.Fatalf("expected ErrAlreadyRunning for second instance, got %v", err)
 	}
 
@@ -73,7 +73,7 @@ func TestRunPairAndSingleInstanceLock(t *testing.T) {
 		t.Fatal("timed out waiting for Run to exit")
 	}
 
-	if _, err := host.Pair(context.Background(), home, host.PairRequest{Label: "after-stop"}); !errors.Is(err, localipc.ErrNotRunning) {
+	if _, err := serverhost.Pair(context.Background(), home, opsproto.PairIssueRequest{Label: "after-stop"}); !errors.Is(err, localipc.ErrNotRunning) {
 		t.Fatalf("expected ErrNotRunning after stop, got %v", err)
 	}
 }
@@ -92,7 +92,7 @@ func TestRunFailsWhenOpsPortOccupied(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	err = host.Run(ctx, home, filepath.Join(home, "config.yaml"), io.Discard)
+	err = serverhost.Run(ctx, home, filepath.Join(home, "config.yaml"), io.Discard)
 	if err == nil {
 		t.Fatalf("expected Run to fail when ops port %s is occupied", occupiedAddr)
 	}
@@ -102,7 +102,7 @@ func TestRunFailsWhenOpsPortOccupied(t *testing.T) {
 	if !strings.Contains(err.Error(), occupiedAddr) {
 		t.Fatalf("expected error to contain occupied address %s, got %v", occupiedAddr, err)
 	}
-	if _, pairErr := host.Pair(context.Background(), home, host.PairRequest{Label: "after-failed-start"}); !errors.Is(pairErr, localipc.ErrNotRunning) {
+	if _, pairErr := serverhost.Pair(context.Background(), home, opsproto.PairIssueRequest{Label: "after-failed-start"}); !errors.Is(pairErr, localipc.ErrNotRunning) {
 		t.Fatalf("expected ErrNotRunning after failed start, got %v", pairErr)
 	}
 }
@@ -111,7 +111,7 @@ func TestRunEmptyBotsKeepsOpsUp(t *testing.T) {
 	home := t.TempDir()
 	opsAddr := freeTCPAddr(t)
 	writeHostConfig(t, home, opsAddr)
-	if err := os.WriteFile(host.LogPath(home), []byte("line-1\nline-2\nline-3\n"), 0o600); err != nil {
+	if err := os.WriteFile(serverhost.LogPath(home), []byte("line-1\nline-2\nline-3\n"), 0o600); err != nil {
 		t.Fatalf("write log: %v", err)
 	}
 
@@ -143,7 +143,7 @@ llm:
 	setTestSecret(t, home, "healthy", "llm", "sk-test-healthy")
 
 	_, bots := runHostUntilReady(t, home, opsAddr)
-	byID := make(map[string]botruntime.BotInfo, len(bots))
+	byID := make(map[string]opsproto.BotInfo, len(bots))
 	for _, b := range bots {
 		byID[b.ID] = b
 	}
@@ -156,12 +156,12 @@ llm:
 	}
 }
 
-func runHostUntilReady(t *testing.T, home, opsAddr string) (string, []botruntime.BotInfo) {
+func runHostUntilReady(t *testing.T, home, opsAddr string) (string, []opsproto.BotInfo) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- host.Run(ctx, home, filepath.Join(home, "config.yaml"), io.Discard)
+		done <- serverhost.Run(ctx, home, filepath.Join(home, "config.yaml"), io.Discard)
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -177,11 +177,11 @@ func runHostUntilReady(t *testing.T, home, opsAddr string) (string, []botruntime
 
 	waitOpsReady(t, opsAddr)
 
-	var pairRes host.PairResult
+	var pairRes opsproto.PairIssueResponse
 	var err error
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		pairRes, err = host.Pair(context.Background(), home, host.PairRequest{Label: "test"})
+		pairRes, err = serverhost.Pair(context.Background(), home, opsproto.PairIssueRequest{Label: "test"})
 		if err == nil && pairRes.Code != "" {
 			break
 		}
@@ -207,10 +207,10 @@ func waitOpsReady(t *testing.T, opsAddr string) {
 	t.Fatalf("ops healthz at %s did not become ready", opsAddr)
 }
 
-func waitBotsSettled(t *testing.T, opsAddr, token string) []botruntime.BotInfo {
+func waitBotsSettled(t *testing.T, opsAddr, token string) []opsproto.BotInfo {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
-	var bots []botruntime.BotInfo
+	var bots []opsproto.BotInfo
 	for time.Now().Before(deadline) {
 		bots = listOpsBots(t, opsAddr, token)
 		settled := true
@@ -286,13 +286,13 @@ func pingHealthz(opsAddr string) error {
 
 func redeemPair(t *testing.T, opsAddr, code string) string {
 	t.Helper()
-	body, _ := json.Marshal(opsapi.PairRedeemRequest{Code: code})
+	body, _ := json.Marshal(opsproto.PairRedeemRequest{Code: code})
 	resp, err := http.Post("http://"+opsAddr+"/v1/ops/pair/exchange", "application/json", bytes.NewReader(body))
 	if err != nil {
 		t.Fatalf("pair exchange: %v", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	var redeemed opsapi.PairRedeemResponse
+	var redeemed opsproto.PairRedeemResponse
 	if err := json.NewDecoder(resp.Body).Decode(&redeemed); err != nil {
 		t.Fatalf("decode pair: %v", err)
 	}
@@ -302,7 +302,7 @@ func redeemPair(t *testing.T, opsAddr, code string) string {
 	return redeemed.Token
 }
 
-func listOpsBots(t *testing.T, opsAddr, token string) []botruntime.BotInfo {
+func listOpsBots(t *testing.T, opsAddr, token string) []opsproto.BotInfo {
 	t.Helper()
 	req, err := http.NewRequest(http.MethodGet, "http://"+opsAddr+"/v1/ops/bots", nil)
 	if err != nil {
@@ -314,9 +314,7 @@ func listOpsBots(t *testing.T, opsAddr, token string) []botruntime.BotInfo {
 		t.Fatalf("list bots: %v", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	var payload struct {
-		Bots []botruntime.BotInfo `json:"bots"`
-	}
+	var payload opsproto.BotListResponse
 	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
 		t.Fatalf("decode bots: %v", err)
 	}

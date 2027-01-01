@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SongZihuan/hbot/hbot/internal/server/botruntime"
+	"github.com/SongZihuan/hbot/hbot/internal/common/opsproto"
 	"github.com/SongZihuan/hbot/hbot/internal/server/config"
 	"github.com/SongZihuan/hbot/hbot/internal/server/opsapi"
 	"github.com/SongZihuan/hbot/secret"
@@ -24,29 +24,25 @@ const (
 	testMaxJSONBodyBytes = 256 << 10
 )
 
-type fakeController struct {
-	secrets *secret.Service
-	bots    []botruntime.BotInfo
-	bundle  []byte
+type fakeBackend struct {
+	bots   []opsproto.BotInfo
+	bundle []byte
 }
 
-func (f *fakeController) Secrets() *secret.Service { return f.secrets }
-func (f *fakeController) ListBots() []botruntime.BotInfo {
-	return f.bots
-}
-func (f *fakeController) StartBot(string) error   { return nil }
-func (f *fakeController) StopBot(string) error    { return nil }
-func (f *fakeController) RestartBot(string) error { return nil }
-func (f *fakeController) GetBot(string) (config.BotConfig, error) {
+func (f *fakeBackend) ListBots() []opsproto.BotInfo { return f.bots }
+func (f *fakeBackend) StartBot(string) error        { return nil }
+func (f *fakeBackend) StopBot(string) error         { return nil }
+func (f *fakeBackend) RestartBot(string) error      { return nil }
+func (f *fakeBackend) GetBot(string) (config.BotConfig, error) {
 	return config.BotConfig{}, nil
 }
-func (f *fakeController) PushBot(string, []byte) error { return nil }
-func (f *fakeController) DeleteBot(string) error       { return nil }
-func (f *fakeController) ExportBotBundle(_ string, w io.Writer) error {
+func (f *fakeBackend) PushBot(string, []byte) error { return nil }
+func (f *fakeBackend) DeleteBot(string) error       { return nil }
+func (f *fakeBackend) ExportBotBundle(_ string, w io.Writer) error {
 	_, err := w.Write(f.bundle)
 	return err
 }
-func (f *fakeController) ImportBotBundle(_ string, r io.Reader) error {
+func (f *fakeBackend) ImportBotBundle(_ string, r io.Reader) error {
 	data, err := io.ReadAll(r)
 	if err != nil {
 		return err
@@ -77,17 +73,18 @@ func TestOpsAPIPairSealedSecretBundleAndRevoke(t *testing.T) {
 		t.Fatalf("open token store: %v", err)
 	}
 	pair := opsapi.NewPairManager(tokStore)
-	ctrl := &fakeController{
-		secrets: secStore,
-		bots:    []botruntime.BotInfo{{ID: "b1", Provider: "openai", Model: "gpt-4o-mini", State: "running"}},
-		bundle:  []byte("gz-bytes"),
+	backend := &fakeBackend{
+		bots:   []opsproto.BotInfo{{ID: "b1", Provider: "openai", Model: "gpt-4o-mini", State: "running"}},
+		bundle: []byte("gz-bytes"),
 	}
 
 	srv := httptest.NewServer(opsapi.NewHandler(opsapi.Options{
-		Controller: ctrl,
-		Tokens:     tokStore,
-		Pair:       pair,
-		Version:    "test",
+		Bots:    backend,
+		Bundles: backend,
+		Secrets: secStore,
+		Tokens:  tokStore,
+		Pair:    pair,
+		Version: "test",
 		ReadLogs: func(_ context.Context, _ int, w io.Writer) error {
 			_, err := w.Write([]byte("line1\n"))
 			return err
@@ -106,16 +103,16 @@ func TestOpsAPIPairSealedSecretBundleAndRevoke(t *testing.T) {
 	}
 
 	// Issue one-time pairing code and redeem.
-	issuedPair, err := pair.Issue(opsapi.PairIssueRequest{Label: "laptop"})
+	issuedPair, err := pair.Issue(opsproto.PairIssueRequest{Label: "laptop"})
 	if err != nil {
 		t.Fatalf("pair.Issue: %v", err)
 	}
-	body, _ := json.Marshal(opsapi.PairRedeemRequest{Code: issuedPair.Code})
+	body, _ := json.Marshal(opsproto.PairRedeemRequest{Code: issuedPair.Code})
 	resp, err = http.Post(srv.URL+"/v1/ops/pair/exchange", "application/json", bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var redeemed opsapi.PairRedeemResponse
+	var redeemed opsproto.PairRedeemResponse
 	_ = json.NewDecoder(resp.Body).Decode(&redeemed)
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || !strings.HasPrefix(redeemed.Token, testTokenPrefix) {
@@ -144,7 +141,7 @@ func TestOpsAPIPairSealedSecretBundleAndRevoke(t *testing.T) {
 
 	// Status includes seal_public_key and bots.
 	resp = authReq(http.MethodGet, "/v1/ops/status", nil)
-	var st opsapi.StatusResponse
+	var st opsproto.Status
 	_ = json.NewDecoder(resp.Body).Decode(&st)
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || len(st.Bots) != 1 || st.SealPublicKey == "" {
@@ -164,9 +161,9 @@ func TestOpsAPIPairSealedSecretBundleAndRevoke(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	payload, _ := json.Marshal(map[string]string{
-		"algorithm":  secret.SealAlgorithm,
-		"ciphertext": base64.StdEncoding.EncodeToString(sealed),
+	payload, _ := json.Marshal(opsproto.SetSecretRequest{
+		Algorithm:  secret.SealAlgorithm,
+		Ciphertext: base64.StdEncoding.EncodeToString(sealed),
 	})
 	resp = authReq(http.MethodPut, "/v1/ops/bots/b1/secrets/llm", bytes.NewReader(payload))
 	_ = resp.Body.Close()
@@ -187,8 +184,8 @@ func TestOpsAPIPairSealedSecretBundleAndRevoke(t *testing.T) {
 	}
 	resp = authReq(http.MethodPost, "/v1/ops/bots/b1/bundle", bytes.NewReader([]byte("new-gz")))
 	_ = resp.Body.Close()
-	if string(ctrl.bundle) != "new-gz" {
-		t.Fatalf("expected imported bundle 'new-gz', got %q", string(ctrl.bundle))
+	if string(backend.bundle) != "new-gz" {
+		t.Fatalf("expected imported bundle 'new-gz', got %q", string(backend.bundle))
 	}
 
 	// Revoke token -> subsequent calls must return 401.
@@ -227,11 +224,14 @@ func TestPushBotRejectsOversizedBody(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Issue: %v", err)
 	}
+	backend := &fakeBackend{}
 	srv := httptest.NewServer(opsapi.NewHandler(opsapi.Options{
-		Controller: &fakeController{secrets: secStore},
-		Tokens:     tokStore,
-		Pair:       opsapi.NewPairManager(tokStore),
-		Version:    "test",
+		Bots:    backend,
+		Bundles: backend,
+		Secrets: secStore,
+		Tokens:  tokStore,
+		Pair:    opsapi.NewPairManager(tokStore),
+		Version: "test",
 	}))
 	defer srv.Close()
 

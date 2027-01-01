@@ -1,4 +1,4 @@
-package host
+package serverhost
 
 import (
 	"context"
@@ -7,7 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/SongZihuan/hbot/hbot/internal/server/botruntime"
@@ -15,7 +15,7 @@ import (
 	"github.com/SongZihuan/hbot/hbot/internal/server/opsapi"
 )
 
-func runDefaultApp(ctx context.Context, home, configPath string, logWriter io.Writer) error {
+func runServer(ctx context.Context, home, configPath string, logWriter io.Writer, activePair *atomic.Pointer[opsapi.PairManager]) error {
 	rt, err := botruntime.New(botruntime.Options{
 		HomeDir:    home,
 		ConfigPath: configPath,
@@ -34,19 +34,22 @@ func runDefaultApp(ctx context.Context, home, configPath string, logWriter io.Wr
 	opsAddr := rt.Config().Server.OpsAddr
 	opsLn, err := net.Listen("tcp", opsAddr)
 	if err != nil {
-		return fmt.Errorf("host: listen ops %s: %w", opsAddr, err)
+		return fmt.Errorf("serverhost: listen ops %s: %w", opsAddr, err)
 	}
-	bindControlPair(home, pair)
+	activePair.Store(pair)
+	defer activePair.Store(nil)
 
 	opsSrv := &http.Server{
 		Addr: opsAddr,
 		Handler: opsapi.NewHandler(opsapi.Options{
-			Controller: rt,
-			Tokens:     tokens,
-			Pair:       pair,
-			Version:    config.Version,
-			OpsAddr:    opsAddr,
-			StartedAt:  time.Now().UTC(),
+			Bots:      rt,
+			Bundles:   rt,
+			Secrets:   rt.Secrets(),
+			Tokens:    tokens,
+			Pair:      pair,
+			Version:   config.Version,
+			OpsAddr:   opsAddr,
+			StartedAt: time.Now().UTC(),
 			ReadLogs: func(_ context.Context, lines int, w io.Writer) error {
 				return readLogTail(home, lines, w)
 			},
@@ -77,25 +80,4 @@ func shutdownOpsServer(srv *http.Server, ln net.Listener) {
 	if ln != nil {
 		_ = ln.Close()
 	}
-}
-
-var (
-	pairRegistryMu sync.Mutex
-	pairRegistry   = make(map[string]*opsapi.PairManager)
-)
-
-func bindControlPair(home string, pair *opsapi.PairManager) {
-	pairRegistryMu.Lock()
-	defer pairRegistryMu.Unlock()
-	if pair == nil {
-		delete(pairRegistry, home)
-		return
-	}
-	pairRegistry[home] = pair
-}
-
-func getControlPair(home string) *opsapi.PairManager {
-	pairRegistryMu.Lock()
-	defer pairRegistryMu.Unlock()
-	return pairRegistry[home]
 }

@@ -8,7 +8,7 @@
 flowchart TB
     subgraph Host["hbot（唯一宿主二进制与控制面底座）"]
         CLI["薄 CLI 外壳（server / ops / version）"]
-        Server["server（app / bots / config / host / opsapi）"]
+        Server["server（serverhost / botruntime / opsapi / config）"]
         Client["client（config / ops）"]
     end
 
@@ -63,7 +63,7 @@ hbot/ (go.work)
 ├── secret/       # 顶层独立加密凭据模块（零仓库内依赖，SQLite WAL 逐条 AAD + X25519 信封 + AuthInjector）
 ├── telegram/     # 顶层平级官方起步模块（标准 MCP + Events，游标用真实 update.ID）
 ├── irc/          # 顶层平级 IRC 开发通道（标准 MCP + Events，只作为客户端连接外部服务器）
-└── hbot/         # 唯一宿主二进制（cmd/hbot + internal/{common/localipc, server/*, client/*}）
+└── hbot/         # 唯一宿主二进制（cmd/hbot + internal/{common/{localipc,opsproto}, server/*, client/*}）
 ```
 
 ## 文档导航

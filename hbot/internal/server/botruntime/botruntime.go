@@ -8,21 +8,10 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
-	"time"
 
 	"github.com/SongZihuan/hbot/hbot/internal/server/config"
 	"github.com/SongZihuan/hbot/secret"
 )
-
-// BotInfo summarizes a configured bot and its live runtime status.
-type BotInfo struct {
-	ID        string    `json:"id"`
-	Provider  string    `json:"provider"`
-	Model     string    `json:"model"`
-	State     string    `json:"state"`
-	StartedAt time.Time `json:"started_at,omitzero"`
-	LastError string    `json:"last_error,omitempty"`
-}
 
 // Options configures a botruntime Runtime.
 type Options struct {

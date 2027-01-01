@@ -3,6 +3,7 @@ package botruntime
 import (
 	"time"
 
+	"github.com/SongZihuan/hbot/hbot/internal/common/opsproto"
 	"github.com/SongZihuan/hbot/hbot/internal/server/config"
 )
 
@@ -10,7 +11,7 @@ import (
 //
 // 未注册且没有失败记录的 Bot 显示为 stopped。启动失败的 Bot 显示为 failed，
 // LastError 为记录的原因，可供 Ops /v1/ops/status 与 /v1/ops/bots 查询。
-func (r *Runtime) ListBots() []BotInfo {
+func (r *Runtime) ListBots() []opsproto.BotInfo {
 	r.mu.Lock()
 	live := make(map[string]time.Time, len(r.active))
 	for id, b := range r.active {
@@ -27,11 +28,11 @@ func (r *Runtime) ListBots() []BotInfo {
 	}
 	r.mu.Unlock()
 
-	out := make([]BotInfo, 0, len(botList)+len(botErrors))
+	out := make([]opsproto.BotInfo, 0, len(botList)+len(botErrors))
 	seen := make(map[string]struct{}, len(botList))
 	for _, bc := range botList {
 		seen[bc.ID] = struct{}{}
-		info := BotInfo{
+		info := opsproto.BotInfo{
 			ID:       bc.ID,
 			Provider: bc.LLM.Provider,
 			Model:    bc.LLM.Model,
@@ -50,7 +51,7 @@ func (r *Runtime) ListBots() []BotInfo {
 		if _, ok := seen[id]; ok {
 			continue
 		}
-		out = append(out, BotInfo{ID: id, State: botStateFailed, LastError: reason})
+		out = append(out, opsproto.BotInfo{ID: id, State: botStateFailed, LastError: reason})
 	}
 	return out
 }

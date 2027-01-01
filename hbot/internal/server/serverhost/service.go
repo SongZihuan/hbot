@@ -1,4 +1,4 @@
-package host
+package serverhost
 
 import (
 	"context"
@@ -12,8 +12,6 @@ import (
 
 	"github.com/kardianos/service"
 )
-
-var executablePath = os.Executable
 
 type svcProgram struct {
 	home, config string
@@ -66,7 +64,7 @@ func (p *svcProgram) Stop(service.Service) error {
 	case err := <-p.done:
 		return err
 	case <-time.After(20 * time.Second):
-		return fmt.Errorf("host: service stop timeout")
+		return fmt.Errorf("serverhost: service stop timeout")
 	}
 }
 
@@ -120,7 +118,7 @@ func buildServiceEnv(currentPath, userHome string) map[string]string {
 }
 
 func newService(home, configPath string, parent context.Context) (service.Service, error) {
-	exe, err := executablePath()
+	exe, err := os.Executable()
 	if err != nil {
 		return nil, err
 	}

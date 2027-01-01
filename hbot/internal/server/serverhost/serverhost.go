@@ -1,4 +1,4 @@
-package host
+package serverhost
 
 import (
 	"context"
@@ -8,18 +8,14 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 
 	"github.com/SongZihuan/hbot/hbot/internal/common/localipc"
+	"github.com/SongZihuan/hbot/hbot/internal/common/opsproto"
 	"github.com/SongZihuan/hbot/hbot/internal/server/config"
 	"github.com/SongZihuan/hbot/hbot/internal/server/opsapi"
 	"github.com/kardianos/service"
 )
-
-// PairRequest aliases opsapi.PairIssueRequest so cmd/ only imports server/host.
-type PairRequest = opsapi.PairIssueRequest
-
-// PairResult aliases opsapi.PairIssueResponse so cmd/ only imports server/host.
-type PairResult = opsapi.PairIssueResponse
 
 // ResolveHome resolves and absolutizes the hbot home directory.
 func ResolveHome(explicit string) (string, error) {
@@ -41,31 +37,28 @@ func ipcClient(home string) *localipc.Client {
 }
 
 // Pair requests a one-time in-memory pairing code from the running server via control.sock.
-func Pair(ctx context.Context, home string, req PairRequest) (PairResult, error) {
-	var res PairResult
+func Pair(ctx context.Context, home string, req opsproto.PairIssueRequest) (opsproto.PairIssueResponse, error) {
+	var res opsproto.PairIssueResponse
 	err := ipcClient(home).DoJSON(ctx, http.MethodPost, "/pair", req, &res)
 	return res, err
 }
 
-// Run runs the control socket server alongside app until stopped.
+// Run runs the control socket server alongside botruntime and optional Ops HTTP API until stopped.
 func Run(ctx context.Context, home, configPath string, logWriter io.Writer) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := os.MkdirAll(home, 0o700); err != nil {
-		return fmt.Errorf("host: create home dir: %w", err)
+		return fmt.Errorf("serverhost: create home dir: %w", err)
 	}
 	if logWriter == nil {
 		logWriter = os.Stderr
 	}
 
-	runCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	defer bindControlPair(home, nil)
-
+	var activePair atomic.Pointer[opsapi.PairManager]
 	controlMux := http.NewServeMux()
 	controlMux.HandleFunc("POST /pair", func(w http.ResponseWriter, r *http.Request) {
-		pm := getControlPair(home)
+		pm := activePair.Load()
 		if pm == nil {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusServiceUnavailable)
@@ -75,16 +68,19 @@ func Run(ctx context.Context, home, configPath string, logWriter io.Writer) erro
 		pm.HandleControlIssue(w, r)
 	})
 
-	appDone := make(chan struct{})
-	var appErr error
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	serverDone := make(chan struct{})
+	var serverErr error
 
 	ipc, err := localipc.Listen(localipc.Options{
 		SocketPath: SocketPath(home),
 		Handler:    controlMux,
 		OnShutdown: func(context.Context) error {
 			cancel()
-			<-appDone
-			return appErr
+			<-serverDone
+			return serverErr
 		},
 	})
 	if err != nil {
@@ -95,18 +91,18 @@ func Run(ctx context.Context, home, configPath string, logWriter io.Writer) erro
 	go func() { ipcErr <- ipc.Serve(ctx) }()
 
 	go func() {
-		appErr = runDefaultApp(runCtx, home, configPath, logWriter)
-		close(appDone)
+		defer close(serverDone)
+		serverErr = runServer(runCtx, home, configPath, logWriter, &activePair)
 	}()
 
 	select {
 	case err := <-ipcErr:
 		cancel()
-		<-appDone
-		return errors.Join(err, appErr)
-	case <-appDone:
+		<-serverDone
+		return errors.Join(err, serverErr)
+	case <-serverDone:
 		_ = ipc.Close()
-		return errors.Join(appErr, <-ipcErr)
+		return errors.Join(serverErr, <-ipcErr)
 	}
 }
 

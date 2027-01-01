@@ -7,45 +7,46 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SongZihuan/hbot/hbot/internal/server/botruntime"
+	"github.com/SongZihuan/hbot/hbot/internal/common/opsproto"
 	"github.com/SongZihuan/hbot/hbot/internal/server/config"
-	"github.com/SongZihuan/hbot/secret"
 )
 
-// Controller defines the server-side operations exposed by /v1/ops/*.
-// *botruntime.Runtime satisfies this interface.
-type Controller interface {
-	Secrets() *secret.Service
-	ListBots() []botruntime.BotInfo
+// BotManager defines the bot lifecycle and definition operations exposed via /v1/ops/bots*.
+type BotManager interface {
+	ListBots() []opsproto.BotInfo
 	StartBot(id string) error
 	StopBot(id string) error
 	RestartBot(id string) error
 	GetBot(id string) (config.BotConfig, error)
 	PushBot(id string, raw []byte) error
 	DeleteBot(id string) error
+}
+
+// BundleStore defines the light state bundle export and import operations exposed via /v1/ops/bots/{id}/bundle.
+type BundleStore interface {
 	ExportBotBundle(botID string, w io.Writer) error
 	ImportBotBundle(botID string, r io.Reader) error
 }
 
-// Options configures the Ops HTTP handler.
-type Options struct {
-	Controller Controller
-	Tokens     *TokenStore
-	Pair       *PairManager
-	Version    string
-	OpsAddr    string
-	StartedAt  time.Time
-	ReadLogs   func(ctx context.Context, lines int, w io.Writer) error
+// SecretStore defines the credential operations exposed via /v1/ops/secrets* and /v1/ops/bots/{id}/secrets*.
+type SecretStore interface {
+	PublicKey() []byte
+	ListNames(botID string) []string
+	SetSealed(botID, scope string, sealed []byte) error
+	Delete(botID, scope string) error
 }
 
-// StatusResponse is returned by GET /v1/ops/status.
-type StatusResponse struct {
-	Status        string        `json:"status"`
-	Version       string        `json:"version"`
-	StartedAt     time.Time     `json:"started_at"`
-	OpsAddr       string        `json:"ops_addr,omitempty"`
-	Bots          []botruntime.BotInfo `json:"bots"`
-	SealPublicKey string        `json:"seal_public_key,omitempty"`
+// Options configures the Ops HTTP handler.
+type Options struct {
+	Bots      BotManager
+	Bundles   BundleStore
+	Secrets   SecretStore
+	Tokens    *TokenStore
+	Pair      *PairManager
+	Version   string
+	OpsAddr   string
+	StartedAt time.Time
+	ReadLogs  func(ctx context.Context, lines int, w io.Writer) error
 }
 
 // NewHandler constructs the HTTP handler serving /healthz and /v1/ops/*.

@@ -16,23 +16,11 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/SongZihuan/hbot/hbot/internal/common/opsproto"
 )
 
 const tokenPrefix = "hbot_ops_"
-
-// TokenInfo describes a persisted Ops admin token without exposing its plaintext value.
-type TokenInfo struct {
-	ID        string    `json:"id"`
-	Label     string    `json:"label,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
-	Revoked   bool      `json:"revoked"`
-}
-
-// IssuedToken is returned once when issuing a new admin token.
-type IssuedToken struct {
-	TokenInfo
-	Token string `json:"token"`
-}
 
 type storedToken struct {
 	ID        string    `json:"id"`
@@ -100,14 +88,14 @@ func (ts *TokenStore) saveLocked() error {
 }
 
 // Issue creates and persists a new Ops admin token, returning its plaintext once.
-func (ts *TokenStore) Issue(label string) (IssuedToken, error) {
+func (ts *TokenStore) Issue(label string) (opsproto.IssuedToken, error) {
 	idBytes := make([]byte, 8)
 	if _, err := io.ReadFull(rand.Reader, idBytes); err != nil {
-		return IssuedToken{}, err
+		return opsproto.IssuedToken{}, err
 	}
 	secBytes := make([]byte, 32)
 	if _, err := io.ReadFull(rand.Reader, secBytes); err != nil {
-		return IssuedToken{}, err
+		return opsproto.IssuedToken{}, err
 	}
 	id := "tok_" + hex.EncodeToString(idBytes)
 	plain := tokenPrefix + hex.EncodeToString(secBytes)
@@ -124,10 +112,10 @@ func (ts *TokenStore) Issue(label string) (IssuedToken, error) {
 	defer ts.mu.Unlock()
 	ts.tokens = append(ts.tokens, rec)
 	if err := ts.saveLocked(); err != nil {
-		return IssuedToken{}, err
+		return opsproto.IssuedToken{}, err
 	}
-	return IssuedToken{
-		TokenInfo: TokenInfo{
+	return opsproto.IssuedToken{
+		TokenInfo: opsproto.TokenInfo{
 			ID:        rec.ID,
 			Label:     rec.Label,
 			CreatedAt: rec.CreatedAt,
@@ -161,12 +149,12 @@ func (ts *TokenStore) Verify(plain string) bool {
 }
 
 // List returns metadata for all tokens sorted by creation time ascending.
-func (ts *TokenStore) List() []TokenInfo {
+func (ts *TokenStore) List() []opsproto.TokenInfo {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
-	out := make([]TokenInfo, 0, len(ts.tokens))
+	out := make([]opsproto.TokenInfo, 0, len(ts.tokens))
 	for _, rec := range ts.tokens {
-		out = append(out, TokenInfo{
+		out = append(out, opsproto.TokenInfo{
 			ID:        rec.ID,
 			Label:     rec.Label,
 			CreatedAt: rec.CreatedAt,

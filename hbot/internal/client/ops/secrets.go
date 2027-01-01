@@ -8,15 +8,13 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/SongZihuan/hbot/hbot/internal/common/opsproto"
 	"github.com/SongZihuan/hbot/secret"
 )
 
 // SealPublicKey fetches the server's X25519 envelope encryption public key.
 func (c *Client) SealPublicKey(ctx context.Context) ([]byte, error) {
-	var resp struct {
-		Algorithm string `json:"algorithm"`
-		PublicKey string `json:"public_key"`
-	}
+	var resp opsproto.SealPublicKeyResponse
 	if err := c.doJSON(ctx, http.MethodGet, "/v1/ops/secrets/public-key", true, nil, &resp); err != nil {
 		return nil, err
 	}
@@ -37,17 +35,15 @@ func (c *Client) SetSecret(ctx context.Context, botID, scope, value string) erro
 		return err
 	}
 	path := "/v1/ops/bots/" + url.PathEscape(botID) + "/secrets/" + url.PathEscape(scope)
-	return c.doJSON(ctx, http.MethodPut, path, true, map[string]string{
-		"algorithm":  secret.SealAlgorithm,
-		"ciphertext": base64.StdEncoding.EncodeToString(sealed),
+	return c.doJSON(ctx, http.MethodPut, path, true, opsproto.SetSecretRequest{
+		Algorithm:  secret.SealAlgorithm,
+		Ciphertext: base64.StdEncoding.EncodeToString(sealed),
 	}, nil)
 }
 
 // ListSecrets lists stored secret scope names for botID.
 func (c *Client) ListSecrets(ctx context.Context, botID string) ([]string, error) {
-	var resp struct {
-		Secrets []string `json:"secrets"`
-	}
+	var resp opsproto.SecretListResponse
 	path := "/v1/ops/bots/" + url.PathEscape(botID) + "/secrets"
 	err := c.doJSON(ctx, http.MethodGet, path, true, nil, &resp)
 	return resp.Secrets, err
