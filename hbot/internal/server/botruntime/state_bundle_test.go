@@ -172,7 +172,7 @@ func TestImportBundleRejectsInvalidOrMissingDefinitionWithoutReplacingExisting(t
 	}
 }
 
-func TestImportBundleStagingDirAndOrphanBackupRecovery(t *testing.T) {
+func TestImportBundleRejectsLeftoverBackup(t *testing.T) {
 	home := t.TempDir()
 	cfgPath := filepath.Join(home, "config.yaml")
 	writeTestConfig(t, cfgPath, home)
@@ -194,58 +194,55 @@ func TestImportBundleStagingDirAndOrphanBackupRecovery(t *testing.T) {
 	if err := botruntime.ExportBundleToWriter(filepath.Join(updatedDir, "bots", "alpha"), &updatedBuf); err != nil {
 		t.Fatal(err)
 	}
+	updatedBytes := updatedBuf.Bytes()
 
 	botDir := filepath.Join(home, "bots", "alpha")
 	stagingDir := filepath.Join(home, "data", "import-staging")
 	backupDir := filepath.Join(stagingDir, "alpha.backup")
+	markerPath := filepath.Join(backupDir, "marker.txt")
+	const markerContent = "leftover-backup-data"
 
-	// 模拟上次导入在“移走原目录、尚未移入新目录”阶段中断：bots/alpha 不存在，backup 存在。
-	if err := os.MkdirAll(stagingDir, 0o700); err != nil {
+	if err := os.MkdirAll(backupDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Rename(botDir, backupDir); err != nil {
+	if err := os.WriteFile(markerPath, []byte(markerContent), 0o600); err != nil {
 		t.Fatal(err)
-	}
-	// 启动扫描不得把 data/import-staging 中的备份当成 Bot。
-	scanRT, err := botruntime.New(botruntime.Options{HomeDir: home, ConfigPath: cfgPath, LogWriter: io.Discard})
-	if err != nil {
-		t.Fatalf("scan New: %v", err)
-	}
-	if len(scanRT.ListBots()) != 0 {
-		_ = scanRT.Close()
-		t.Fatalf("expected staging backup ignored by scan, got %+v", scanRT.ListBots())
-	}
-	_ = scanRT.Close()
-
-	// 重试导入坏包时，必须先把备份恢复回 bots/alpha，绝不删除备份。
-	if err := rt.ImportBotBundle("alpha", bytes.NewReader([]byte("not-a-gzip"))); err == nil {
-		t.Fatal("expected invalid bundle import to fail")
-	}
-	got, err := rt.GetBot("alpha")
-	if err != nil || got.SystemPrompt != "original" {
-		t.Fatalf("expected orphan backup restored to bots/alpha, got=%+v err=%v", got, err)
 	}
 
-	// 再次模拟中断，并用合法新包重试导入：完成后应替换为新定义且清理备份。
-	if err := os.Rename(botDir, backupDir); err != nil {
+	// 原目录与遗留备份并存时，导入必须被拒绝，且原定义与备份均保持不变。
+	err = rt.ImportBotBundle("alpha", bytes.NewReader(updatedBytes))
+	if err == nil {
+		t.Fatal("expected import to fail when leftover backup exists")
+	}
+	if !strings.Contains(err.Error(), backupDir) {
+		t.Fatalf("expected error to contain backup path %q, got %q", backupDir, err.Error())
+	}
+	got, getErr := rt.GetBot("alpha")
+	if getErr != nil || got.SystemPrompt != "original" {
+		t.Fatalf("expected original definition unchanged, got=%+v err=%v", got, getErr)
+	}
+	markerGot, readErr := os.ReadFile(markerPath)
+	if readErr != nil || string(markerGot) != markerContent {
+		t.Fatalf("expected leftover backup untouched, got=%q err=%v", string(markerGot), readErr)
+	}
+
+	// 原目录不存在而遗留备份存在时，也不得自动恢复，直接报错并保持现状。
+	movedOut := filepath.Join(t.TempDir(), "alpha-moved-out")
+	if err := os.Rename(botDir, movedOut); err != nil {
 		t.Fatal(err)
 	}
-	if err := rt.ImportBotBundle("alpha", &updatedBuf); err != nil {
-		t.Fatalf("retry ImportBotBundle: %v", err)
+	err = rt.ImportBotBundle("alpha", bytes.NewReader(updatedBytes))
+	if err == nil {
+		t.Fatal("expected import to fail when orphan backup exists")
 	}
-	got, err = rt.GetBot("alpha")
-	if err != nil || got.SystemPrompt != "updated" {
-		t.Fatalf("expected updated definition after retry import, got=%+v err=%v", got, err)
+	if !strings.Contains(err.Error(), backupDir) {
+		t.Fatalf("expected error to contain backup path %q, got %q", backupDir, err.Error())
 	}
-	if _, err := os.Stat(backupDir); !os.IsNotExist(err) {
-		t.Fatalf("expected backup dir removed after successful import, err=%v", err)
+	if _, statErr := os.Stat(botDir); !os.IsNotExist(statErr) {
+		t.Fatalf("expected bot dir not auto-restored, stat err=%v", statErr)
 	}
-	// bots/ 下不应遗留任何 .import-* 或备份目录。
-	entries, err := os.ReadDir(filepath.Join(home, "bots"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(entries) != 1 || entries[0].Name() != "alpha" {
-		t.Fatalf("unexpected entries in bots/: %v", entries)
+	markerGot, readErr = os.ReadFile(markerPath)
+	if readErr != nil || string(markerGot) != markerContent {
+		t.Fatalf("expected orphan backup untouched, got=%q err=%v", string(markerGot), readErr)
 	}
 }
