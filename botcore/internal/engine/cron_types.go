@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -90,11 +89,6 @@ type deferTodoInput struct {
 	At string
 	// Reason 是推迟原因，会在唤醒时作为提示信息返回。
 	Reason string
-}
-
-// cronNoticeSyncer 由可选的定时存储包装器实现，用于在启动时把尚未送达自定义待办存储的到点通知幂等补投。
-type cronNoticeSyncer interface {
-	SyncCronNotices(ctx context.Context) (newly int, err error)
 }
 
 // deferCronID 返回某条待办推迟时使用的确定性定时 ID，便于标记失败时撤回或重试时覆盖同一条定时。

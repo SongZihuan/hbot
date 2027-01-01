@@ -87,8 +87,6 @@ func (a *App) buildBotInstance(bc config.BotConfig) (*botcore.Instance, error) {
 		BotID:              bc.ID,
 		DataDir:            botDir,
 		SystemPrompt:       bc.SystemPrompt,
-		MaxSteps:           bc.MaxSteps,
-		MaxTokens:          bc.MaxTokens,
 		TimelineLimit:      bc.TimelineLimit,
 		CompactThreshold:   bc.CompactThreshold,
 		PollInterval:       pollInterval,

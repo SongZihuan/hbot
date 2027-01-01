@@ -6,10 +6,6 @@ import "log/slog"
 type options struct {
 	// endpoints 是待连接的外部或嵌入式 MCP 端点配置。
 	endpoints []EndpointConfig
-	// memoryStore 可选；覆盖默认轻状态包 Markdown 记忆存储。
-	memoryStore MemoryStore
-	// todoStore 可选；覆盖默认 SQLite 统一待办队列实现。
-	todoStore TodoStore
 	// logger 是可选结构化日志器。
 	logger *slog.Logger
 }
@@ -27,16 +23,6 @@ func WithEmbeddedMCP(id string, srv EmbeddedMCPServer) Option {
 	return func(o *options) {
 		o.endpoints = append(o.endpoints, EndpointConfig{ID: id, Kind: EndpointEmbedded, Embedded: srv})
 	}
-}
-
-// WithMemoryStore 替换默认的长期记忆持久化存储实现。
-func WithMemoryStore(s MemoryStore) Option {
-	return func(o *options) { o.memoryStore = s }
-}
-
-// WithTodoStore 替换默认的统一持久化待办队列实现。
-func WithTodoStore(s TodoStore) Option {
-	return func(o *options) { o.todoStore = s }
 }
 
 // WithLogger 设置实例使用的结构化日志器。

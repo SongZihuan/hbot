@@ -16,8 +16,6 @@ var (
 	ErrNotFound = engine.ErrNotFound
 	// ErrInvalidConfig 表示配置缺少必填项或取值不符合约束。
 	ErrInvalidConfig = engine.ErrInvalidConfig
-	// ErrBudgetExceeded 表示带外模型调用或 Token 窗口预算已耗尽。
-	ErrBudgetExceeded = engine.ErrBudgetExceeded
 	// ErrUnsupported 表示请求的功能或协议模式不受支持。
 	ErrUnsupported = engine.ErrUnsupported
 	// ErrAlreadyRunning 表示引擎正在运行中，禁止并发重复启动。
@@ -25,18 +23,6 @@ var (
 	// ErrClosed 表示实例已关闭。
 	ErrClosed = errors.New("botcore: closed")
 )
-
-// MemoryStore 是长期记忆持久化存储的公开端口别名。
-type MemoryStore = engine.MemoryStore
-
-// MemoryHit 是记忆关键词检索命中项的公开类型别名。
-type MemoryHit = engine.MemoryHit
-
-// MemoryEditInput 是记忆片段精确替换输入的公开类型别名。
-type MemoryEditInput = engine.MemoryEditInput
-
-// TodoStore 是统一持久化待办队列存储的公开端口别名。
-type TodoStore = engine.TodoStore
 
 // TodoStatus 是待办条目生命周期状态的公开类型别名。
 type TodoStatus = engine.TodoStatus
@@ -51,18 +37,6 @@ const (
 	// TodoDeferred 表示已推迟到未来唤醒的条目。
 	TodoDeferred = engine.TodoDeferred
 )
-
-// TodoItem 是统一待办队列条目的公开类型别名。
-type TodoItem = engine.TodoItem
-
-// TodoCreateInput 是新建待办条目入参的公开类型别名。
-type TodoCreateInput = engine.TodoCreateInput
-
-// TodoUpdateInput 是更新待办条目补丁入参的公开类型别名。
-type TodoUpdateInput = engine.TodoUpdateInput
-
-// TodoResolveInput 是关闭待办条目入参的公开类型别名。
-type TodoResolveInput = engine.TodoResolveInput
 
 // ToolTimeoutPolicy 是工具前后台超时策略的公开类型别名。
 type ToolTimeoutPolicy = engine.ToolTimeoutPolicy

@@ -8,8 +8,6 @@ var (
 	ErrNotFound = errors.New("botcore: not found")
 	// ErrInvalidConfig 表示配置缺少必填项、脚本非法或取值不符合约束。
 	ErrInvalidConfig = errors.New("botcore: invalid config")
-	// ErrBudgetExceeded 表示带外模型调用频率或 Token 窗口预算已耗尽。
-	ErrBudgetExceeded = errors.New("botcore: budget exceeded")
 	// ErrUnsupported 表示请求的功能或协议模式不受支持。
 	ErrUnsupported = errors.New("botcore: unsupported")
 	// ErrAlreadyRunning 表示引擎正在运行中，禁止并发重复启动。

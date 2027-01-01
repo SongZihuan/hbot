@@ -29,12 +29,6 @@ func (e *Engine) runLoop(ctx context.Context) error {
 		return err
 	}
 	e.jobs.endRecovery()
-	if err := e.cron.syncNotices(ctx); err != nil {
-		if ctx.Err() != nil {
-			return nil
-		}
-		return err
-	}
 	if _, err := e.todo.listPending(ctx); err != nil {
 		if ctx.Err() != nil {
 			return nil

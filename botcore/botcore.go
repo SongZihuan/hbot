@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
-	"time"
 
 	"github.com/SongZihuan/hbot/botcore/internal/engine"
 	"github.com/SongZihuan/hbot/botcore/internal/eventlog"
@@ -45,7 +44,7 @@ type Instance struct {
 //
 // 参数：
 //   - cfg：必填装配配置，会先经 [Config.Validate] 填充默认值。
-//   - opts：可选装配项，例如 [WithEndpoint]、[WithEmbeddedMCP]、[WithMemoryStore]、[WithTodoStore]、[WithLogger]。
+//   - opts：可选装配项，例如 [WithEndpoint]、[WithEmbeddedMCP]、[WithLogger]。
 func New(cfg Config, opts ...Option) (*Instance, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
@@ -77,26 +76,7 @@ func New(cfg Config, opts ...Option) (*Instance, error) {
 		return nil, err
 	}
 	sink := engineEvents{lg: events}
-	model := llm.WithGuard(baseModel, llm.GuardConfig{
-		MaxCallsPerWindow: cfg.MaxSteps, MaxTokensPerWindow: cfg.MaxTokens, Window: time.Minute,
-		Events: sink,
-	})
-	memStore := o.memoryStore
-	if memStore == nil {
-		memStore = st
-	}
-	todoStore := o.todoStore
-	var jobStore engine.JobStore = st
-	var cronStore engine.CronStore = st
-	if todoStore == nil {
-		todoStore = st
-	} else {
-		// 自定义待办存储不一定会推进 SQLite 中的事件游标，而 MCP 事件源从 SQLite 恢复游标；
-		// 这里在入队成功后同步推进 SQLite 游标，避免重启后重放旧事件。
-		todoStore = todoStoreWithCursor{TodoStore: todoStore, cursors: st}
-		jobStore = jobStoreWithTodo{JobStore: st, todo: todoStore}
-		cronStore = cronStoreWithTodo{CronStore: st, todo: todoStore}
-	}
+	model := llm.WithGuard(baseModel, llm.GuardConfig{Events: sink})
 
 	hub := mcpclient.NewHub(toMCPEndpoints(o.endpoints), mcpclient.HubOptions{
 		Cursors: st, PollInterval: cfg.PollInterval, PollWaitSec: cfg.PollWaitSec, Logger: logger,
@@ -109,10 +89,10 @@ func New(cfg Config, opts ...Option) (*Instance, error) {
 			MaxToolOutputBytes: cfg.MaxToolOutputBytes,
 		},
 		Timeline: st,
-		Todo:     todoStore,
-		Jobs:     jobStore,
-		Cron:     cronStore,
-		Memory:   memStore,
+		Todo:     st,
+		Jobs:     st,
+		Cron:     st,
+		Memory:   st,
 		Sources:  map[string]engine.EventSource{"mcp": hub},
 		Model:    model,
 		Toolsets: map[string]engine.Toolset{"mcp": hub},

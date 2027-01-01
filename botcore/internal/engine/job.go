@@ -99,8 +99,7 @@ func (m *jobManager) isStoppingLocked() bool {
 	return m.shuttingDown || m.recovering || (m.runCtx != nil && m.runCtx.Err() != nil)
 }
 
-// recoverInterrupted 在启动时将残留 running 后台任务标记为已中断并原子写入待办队列，
-// 并在任务存储支持时补投此前未能送达待办队列的终态通知。
+// recoverInterrupted 在启动时将残留 running 后台任务标记为已中断并原子写入待办队列。
 func (m *jobManager) recoverInterrupted(ctx context.Context) error {
 	interrupted, newly, err := m.store.InterruptRunningJobs(ctx, time.Now().UTC())
 	m.noteJobs(interrupted)
@@ -109,13 +108,6 @@ func (m *jobManager) recoverInterrupted(ctx context.Context) error {
 	}
 	if len(interrupted) > 0 {
 		m.logger.Warn("engine: recovered interrupted background jobs", "count", len(interrupted), "newly_notified", newly)
-	}
-	if syncer, ok := m.store.(jobNoticeSyncer); ok {
-		n, err := syncer.SyncJobNotices(ctx)
-		if err != nil {
-			return fmt.Errorf("engine: sync background job notices: %w", err)
-		}
-		newly += n
 	}
 	if newly > 0 && m.onWake != nil {
 		m.onWake()

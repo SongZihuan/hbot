@@ -69,10 +69,6 @@ type Config struct {
 	MaxBackgroundJobs int
 	// DefaultToolTimeout 可选；覆盖未声明超时策略的外部/MCP 工具默认值与上限。
 	DefaultToolTimeout *ToolTimeoutPolicy
-	// MaxSteps 映射为模型层带外调用窗口限制；<=0 表示不限制。
-	MaxSteps int
-	// MaxTokens 映射为模型层带外 Token 窗口限制；<=0 表示不限制。
-	MaxTokens int
 	// TimelineLimit 是组装上下文时读取的活跃时间线条数；<=0 时默认 40。
 	TimelineLimit int
 	// CompactThreshold 是触发滚动压缩的活跃时间线条数；<=0 时默认 50。

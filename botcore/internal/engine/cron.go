@@ -70,28 +70,12 @@ func (m *cronManager) drainNotify() {
 	}
 }
 
-// syncNotices 在启动时把尚未送达自定义待办存储的到点通知补投一次。
-func (m *cronManager) syncNotices(ctx context.Context) error {
-	syncer, ok := m.store.(cronNoticeSyncer)
-	if !ok {
-		return nil
-	}
-	newly, err := syncer.SyncCronNotices(ctx)
-	if err != nil {
-		return fmt.Errorf("engine: sync cron notices: %w", err)
-	}
-	if newly > 0 && m.onWake != nil {
-		m.onWake()
-	}
-	return nil
-}
-
 // run 驱动零忙轮询的后台定时协程：无待触发条目时阻塞等待变更通知，有条目时精确等待最早触发时刻。
 func (m *cronManager) run(ctx context.Context) {
 	for ctx.Err() == nil {
 		m.drainNotify()
 		res, err := m.store.FireDueCrons(ctx, time.Now().UTC())
-		// 同批中已成功写入待办的条目仍要唤醒主循环，即使后续转发失败。
+		// 同批中已成功写入待办的条目仍要唤醒主循环。
 		m.noteFired(ctx, res.Fired)
 		if res.NewlyNotified > 0 && m.onWake != nil {
 			m.onWake()

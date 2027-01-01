@@ -203,8 +203,7 @@ func createSchemaTablesTx(ctx context.Context, tx *sql.Tx) error {
 			created_at TEXT NOT NULL,
 			started_background_at TEXT NOT NULL,
 			finished_at TEXT NOT NULL DEFAULT '',
-			updated_at TEXT NOT NULL,
-			notice_forwarded INTEGER NOT NULL DEFAULT 0
+			updated_at TEXT NOT NULL
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_background_jobs_status ON background_jobs(status, seq)`,
 		`CREATE TABLE IF NOT EXISTS cron_jobs (
@@ -217,8 +216,7 @@ func createSchemaTablesTx(ctx context.Context, tx *sql.Tx) error {
 			status TEXT NOT NULL DEFAULT 'pending',
 			fired_at TEXT NOT NULL DEFAULT '',
 			created_at TEXT NOT NULL,
-			updated_at TEXT NOT NULL,
-			notice_forwarded INTEGER NOT NULL DEFAULT 0
+			updated_at TEXT NOT NULL
 		)`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS idx_cron_jobs_pending_id ON cron_jobs(id) WHERE status = 'pending'`,
 		`CREATE INDEX IF NOT EXISTS idx_cron_jobs_due ON cron_jobs(status, fire_at, seq)`,

@@ -12,7 +12,6 @@
 //   - todo.go：统一待办队列与事件去重入队
 //   - job.go：持久化后台任务表与终态/中断原子入队
 //   - cron.go：持久化定时唤醒表与到点原子入队
-//   - cron_notice.go：定时记录扫描与自定义待办存储通知转发进度
 //   - cursor.go：上游事件消费游标
 //   - memory.go：memory/ 目录下的 Markdown 记忆读写与关键词检索
 package store
