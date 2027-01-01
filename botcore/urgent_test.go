@@ -1,4 +1,4 @@
-package engine
+package botcore
 
 import (
 	"context"
@@ -83,20 +83,20 @@ func TestUrgentThinkPairsAllCallsAndSkipsRemainingInStep(t *testing.T) {
 		return &llmcontract.ThinkResponse{ToolCalls: tcs}, nil
 	}}
 
-	eng, err := New(Deps{
-		Config:   Config{BotID: "b-skip", RetryBackoff: 10 * time.Millisecond},
-		Timeline: st,
-		Todo:     st,
-		Model:    model,
-		Sources:  map[string]mcpcontract.EventSource{"ext": src},
-		Toolsets: map[string]Toolset{"m": ts},
+	eng, err := newRunner(runnerDeps{
+		cfg:      runnerConfig{botID: "b-skip", retryBackoff: 10 * time.Millisecond},
+		timeline: st,
+		todo:     st,
+		model:    model,
+		sources:  map[string]mcpcontract.EventSource{"ext": src},
+		toolsets: map[string]toolset{"m": ts},
 	})
 	if err != nil {
-		t.Fatalf("New: %v", err)
+		t.Fatalf("newRunner: %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- eng.Run(ctx) }()
+	go func() { done <- eng.run(ctx) }()
 
 	select {
 	case <-started:
@@ -109,7 +109,7 @@ func TestUrgentThinkPairsAllCallsAndSkipsRemainingInStep(t *testing.T) {
 
 	cancel()
 	if err := <-done; err != nil {
-		t.Fatalf("eng.Run: %v", err)
+		t.Fatalf("eng.run: %v", err)
 	}
 
 	mu.Lock()
@@ -202,20 +202,20 @@ func TestPreExistingTodosAndDuplicatesDoNotInterruptForegroundTool(t *testing.T)
 		return &llmcontract.ThinkResponse{ToolCalls: tcs}, nil
 	}}
 
-	eng, err := New(Deps{
-		Config:   Config{BotID: "b-no-spurious", RetryBackoff: 10 * time.Millisecond},
-		Timeline: st,
-		Todo:     st,
-		Model:    model,
-		Sources:  map[string]mcpcontract.EventSource{"ext": src},
-		Toolsets: map[string]Toolset{"ok": ts},
+	eng, err := newRunner(runnerDeps{
+		cfg:      runnerConfig{botID: "b-no-spurious", retryBackoff: 10 * time.Millisecond},
+		timeline: st,
+		todo:     st,
+		model:    model,
+		sources:  map[string]mcpcontract.EventSource{"ext": src},
+		toolsets: map[string]toolset{"ok": ts},
 	})
 	if err != nil {
-		t.Fatalf("New: %v", err)
+		t.Fatalf("newRunner: %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- eng.Run(ctx) }()
+	go func() { done <- eng.run(ctx) }()
 
 	select {
 	case <-toolStarted:
@@ -238,7 +238,7 @@ func TestPreExistingTodosAndDuplicatesDoNotInterruptForegroundTool(t *testing.T)
 
 	cancel()
 	if err := <-done; err != nil {
-		t.Fatalf("eng.Run: %v", err)
+		t.Fatalf("eng.run: %v", err)
 	}
 
 	st.mu.Lock()

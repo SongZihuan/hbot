@@ -1,4 +1,4 @@
-package engine
+package botcore
 
 import (
 	"encoding/json"
@@ -22,8 +22,8 @@ const (
 	paramBackgroundTimeout = "background_timeout"
 )
 
-// ValidateToolTimeoutPolicy 校验 [llmcontract.ToolTimeoutPolicy] 是否满足所有前后台超时约束。
-func ValidateToolTimeoutPolicy(p llmcontract.ToolTimeoutPolicy) error {
+// validateToolTimeoutPolicy 校验 [llmcontract.ToolTimeoutPolicy] 是否满足所有前后台超时约束。
+func validateToolTimeoutPolicy(p llmcontract.ToolTimeoutPolicy) error {
 	if p.DefaultForeground < 0 || p.MaxForeground < 0 {
 		return fmt.Errorf("%w: foreground timeout must be >= 0", ErrInvalidConfig)
 	}
@@ -72,7 +72,7 @@ func defaultExternalToolPolicy(actionTimeout time.Duration) llmcontract.ToolTime
 	}
 }
 
-// bgExceeds 判断后台超时 value 是否超过上限 max（-1 视为无穷大）。
+// bgExceeds 判断后台超时 value 是否超过上限 maxVal（-1 视为无穷大）。
 func bgExceeds(value, maxVal time.Duration) bool {
 	if maxVal == llmcontract.BackgroundTimeoutUnlimited {
 		return false

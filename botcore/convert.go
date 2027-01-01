@@ -1,4 +1,4 @@
-package engine
+package botcore
 
 import (
 	"context"
@@ -8,16 +8,16 @@ import (
 	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
 )
 
-// mcpToolsetAdapter 把 [mcpcontract.Toolset] 包装为使用 common/llm 类型的 [Toolset]。
+// mcpToolsetAdapter 把 [mcpcontract.Toolset] 包装为使用 common/llm 类型的 [toolset]。
 type mcpToolsetAdapter struct {
 	// inner 是被包装的 MCP 端点工具集。
 	inner mcpcontract.Toolset
 }
 
-// AdaptMCPToolset 把 [mcpcontract.Toolset] 适配为引擎内部统一的 [Toolset]。
+// adaptMCPToolset 把 [mcpcontract.Toolset] 适配为根包内部统一的 [toolset]。
 //
 // 仅做字段照抄转换，不附加任何业务逻辑；ts 为 nil 时返回 nil。
-func AdaptMCPToolset(ts mcpcontract.Toolset) Toolset {
+func adaptMCPToolset(ts mcpcontract.Toolset) toolset {
 	if ts == nil {
 		return nil
 	}
