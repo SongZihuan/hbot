@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// 事件名与 eventlog schema 对齐；engine 不能导入 internal/eventlog，因此在此复写稳定字符串。
+// 事件名与 eventlog schema 对齐；engine 不能导入 eventlog，因此在此复写稳定字符串。
 const (
 	eventSystemPrompt    = "system_prompt"
 	eventContextCompact  = "context_compact"
