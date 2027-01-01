@@ -177,6 +177,11 @@ func SaveDefault(homeDir, configPath string, force bool) error {
 		}
 	}
 	cfg := DefaultConfig(homeDir)
+	for _, bc := range cfg.Bots {
+		if err := WriteBotConfig(homeDir, bc); err != nil {
+			return err
+		}
+	}
 	base := Config{HomeDir: cfg.HomeDir, Server: cfg.Server}
 	raw, err := yamlv3.Marshal(&base)
 	if err != nil {
@@ -184,11 +189,6 @@ func SaveDefault(homeDir, configPath string, force bool) error {
 	}
 	if err := os.WriteFile(configPath, raw, 0o600); err != nil {
 		return fmt.Errorf("config: write %s: %w", configPath, err)
-	}
-	for _, bc := range cfg.Bots {
-		if err := WriteBotConfig(homeDir, bc); err != nil {
-			return err
-		}
 	}
 	return nil
 }
@@ -214,7 +214,9 @@ func Load(homeOverride, configOverride string) (*Config, error) {
 		return nil, err
 	}
 	legacy := cfg.Bots
-	cfg.attachBotConfigs(legacy)
+	if err := cfg.attachBotConfigs(legacy); err != nil {
+		return nil, err
+	}
 	return &cfg, nil
 }
 

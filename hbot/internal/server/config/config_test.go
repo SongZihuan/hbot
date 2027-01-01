@@ -234,6 +234,42 @@ bots:
 	}
 }
 
+func TestLoadBotFileAcceptsQuotedNumbers(t *testing.T) {
+	home := t.TempDir()
+	cfgPath := filepath.Join(home, DefaultConfigFileName)
+	if err := os.WriteFile(cfgPath, []byte("home_dir: "+home+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(BotConfigDir(home), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	raw := []byte("id: alpha\nmax_steps: \"32\"\nllm:\n  provider: openai\n  model: gpt-4o-mini\n")
+	if err := os.WriteFile(BotConfigPath(home, "alpha"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(home, cfgPath)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(cfg.Bots) != 1 || cfg.Bots[0].MaxSteps != 32 {
+		t.Fatalf("expected quoted max_steps to load, got %+v errors=%+v", cfg.Bots, cfg.BotErrors)
+	}
+}
+
+func TestLoadFailsWhenBotDirIsNotDirectory(t *testing.T) {
+	home := t.TempDir()
+	cfgPath := filepath.Join(home, DefaultConfigFileName)
+	if err := os.WriteFile(cfgPath, []byte("home_dir: "+home+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(BotConfigDir(home), []byte("not-a-dir"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(home, cfgPath); err == nil {
+		t.Fatal("expected Load to fail when bot.d is not a directory")
+	}
+}
+
 func TestEnsureSecretKeysEnvOverride(t *testing.T) {
 	home := t.TempDir()
 	mk := make([]byte, secretKeySize)
