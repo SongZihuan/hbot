@@ -1,15 +1,15 @@
-package engine
+package botcore
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"maps"
 	"strings"
 	"time"
 
 	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
+	mcpcontract "github.com/SongZihuan/hbot/botcore/common/mcp"
 	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
 	"github.com/SongZihuan/hbot/botcore/cron"
 	"github.com/SongZihuan/hbot/botcore/job"
@@ -17,7 +17,7 @@ import (
 	"github.com/SongZihuan/hbot/botcore/todo"
 )
 
-// todoCoordinatorToolset 在引擎协调层处理跨领域的 todo__* 工具调用，
+// todoCoordinatorToolset 在根包协调层处理跨领域的 todo__* 工具调用，
 // 把 todo__defer 以及 todo__complete / todo__abandon 与 cron 联动收拢到同一处，
 // 并在同步返回成功后记录 todo_in / todo_out / cron_schedule 事件。
 type todoCoordinatorToolset struct {
@@ -148,7 +148,7 @@ func (c *todoCoordinatorToolset) cancelLinkedCrons(ctx context.Context, todoID s
 	cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.fgTimeout)
 	defer cancel()
 	if _, err := c.cron.CancelByTodo(cleanCtx, todoID); err != nil {
-		c.logger.Warn("engine: cancel linked crons failed", "todo_id", todoID, "err", err)
+		c.logger.Warn("botcore: cancel linked crons failed", "todo_id", todoID, "err", err)
 	}
 }
 
@@ -194,21 +194,21 @@ func (c *jobCoordinatorToolset) ListTools() []llmcontract.ToolSpec {
 func (c *jobCoordinatorToolset) Call(ctx context.Context, call llmcontract.ToolCall) (llmcontract.ToolResult, error) {
 	res, err := c.jobs.Call(ctx, call)
 	if err == nil && !res.IsError && call.Name == job.ToolCancel && c.onJobStatus != nil {
-		var job storecontract.Job
-		if json.Unmarshal([]byte(res.Content), &job) == nil && job.ID != "" {
-			c.onJobStatus(job)
+		var j storecontract.Job
+		if json.Unmarshal([]byte(res.Content), &j) == nil && j.ID != "" {
+			c.onJobStatus(j)
 		}
 	}
 	return res, err
 }
 
 // buildThinkRequest 先从 memory 读取快照，再交给 timeline 组装存储消息，并转换为模型请求。
-func (e *Engine) buildThinkRequest(ctx context.Context, pending []storecontract.TodoItem, reminded map[string]struct{}) (llmcontract.ThinkRequest, error) {
+func (r *runner) buildThinkRequest(ctx context.Context, pending []storecontract.TodoItem, reminded map[string]struct{}) (llmcontract.ThinkRequest, error) {
 	var memSnap string
-	if e.memory != nil {
-		memSnap = e.memory.ContextSnapshot(ctx)
+	if r.memory != nil {
+		memSnap = r.memory.ContextSnapshot(ctx)
 	}
-	built, err := e.timeline.Build(ctx, timeline.BuildInput{
+	built, err := r.timeline.Build(ctx, timeline.BuildInput{
 		Pending:        pending,
 		Reminded:       reminded,
 		MemorySnapshot: memSnap,
@@ -219,7 +219,7 @@ func (e *Engine) buildThinkRequest(ctx context.Context, pending []storecontract.
 	return llmcontract.ThinkRequest{
 		System:   built.System,
 		Messages: storeMessagesToLLM(built.Messages),
-		Tools:    e.listTools(),
+		Tools:    r.listTools(),
 	}, nil
 }
 
@@ -237,65 +237,86 @@ func toolErrResult(call llmcontract.ToolCall, msg string) llmcontract.ToolResult
 	return llmcontract.ToolResult{ToolCallID: call.ID, Name: call.Name, Content: msg, IsError: true}
 }
 
-// builtinToolsets 汇总引擎自动挂载的内置工具集。
-type builtinToolsets struct {
-	// fgTimeout 是统一补齐到未声明策略内置工具上的仅前台超时时长。
-	fgTimeout time.Duration
-	// memory 是可选的长期记忆工具集。
-	memory Toolset
-	// todo 是统一待办队列工具集（含协调层处理的 todo__defer）。
-	todo Toolset
-	// jobs 是后台任务管理工具集。
-	jobs Toolset
-	// cron 是定时唤醒工具集。
-	cron Toolset
-}
-
-// foregroundOnlyToolset 为未显式声明超时策略的内置工具统一补齐仅允许前台执行的策略。
-type foregroundOnlyToolset struct {
-	// inner 是被包装的内置领域或协调工具集。
-	inner Toolset
-	// fgTimeout 是仅允许前台执行的超时上限与默认值。
-	fgTimeout time.Duration
-}
-
-// ListTools 复制工具定义并为未声明 Timeout 的条目补上仅前台超时策略。
-func (w foregroundOnlyToolset) ListTools() []llmcontract.ToolSpec {
-	src := w.inner.ListTools()
-	if len(src) == 0 {
-		return src
+// wokenTodoIDs 收集本轮实际展示给模型的待办 ID 集合（最多 [timeline.MaxPromptTodos] 条）。
+//
+// 供主循环在下一轮结束检查时识别哪些被唤醒的待办仍既未完成也未挂 cron 延后。
+func wokenTodoIDs(pending []storecontract.TodoItem) map[string]struct{} {
+	limit := min(len(pending), timeline.MaxPromptTodos)
+	if limit == 0 {
+		return nil
 	}
-	fg := foregroundOnlyPolicy(w.fgTimeout)
-	out := make([]llmcontract.ToolSpec, len(src))
-	for i, spec := range src {
-		if spec.Timeout == nil {
-			spec.Timeout = fg
+	ids := make(map[string]struct{}, limit)
+	for _, item := range pending[:limit] {
+		ids[item.ID] = struct{}{}
+	}
+	return ids
+}
+
+// unhandledTodoIDs 筛选上一轮已唤醒且当前仍处于 pending 状态的待办 ID 集合。
+//
+// 这类待办不会被扣留、丢弃或转死信，而是在下一轮上下文中附带明确提醒。
+func unhandledTodoIDs(pending []storecontract.TodoItem, prevWoken map[string]struct{}) map[string]struct{} {
+	if len(prevWoken) == 0 || len(pending) == 0 {
+		return nil
+	}
+	var out map[string]struct{}
+	for _, item := range pending {
+		if _, ok := prevWoken[item.ID]; !ok {
+			continue
 		}
-		out[i] = spec
+		if out == nil {
+			out = make(map[string]struct{})
+		}
+		out[item.ID] = struct{}{}
 	}
 	return out
 }
 
-// Call 直接转发工具调用给底层工具集。
-func (w foregroundOnlyToolset) Call(ctx context.Context, call llmcontract.ToolCall) (llmcontract.ToolResult, error) {
-	return w.inner.Call(ctx, call)
+// executeTool 按工具前后台超时策略与突发思考信号执行单个工具调用，并补齐配对字段 tool_call_id 与 name。
+func (r *runner) executeTool(ctx context.Context, call llmcontract.ToolCall, urgentCh <-chan struct{}) job.ExecOutcome {
+	ts, spec, ok := r.resolveTool(call.Name)
+	if !ok {
+		return job.ExecOutcome{
+			Result: toolErrResult(call, "no toolset found for tool "+call.Name),
+			Urgent: job.HasUrgentSignal(urgentCh),
+		}
+	}
+	policy, err := r.effectiveToolPolicy(spec)
+	if err != nil {
+		return job.ExecOutcome{
+			Result: toolErrResult(call, err.Error()),
+			Urgent: job.HasUrgentSignal(urgentCh),
+		}
+	}
+	return r.jobs.Execute(ctx, job.ExecInput{
+		Call:     call,
+		Spec:     spec,
+		Invoke:   ts.Call,
+		Policy:   policy,
+		UrgentCh: urgentCh,
+	})
 }
 
-// registerDefaultToolsets 复制外部工具集并按需挂载内置 memory、todo、job 与 cron 工具集。
-func registerDefaultToolsets(ext map[string]Toolset, builtins builtinToolsets) map[string]Toolset {
-	out := make(map[string]Toolset, len(ext)+4)
-	maps.Copy(out, ext)
-	if _, exists := out[defaultMemoryToolsetKey]; !exists && builtins.memory != nil {
-		out[defaultMemoryToolsetKey] = foregroundOnlyToolset{inner: builtins.memory, fgTimeout: builtins.fgTimeout}
+// observationSink 返回供后台事件源使用的写入回调。
+//
+// 仅在持久化入队成功后才补记 todo_in 并向容量为 1 的 wakeCh 非阻塞发信号，避免丢失新待办。
+func (r *runner) observationSink() mcpcontract.ObservationSink {
+	return func(ctx context.Context, obs mcpcontract.Observation) bool {
+		if ctx.Err() != nil {
+			return false
+		}
+		item, newly, err := r.todo.EnqueueObservation(ctx, mcpObservationToStore(obs))
+		if err != nil {
+			if ctx.Err() != nil {
+				return false
+			}
+			r.logger.Error("botcore: enqueue observation failed", "endpoint", obs.EndpointID, "event_id", obs.EventID, "err", err)
+			return true
+		}
+		if newly {
+			r.notePendingTodos([]storecontract.TodoItem{item})
+			r.signalWake()
+		}
+		return true
 	}
-	if _, exists := out[defaultTodoToolsetKey]; !exists && builtins.todo != nil {
-		out[defaultTodoToolsetKey] = foregroundOnlyToolset{inner: builtins.todo, fgTimeout: builtins.fgTimeout}
-	}
-	if _, exists := out[defaultJobToolsetKey]; !exists && builtins.jobs != nil {
-		out[defaultJobToolsetKey] = foregroundOnlyToolset{inner: builtins.jobs, fgTimeout: builtins.fgTimeout}
-	}
-	if _, exists := out[defaultCronToolsetKey]; !exists && builtins.cron != nil {
-		out[defaultCronToolsetKey] = foregroundOnlyToolset{inner: builtins.cron, fgTimeout: builtins.fgTimeout}
-	}
-	return out
 }

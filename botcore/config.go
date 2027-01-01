@@ -11,7 +11,6 @@ import (
 
 	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
 	mcpcontract "github.com/SongZihuan/hbot/botcore/common/mcp"
-	"github.com/SongZihuan/hbot/botcore/internal/engine"
 )
 
 // ErrInvalidConfig 表示配置缺少必填项或取值不符合约束。
@@ -181,8 +180,8 @@ func (c *Config) Validate() error {
 		c.MaxBackgroundJobs = 8
 	}
 	if c.DefaultToolTimeout != nil {
-		if err := engine.ValidateToolTimeoutPolicy(*toLLMTimeoutPolicy(c.DefaultToolTimeout)); err != nil {
-			return wrapConfigError(err)
+		if err := validateToolTimeoutPolicy(*toLLMTimeoutPolicy(c.DefaultToolTimeout)); err != nil {
+			return err
 		}
 	}
 	if c.EventLogRetainDays == 0 {
@@ -204,17 +203,15 @@ func toLLMTimeoutPolicy(p *ToolTimeoutPolicy) *llmcontract.ToolTimeoutPolicy {
 	}
 }
 
-// wrapConfigError 将下层契约与引擎返回的配置错误包装为根包 [ErrInvalidConfig]，同时保留原始错误链。
+// wrapConfigError 将下层契约返回的配置错误包装为根包 [ErrInvalidConfig]，同时保留原始错误链。
 //
-// 当 err 匹配 [engine.ErrInvalidConfig]、[llmcontract.ErrInvalidConfig] 或
-// [mcpcontract.ErrInvalidConfig] 且尚未包装 [ErrInvalidConfig] 时，返回
-// fmt.Errorf("%w: %w", ErrInvalidConfig, err)；其余错误原样返回。
+// 当 err 匹配 [llmcontract.ErrInvalidConfig] 或 [mcpcontract.ErrInvalidConfig]
+// 且尚未包装 [ErrInvalidConfig] 时，返回 fmt.Errorf("%w: %w", ErrInvalidConfig, err)；其余错误原样返回。
 func wrapConfigError(err error) error {
 	if err == nil || errors.Is(err, ErrInvalidConfig) {
 		return err
 	}
-	if errors.Is(err, engine.ErrInvalidConfig) ||
-		errors.Is(err, llmcontract.ErrInvalidConfig) ||
+	if errors.Is(err, llmcontract.ErrInvalidConfig) ||
 		errors.Is(err, mcpcontract.ErrInvalidConfig) {
 		return fmt.Errorf("%w: %w", ErrInvalidConfig, err)
 	}

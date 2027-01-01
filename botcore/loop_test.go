@@ -1,4 +1,4 @@
-package engine
+package botcore
 
 import (
 	"context"
@@ -380,22 +380,22 @@ func TestSyncLoopKeepsWakingBlocksWhenEmptyAndWakesOnEvent(t *testing.T) {
 	})
 
 	cronStore := cron.NewMemStore(st)
-	eng, err := New(Deps{
-		Config:   Config{BotID: "b-loop", RetryBackoff: 5 * time.Millisecond},
-		Timeline: st,
-		Todo:     st,
-		Cron:     cronStore,
-		Memory:   st,
-		Sources:  map[string]mcpcontract.EventSource{"src": src},
-		Model:    model,
+	eng, err := newRunner(runnerDeps{
+		cfg:      runnerConfig{botID: "b-loop", retryBackoff: 5 * time.Millisecond},
+		timeline: st,
+		todo:     st,
+		cron:     cronStore,
+		memory:   st,
+		sources:  map[string]mcpcontract.EventSource{"src": src},
+		model:    model,
 	})
 	if err != nil {
-		t.Fatalf("New: %v", err)
+		t.Fatalf("newRunner: %v", err)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- eng.Run(ctx) }()
+	go func() { done <- eng.run(ctx) }()
 
 	waitUntil(t, 2*time.Second, func() bool { return calls.Load() >= 3 }, "expected 3 calls to clear queue")
 	// 给主循环进入 waitWake 的时间，然后采样确认不会忙轮询。
@@ -406,7 +406,7 @@ func TestSyncLoopKeepsWakingBlocksWhenEmptyAndWakesOnEvent(t *testing.T) {
 	if st.listCalls.Load() != listBefore || calls.Load() != modelBefore {
 		cancel()
 		if err := <-done; err != nil {
-			t.Errorf("eng.Run: %v", err)
+			t.Errorf("eng.run: %v", err)
 		}
 		t.Fatalf("expected idle loop blocked without polling: list %d->%d model %d->%d",
 			listBefore, st.listCalls.Load(), modelBefore, calls.Load())
@@ -418,7 +418,7 @@ func TestSyncLoopKeepsWakingBlocksWhenEmptyAndWakesOnEvent(t *testing.T) {
 
 	cancel()
 	if err := <-done; err != nil {
-		t.Fatalf("eng.Run: %v", err)
+		t.Fatalf("eng.run: %v", err)
 	}
 	if !sawMemSnap.Load() {
 		t.Fatal("expected AGENTS.md snapshot injected")
@@ -474,19 +474,19 @@ func TestSyncLoopExecutesToolsSeriallyInOrder(t *testing.T) {
 		},
 	}
 
-	eng, err := New(Deps{
-		Config:   Config{BotID: "b-serial"},
-		Timeline: st,
-		Todo:     st,
-		Model:    model,
-		Toolsets: map[string]Toolset{"op": opTS},
+	eng, err := newRunner(runnerDeps{
+		cfg:      runnerConfig{botID: "b-serial"},
+		timeline: st,
+		todo:     st,
+		model:    model,
+		toolsets: map[string]toolset{"op": opTS},
 	})
 	if err != nil {
-		t.Fatalf("New: %v", err)
+		t.Fatalf("newRunner: %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- eng.Run(ctx) }()
+	go func() { done <- eng.run(ctx) }()
 
 	waitUntil(t, 2*time.Second, func() bool {
 		g, _ := st.GetTodo(context.Background(), "T1")
@@ -494,7 +494,7 @@ func TestSyncLoopExecutesToolsSeriallyInOrder(t *testing.T) {
 	}, "expected T1 completed")
 	cancel()
 	if err := <-done; err != nil {
-		t.Fatalf("eng.Run: %v", err)
+		t.Fatalf("eng.run: %v", err)
 	}
 
 	if sawOverlap.Load() {
@@ -564,19 +564,19 @@ func TestSyncLoopRetainsTodosArrivingDuringThink(t *testing.T) {
 		}
 	})
 
-	eng, err := New(Deps{
-		Config:   Config{BotID: "b-during"},
-		Timeline: st,
-		Todo:     st,
-		Sources:  map[string]mcpcontract.EventSource{"src": src},
-		Model:    model,
+	eng, err := newRunner(runnerDeps{
+		cfg:      runnerConfig{botID: "b-during"},
+		timeline: st,
+		todo:     st,
+		sources:  map[string]mcpcontract.EventSource{"src": src},
+		model:    model,
 	})
 	if err != nil {
-		t.Fatalf("New: %v", err)
+		t.Fatalf("newRunner: %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- eng.Run(ctx) }()
+	go func() { done <- eng.run(ctx) }()
 
 	<-think1Entered
 	emitCh <- mcpcontract.Observation{EndpointID: "im", EventID: "e-mid", EventName: "msg", Text: "during-think-event"}
@@ -590,7 +590,7 @@ func TestSyncLoopRetainsTodosArrivingDuringThink(t *testing.T) {
 	waitUntil(t, 2*time.Second, func() bool { return sawSecond.Load() && calls.Load() >= 2 }, "expected second think to process arriving todo")
 	cancel()
 	if err := <-done; err != nil {
-		t.Fatalf("eng.Run: %v", err)
+		t.Fatalf("eng.run: %v", err)
 	}
 }
 
@@ -606,7 +606,7 @@ func TestSyncLoopRecoversAllTodosAndFailsOnStartupLoadError(t *testing.T) {
 	}
 
 	var calls atomic.Int32
-	model := funcModel{fn: func(_ context.Context, req llmcontract.ThinkRequest) (*llmcontract.ThinkResponse, error) {
+	model := funcModel{fn: func(_ context.Context, _ llmcontract.ThinkRequest) (*llmcontract.ThinkResponse, error) {
 		calls.Add(1)
 		// 每轮直接通过 todo__list 获取全部并一次完成所有 pending。
 		pending, _ := st.ListTodos(ctx, storecontract.TodoPending)
@@ -621,13 +621,13 @@ func TestSyncLoopRecoversAllTodosAndFailsOnStartupLoadError(t *testing.T) {
 		return &llmcontract.ThinkResponse{ToolCalls: tcs}, nil
 	}}
 
-	eng, err := New(Deps{Config: Config{BotID: "b-65"}, Timeline: st, Todo: st, Model: model})
+	eng, err := newRunner(runnerDeps{cfg: runnerConfig{botID: "b-65"}, timeline: st, todo: st, model: model})
 	if err != nil {
-		t.Fatalf("New: %v", err)
+		t.Fatalf("newRunner: %v", err)
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
-	go func() { done <- eng.Run(runCtx) }()
+	go func() { done <- eng.run(runCtx) }()
 
 	waitUntil(t, 3*time.Second, func() bool {
 		left, _ := st.ListTodos(ctx, storecontract.TodoPending)
@@ -635,17 +635,17 @@ func TestSyncLoopRecoversAllTodosAndFailsOnStartupLoadError(t *testing.T) {
 	}, "expected all 65 persisted todos recovered and completed")
 	cancel()
 	if err := <-done; err != nil {
-		t.Fatalf("eng.Run: %v", err)
+		t.Fatalf("eng.run: %v", err)
 	}
 
 	// 启动加载失败必须直接返回错误，不能静默忽略积压。
 	failStore := newMemStore()
 	failStore.listErr = errors.New("db corrupted")
-	engFail, err := New(Deps{Config: Config{BotID: "b-fail"}, Timeline: failStore, Todo: failStore, Model: model})
+	engFail, err := newRunner(runnerDeps{cfg: runnerConfig{botID: "b-fail"}, timeline: failStore, todo: failStore, model: model})
 	if err != nil {
-		t.Fatalf("New fail: %v", err)
+		t.Fatalf("newRunner fail: %v", err)
 	}
-	if err := engFail.Run(ctx); err == nil || !strings.Contains(err.Error(), "db corrupted") {
+	if err := engFail.run(ctx); err == nil || !strings.Contains(err.Error(), "db corrupted") {
 		t.Fatalf("expected startup load error, got %v", err)
 	}
 }
@@ -665,18 +665,18 @@ func TestSyncLoopRetriesAfterThinkFailure(t *testing.T) {
 		}}, nil
 	}}
 
-	eng, err := New(Deps{
-		Config:   Config{BotID: "b-retry", RetryBackoff: 5 * time.Millisecond},
-		Timeline: st,
-		Todo:     st,
-		Model:    model,
+	eng, err := newRunner(runnerDeps{
+		cfg:      runnerConfig{botID: "b-retry", retryBackoff: 5 * time.Millisecond},
+		timeline: st,
+		todo:     st,
+		model:    model,
 	})
 	if err != nil {
-		t.Fatalf("New: %v", err)
+		t.Fatalf("newRunner: %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- eng.Run(ctx) }()
+	go func() { done <- eng.run(ctx) }()
 
 	waitUntil(t, 2*time.Second, func() bool {
 		g, _ := st.GetTodo(context.Background(), "T1")
@@ -684,9 +684,84 @@ func TestSyncLoopRetriesAfterThinkFailure(t *testing.T) {
 	}, "expected todo completed after think retries")
 	cancel()
 	if err := <-done; err != nil {
-		t.Fatalf("eng.Run: %v", err)
+		t.Fatalf("eng.run: %v", err)
 	}
 	if calls.Load() != 3 {
 		t.Fatalf("expected 3 think attempts, got %d", calls.Load())
+	}
+}
+
+func TestTimeoutPolicyValidationAndRegistrationErrors(t *testing.T) {
+	cases := []struct {
+		name   string
+		policy llmcontract.ToolTimeoutPolicy
+	}{
+		{"both zero", llmcontract.ToolTimeoutPolicy{DefaultForeground: 0, MaxForeground: 0, DefaultBackground: 0, MaxBackground: 0}},
+		{"fg negative one", llmcontract.ToolTimeoutPolicy{DefaultForeground: -1, MaxForeground: time.Second, DefaultBackground: time.Second, MaxBackground: time.Minute}},
+		{"max fg negative", llmcontract.ToolTimeoutPolicy{DefaultForeground: 0, MaxForeground: -time.Second, DefaultBackground: time.Second, MaxBackground: time.Minute}},
+		{"bg negative two", llmcontract.ToolTimeoutPolicy{DefaultForeground: time.Second, MaxForeground: time.Minute, DefaultBackground: -2, MaxBackground: -1}},
+		{"max bg negative two", llmcontract.ToolTimeoutPolicy{DefaultForeground: time.Second, MaxForeground: time.Minute, DefaultBackground: time.Second, MaxBackground: -2}},
+		{"fg exceeds max", llmcontract.ToolTimeoutPolicy{DefaultForeground: 2 * time.Second, MaxForeground: time.Second, DefaultBackground: 0, MaxBackground: 0}},
+		{"bg exceeds max", llmcontract.ToolTimeoutPolicy{DefaultForeground: time.Second, MaxForeground: time.Second, DefaultBackground: 2 * time.Second, MaxBackground: time.Second}},
+		{"bg unlimited exceeds finite max", llmcontract.ToolTimeoutPolicy{DefaultForeground: time.Second, MaxForeground: time.Second, DefaultBackground: llmcontract.BackgroundTimeoutUnlimited, MaxBackground: time.Minute}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := newMemStore()
+			p := tc.policy
+			_, err := newRunner(runnerDeps{
+				cfg:      runnerConfig{botID: "b-invalid"},
+				timeline: st,
+				todo:     st,
+				model:    funcModel{fn: func(_ context.Context, _ llmcontract.ThinkRequest) (*llmcontract.ThinkResponse, error) { return &llmcontract.ThinkResponse{}, nil }},
+				toolsets: map[string]toolset{"bad": funcToolset{
+					specs: []llmcontract.ToolSpec{{Name: "bad__op", Timeout: &p}},
+					fn:    func(_ context.Context, c llmcontract.ToolCall) (llmcontract.ToolResult, error) { return llmcontract.ToolResult{ToolCallID: c.ID}, nil },
+				}},
+			})
+			if !errors.Is(err, ErrInvalidConfig) {
+				t.Fatalf("expected ErrInvalidConfig for %s, got %v", tc.name, err)
+			}
+		})
+	}
+
+	// maxBackgroundJobs < 0 也在 newRunner 时拒绝。
+	st := newMemStore()
+	if _, err := newRunner(runnerDeps{
+		cfg:      runnerConfig{botID: "b-neg-max", maxBackgroundJobs: -1},
+		timeline: st,
+		todo:     st,
+		model:    funcModel{fn: func(_ context.Context, _ llmcontract.ThinkRequest) (*llmcontract.ThinkResponse, error) { return &llmcontract.ThinkResponse{}, nil }},
+	}); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("expected ErrInvalidConfig for negative maxBackgroundJobs, got %v", err)
+	}
+}
+
+func TestTodoCompleteAndAbandonCancelLinkedCronsOnly(t *testing.T) {
+	ctx := context.Background()
+	st := newMemStore()
+	cronStore := cron.NewMemStore(st)
+	cronMgr := cron.New(cronStore, cron.Options{CancelTimeout: time.Minute, RetryBackoff: 5 * time.Millisecond})
+	svc := todo.New(st, nil)
+	coord := &todoCoordinatorToolset{todo: svc, cron: cronMgr, fgTimeout: time.Minute}
+
+	tDone, _ := st.CreateTodo(ctx, storecontract.TodoCreateInput{ID: "T1", Title: "done task"})
+	tAbandon, _ := st.CreateTodo(ctx, storecontract.TodoCreateInput{ID: "T2", Title: "abandon task"})
+	future := time.Now().UTC().Add(time.Hour)
+	_, _ = cronStore.ScheduleCron(ctx, storecontract.CronScheduleInput{ID: "defer-todo-T1", FireAt: future, Reason: "defer T1", TodoID: tDone.ID})
+	_, _ = cronStore.ScheduleCron(ctx, storecontract.CronScheduleInput{ID: "linked-T2", FireAt: future, Reason: "linked T2", TodoID: tAbandon.ID})
+	_, _ = cronStore.ScheduleCron(ctx, storecontract.CronScheduleInput{ID: "independent", FireAt: future, Reason: "keep me"})
+
+	res, _ := coord.Call(ctx, llmcontract.ToolCall{ID: "c1", Name: todo.ToolComplete, Arguments: json.RawMessage(`{"id":"T1"}`)})
+	if res.IsError {
+		t.Fatalf("todo__complete: %+v", res)
+	}
+	res, _ = coord.Call(ctx, llmcontract.ToolCall{ID: "c2", Name: todo.ToolAbandon, Arguments: json.RawMessage(`{"id":"T2","reason":"no longer needed"}`)})
+	if res.IsError {
+		t.Fatalf("todo__abandon: %+v", res)
+	}
+	pending, _ := cronStore.ListCrons(ctx, storecontract.CronPending)
+	if len(pending) != 1 || pending[0].ID != "independent" {
+		t.Fatalf("expected only independent cron pending, got %+v", pending)
 	}
 }

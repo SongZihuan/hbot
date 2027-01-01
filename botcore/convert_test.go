@@ -1,4 +1,4 @@
-package engine_test
+package botcore
 
 import (
 	"context"
@@ -8,7 +8,6 @@ import (
 
 	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
 	mcpcontract "github.com/SongZihuan/hbot/botcore/common/mcp"
-	"github.com/SongZihuan/hbot/botcore/internal/engine"
 )
 
 type stubMCPToolset struct {
@@ -28,7 +27,7 @@ func (s *stubMCPToolset) Call(_ context.Context, call mcpcontract.ToolCall) (mcp
 }
 
 func TestAdaptMCPToolset(t *testing.T) {
-	if got := engine.AdaptMCPToolset(nil); got != nil {
+	if got := adaptMCPToolset(nil); got != nil {
 		t.Fatalf("expected nil for nil input, got %v", got)
 	}
 
@@ -48,7 +47,7 @@ func TestAdaptMCPToolset(t *testing.T) {
 		},
 	}
 
-	adapted := engine.AdaptMCPToolset(stub)
+	adapted := adaptMCPToolset(stub)
 	tools := adapted.ListTools()
 	if len(tools) != 1 || tools[0].Name != "im__send" || tools[0].Description != "send message" || string(tools[0].InputSchema) != string(schema) || tools[0].Timeout != nil {
 		t.Fatalf("unexpected converted specs: %+v", tools)
