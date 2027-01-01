@@ -11,6 +11,7 @@ import (
 
 	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
 	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
+	"github.com/SongZihuan/hbot/botcore/cron"
 	"github.com/SongZihuan/hbot/botcore/timeline"
 	"github.com/SongZihuan/hbot/botcore/todo"
 )
@@ -22,7 +23,7 @@ type todoCoordinatorToolset struct {
 	// todo 是单领域待办队列服务。
 	todo *todo.Service
 	// cron 是定时唤醒调度器；为空时 todo__defer 返回调度器不可用错误且待办保持 pending。
-	cron *cronManager
+	cron *cron.Manager
 	// fgTimeout 是联动清理关联定时时的兜底超时时长。
 	fgTimeout time.Duration
 	// logger 用于记录清理关联定时失败等非致命警告。
@@ -109,7 +110,7 @@ func (c *todoCoordinatorToolset) handleDefer(ctx context.Context, call llmcontra
 	if c.cron == nil {
 		return toolErrResult(call, "defer scheduler unavailable; todo remains pending")
 	}
-	entry, err := c.cron.deferTodo(ctx, deferTodoInput{
+	entry, err := c.cron.DeferTodo(ctx, cron.DeferInput{
 		Todo:   item,
 		After:  strings.TrimSpace(args.After),
 		At:     strings.TrimSpace(args.At),
@@ -125,7 +126,7 @@ func (c *todoCoordinatorToolset) handleDefer(ctx context.Context, call llmcontra
 	resolved, err := c.todo.MarkDeferred(ctx, item.ID, args.Reason, string(schedRaw))
 	if err != nil {
 		// 定时已安排但待办仍为 pending，撤回定时，避免到点后又生成一条重复待办。
-		cancelled := c.cron.cancelDeferredTodo(ctx, item.ID)
+		cancelled := c.cron.CancelDeferredTodo(ctx, item.ID)
 		if cancelled {
 			return toolErrResult(call, fmt.Sprintf("defer mark failed (todo remains pending, scheduled wakeup cancelled): %v", err))
 		}
@@ -145,15 +146,15 @@ func (c *todoCoordinatorToolset) cancelLinkedCrons(ctx context.Context, todoID s
 	// 待办状态已经提交，清理不受本次工具调用的超时或突发中断影响。
 	cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.fgTimeout)
 	defer cancel()
-	if _, err := c.cron.cancelByTodo(cleanCtx, todoID); err != nil {
+	if _, err := c.cron.CancelByTodo(cleanCtx, todoID); err != nil {
 		c.logger.Warn("engine: cancel linked crons failed", "todo_id", todoID, "err", err)
 	}
 }
 
-// cronCoordinatorToolset 包装 [cronManager] 工具集，在 cron__schedule 成功后记录 cron_schedule 事件。
+// cronCoordinatorToolset 包装 [cron.Manager] 工具集，在 cron__schedule 成功后记录 cron_schedule 事件。
 type cronCoordinatorToolset struct {
 	// cron 是定时唤醒调度器。
-	cron *cronManager
+	cron *cron.Manager
 	// onScheduled 在 cron__schedule 成功后回调。
 	onScheduled func(storecontract.CronEntry)
 }
@@ -166,7 +167,7 @@ func (c *cronCoordinatorToolset) ListTools() []llmcontract.ToolSpec {
 // Call 转发 cron 工具调用并在 cron__schedule 成功时回调记录事件。
 func (c *cronCoordinatorToolset) Call(ctx context.Context, call llmcontract.ToolCall) (llmcontract.ToolResult, error) {
 	res, err := c.cron.Call(ctx, call)
-	if err == nil && !res.IsError && call.Name == ToolCronSchedule && c.onScheduled != nil {
+	if err == nil && !res.IsError && call.Name == cron.ToolSchedule && c.onScheduled != nil {
 		var entry storecontract.CronEntry
 		if json.Unmarshal([]byte(res.Content), &entry) == nil && entry.ID != "" {
 			c.onScheduled(entry)

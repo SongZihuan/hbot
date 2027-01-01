@@ -114,7 +114,7 @@ func (e *Engine) startSources(ctx context.Context) func() {
 	}()
 	go func() {
 		defer wg.Done()
-		e.cron.run(srcCtx)
+		e.cron.Run(srcCtx)
 	}()
 	for id, src := range e.sources {
 		if src == nil {

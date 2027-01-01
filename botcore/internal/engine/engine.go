@@ -13,6 +13,7 @@ import (
 	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
 	mcpcontract "github.com/SongZihuan/hbot/botcore/common/mcp"
 	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
+	"github.com/SongZihuan/hbot/botcore/cron"
 	"github.com/SongZihuan/hbot/botcore/memory"
 	"github.com/SongZihuan/hbot/botcore/timeline"
 	"github.com/SongZihuan/hbot/botcore/todo"
@@ -96,7 +97,7 @@ type Engine struct {
 	// jobs 是内聚的后台任务管理器，同时实现内置 job__* 工具集。
 	jobs *jobManager
 	// cron 是内聚的定时唤醒调度器，同时实现内置 cron__* 工具集。
-	cron *cronManager
+	cron *cron.Manager
 	// timeline 是内聚的时间线与上下文管理器。
 	timeline *timeline.Manager
 	// logger 是结构化日志器。
@@ -179,12 +180,12 @@ func New(deps Deps) (*Engine, error) {
 		events:  sink,
 		logger:  logger,
 	})
-	cronMgr := newCronManager(resolveCronStore(deps), cronOptions{
-		cancelTimeout: cfg.ActionTimeout,
-		retryBackoff:  cfg.RetryBackoff,
-		wakeCh:        domainWakeCh,
-		events:        sink,
-		logger:        logger,
+	cronMgr := cron.New(resolveCronStore(deps), cron.Options{
+		CancelTimeout: cfg.ActionTimeout,
+		RetryBackoff:  cfg.RetryBackoff,
+		WakeCh:        domainWakeCh,
+		Events:        sink,
+		Logger:        logger,
 	})
 	eng.jobs = jobMgr
 	eng.cron = cronMgr
@@ -268,7 +269,7 @@ func resolveCronStore(deps Deps) storecontract.CronStore {
 	if cs, ok := deps.Todo.(storecontract.CronStore); ok {
 		return cs
 	}
-	return newMemCronStore(deps.Todo)
+	return cron.NewMemStore(deps.Todo)
 }
 
 // validateRegisteredTools 校验全部已注册工具显式声明的超时策略。
