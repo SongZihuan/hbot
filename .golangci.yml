@@ -58,6 +58,6 @@ linters:
           - gocognit
           - nestif
           - godoclint
-      - path: ^(hbot|secret|telegram|irc)/
+      - path: ^(secret|telegram|irc)/
         linters:
           - testpackage

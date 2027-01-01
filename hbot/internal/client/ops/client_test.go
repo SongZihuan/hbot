@@ -1,4 +1,4 @@
-package ops
+package ops_test
 
 import (
 	"bytes"
@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	clientops "github.com/SongZihuan/hbot/hbot/internal/client/ops"
 	"github.com/SongZihuan/hbot/secret"
 )
 
@@ -72,7 +73,7 @@ func TestClientSealedSecretAndBundle(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	cli, err := New(srv.URL, "tok-123", 0)
+	cli, err := clientops.New(srv.URL, "tok-123", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
