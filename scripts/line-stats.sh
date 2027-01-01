@@ -4,6 +4,7 @@ set -euo pipefail
 # 用法: scripts/line-stats.sh [base_ref] [head_ref]
 # 说明:
 #   - 对比基准 base_ref 默认取 HEAD~1，目标 head_ref 默认取 HEAD。
+#   - 模块以 go.mod 所在目录为准，自动从 base 与 head 两棵树发现；嵌套模块按最近的 go.mod 归属。
 #   - 若在 GitHub Actions 环境设置了 GITHUB_STEP_SUMMARY，则同时追加写入该文件与标准输出；
 #     本地未设置时仅打印到标准输出。
 #   - 仅做统计与展示，不设置失败阈值。
@@ -33,68 +34,99 @@ else
 fi
 head_label="$(git rev-parse --short "${head_ref}" 2>/dev/null || printf '%s' "${head_ref}")"
 
-# 从 go.work 读取模块列表（兼容单行 use ./mod 与多行 use (...) 语法）
-modules_csv=""
-if [ -f "go.work" ]; then
-  modules_csv="$(
-    awk '
-      function emit(raw,    m) {
-        m = raw
-        gsub(/^["`]+|["`]+$/, "", m)
-        sub(/^\.\//, "", m)
-        sub(/\/+$/, "", m)
-        if (m == "" || m == ".") return
-        if (seen[m]++) return
-        out = (out == "" ? m : out "," m)
-      }
-      {
-        line = $0
-        sub(/\/\/.*$/, "", line)
-        sub(/^[ \t]+/, "", line)
-        sub(/[ \t]+$/, "", line)
-        if (line == "") next
+tmp_dir="$(mktemp -d)"
+cleanup() {
+  rm -rf -- "${tmp_dir}"
+}
+trap cleanup EXIT
 
-        if (in_use) {
-          if (line ~ /^\)/) {
-            in_use = 0
-            next
-          }
-          emit(line)
-          next
-        }
+collect_tree_info() {
+  local ref="$1"
+  local mods_out="$2"
+  local pkgs_out="$3"
 
-        if (line ~ /^use[ \t]+\($/) {
-          in_use = 1
-          next
-        }
-        if (line ~ /^use[ \t]+/) {
-          rest = line
-          sub(/^use[ \t]+/, "", rest)
-          if (rest ~ /^\(/) {
-            sub(/^\([ \t]*/, "", rest)
-            if (rest ~ /\)$/) {
-              sub(/[ \t]*\)$/, "", rest)
-              if (rest != "") emit(rest)
-            } else {
-              in_use = 1
-              if (rest != "") emit(rest)
-            }
-          } else {
-            emit(rest)
-          }
+  : > "${mods_out}"
+  : > "${pkgs_out}"
+
+  git -c core.quotepath=false ls-tree -r --name-only "${ref}" | awk -v mods_out="${mods_out}" -v pkgs_out="${pkgs_out}" '
+    function basename_of(p,    i, ch) {
+      for (i = length(p); i >= 1; i--) {
+        ch = substr(p, i, 1)
+        if (ch == "/") {
+          return substr(p, i + 1)
         }
       }
-      END { print out }
-    ' go.work
-  )"
-fi
+      return p
+    }
+    function dirname_of(p,    i, ch) {
+      for (i = length(p); i >= 1; i--) {
+        ch = substr(p, i, 1)
+        if (ch == "/") {
+          return substr(p, 1, i - 1)
+        }
+      }
+      return "."
+    }
+    {
+      fname = basename_of($0)
+      dir = dirname_of($0)
+      if (fname == "go.mod") {
+        print dir >> mods_out
+      }
+      if (fname ~ /\.go$/) {
+        print dir >> pkgs_out
+      }
+    }
+  '
 
-if [ -z "${modules_csv}" ]; then
-  modules_csv="contract,botcore,secret,telegram,irc,hbot"
-fi
+  LC_ALL=C sort -u -o "${mods_out}" "${mods_out}"
+  LC_ALL=C sort -u -o "${pkgs_out}" "${pkgs_out}"
+}
+
+base_mods="${tmp_dir}/base_mods"
+base_pkgs="${tmp_dir}/base_pkgs"
+head_mods="${tmp_dir}/head_mods"
+head_pkgs="${tmp_dir}/head_pkgs"
+all_mods="${tmp_dir}/all_mods"
+all_pkgs="${tmp_dir}/all_pkgs"
+added_mods="${tmp_dir}/added_mods"
+deleted_mods="${tmp_dir}/deleted_mods"
+added_pkgs="${tmp_dir}/added_pkgs"
+deleted_pkgs="${tmp_dir}/deleted_pkgs"
+
+collect_tree_info "${diff_base}" "${base_mods}" "${base_pkgs}"
+collect_tree_info "${head_ref}" "${head_mods}" "${head_pkgs}"
+
+LC_ALL=C sort -u "${base_mods}" "${head_mods}" > "${all_mods}"
+LC_ALL=C sort -u "${base_pkgs}" "${head_pkgs}" > "${all_pkgs}"
+LC_ALL=C comm -13 "${base_mods}" "${head_mods}" > "${added_mods}"
+LC_ALL=C comm -23 "${base_mods}" "${head_mods}" > "${deleted_mods}"
+LC_ALL=C comm -13 "${base_pkgs}" "${head_pkgs}" > "${added_pkgs}"
+LC_ALL=C comm -23 "${base_pkgs}" "${head_pkgs}" > "${deleted_pkgs}"
+
+file_counts="$(
+  git -c core.quotepath=false -c diff.renames=true diff --name-status -M "${diff_base}" "${head_ref}" | awk -F '\t' '
+    $1 ~ /^A/ { a++ }
+    $1 ~ /^D/ { d++ }
+    $1 ~ /^R/ { r++ }
+    END { printf "%d %d %d\n", a + 0, d + 0, r + 0 }
+  '
+)"
+read -r added_files deleted_files renamed_files <<< "${file_counts}"
 
 report="$(
-  git -c core.quotepath=false diff --numstat "${diff_base}" "${head_ref}" | awk -F '\t' -v modules_csv="${modules_csv}" -v base_label="${base_label}" -v head_label="${head_label}" '
+  git -c core.quotepath=false -c diff.renames=true diff --numstat -M "${diff_base}" "${head_ref}" | awk -F '\t' \
+    -v all_mods_file="${all_mods}" \
+    -v all_pkgs_file="${all_pkgs}" \
+    -v added_mods_file="${added_mods}" \
+    -v deleted_mods_file="${deleted_mods}" \
+    -v added_pkgs_file="${added_pkgs}" \
+    -v deleted_pkgs_file="${deleted_pkgs}" \
+    -v added_files="${added_files}" \
+    -v deleted_files="${deleted_files}" \
+    -v renamed_files="${renamed_files}" \
+    -v base_label="${base_label}" \
+    -v head_label="${head_label}" '
     function trim_leading_slash(s) {
       while (substr(s, 1, 1) == "/") {
         s = substr(s, 2)
@@ -146,23 +178,55 @@ report="$(
       return "."
     }
 
+    function find_module(p,    cur) {
+      cur = dirname_of(p)
+      while (1) {
+        if (is_mod[cur]) {
+          return cur
+        }
+        if (cur == ".") {
+          return root_label
+        }
+        cur = dirname_of(cur)
+      }
+    }
+
+    function format_list_file(filepath,    line, out) {
+      out = ""
+      while ((getline line < filepath) > 0) {
+        if (line == "") continue
+        out = (out == "" ? "`" line "`" : out "、`" line "`")
+      }
+      close(filepath)
+      if (out == "") return "无"
+      return out
+    }
+
     function fmt(a, d) {
       return sprintf("+%d / -%d", a + 0, d + 0)
     }
 
     BEGIN {
       root_label = "根目录"
-      n_mod = split(modules_csv, raw_mods, ",")
       mod_count = 0
-      for (i = 1; i <= n_mod; i++) {
-        m = raw_mods[i]
-        if (m == "") continue
+      while ((getline line < all_mods_file) > 0) {
+        if (line == "") continue
         mod_count++
-        mod_list[mod_count] = m
-        is_mod[m] = 1
+        mod_list[mod_count] = line
+        is_mod[line] = 1
       }
-      mod_count++
-      mod_list[mod_count] = root_label
+      close(all_mods_file)
+
+      if (!is_mod["."]) {
+        mod_count++
+        mod_list[mod_count] = root_label
+      }
+
+      while ((getline line < all_pkgs_file) > 0) {
+        if (line == "") continue
+        is_pkg[line] = 1
+      }
+      close(all_pkgs_file)
     }
 
     NF >= 3 {
@@ -178,21 +242,7 @@ report="$(
 
       fname = basename_of(path)
       dir = dirname_of(path)
-
-      slash_idx = index(path, "/")
-      if (slash_idx > 0) {
-        top = substr(path, 1, slash_idx - 1)
-      } else {
-        top = ""
-      }
-
-      if (top != "" && is_mod[top]) {
-        mod = top
-        in_go_mod = 1
-      } else {
-        mod = root_label
-        in_go_mod = 0
-      }
+      mod = find_module(path)
 
       # 分类规则优先级：测试 > 文档 > 业务 > 其它
       if (fname ~ /_test\.go$/ || path ~ /^tests\// || index(path, "/tests/") > 0) {
@@ -210,7 +260,7 @@ report="$(
       tot_add[cat] += add
       tot_del[cat] += del
 
-      if (in_go_mod && (cat == "biz" || cat == "test" || cat == "doc")) {
+      if (is_pkg[dir]) {
         if (!dir_seen[dir]++) {
           dir_count++
           dir_list[dir_count] = dir
@@ -256,7 +306,7 @@ report="$(
       print "### 按 Go 包目录统计"
       print ""
       if (dir_count == 0) {
-        print "本次变更无 Go 包目录（业务/测试/文档）改动。"
+        print "本次变更无 Go 包目录改动。"
       } else {
         # 使用插入排序保持 POSIX awk 兼容（不依赖 gawk 的 asort）
         for (i = 2; i <= dir_count; i++) {
@@ -269,20 +319,30 @@ report="$(
           dir_list[j + 1] = key
         }
 
-        print "| 包目录 | 业务 | 测试 | 文档 | 合计 |"
-        print "| :--- | ---: | ---: | ---: | ---: |"
+        print "| 包目录 | 业务 | 测试 | 文档 | 其它 | 合计 |"
+        print "| :--- | ---: | ---: | ---: | ---: | ---: |"
         for (i = 1; i <= dir_count; i++) {
           d = dir_list[i]
-          d_add = dir_add[d, "biz"] + dir_add[d, "test"] + dir_add[d, "doc"]
-          d_del = dir_del[d, "biz"] + dir_del[d, "test"] + dir_del[d, "doc"]
-          printf "| %s | %s | %s | %s | %s |\n",
+          d_add = dir_add[d, "biz"] + dir_add[d, "test"] + dir_add[d, "doc"] + dir_add[d, "other"]
+          d_del = dir_del[d, "biz"] + dir_del[d, "test"] + dir_del[d, "doc"] + dir_del[d, "other"]
+          printf "| %s | %s | %s | %s | %s | %s |\n",
             d,
             fmt(dir_add[d, "biz"], dir_del[d, "biz"]),
             fmt(dir_add[d, "test"], dir_del[d, "test"]),
             fmt(dir_add[d, "doc"], dir_del[d, "doc"]),
+            fmt(dir_add[d, "other"], dir_del[d, "other"]),
             fmt(d_add, d_del)
         }
       }
+
+      print ""
+      print "### 文件与结构变化"
+      print ""
+      printf "- 文件变化：新建 %d、删除 %d、重命名 %d\n", added_files + 0, deleted_files + 0, renamed_files + 0
+      printf "- 新建模块：%s\n", format_list_file(added_mods_file)
+      printf "- 删除模块：%s\n", format_list_file(deleted_mods_file)
+      printf "- 新建 Go 包目录：%s\n", format_list_file(added_pkgs_file)
+      printf "- 删除 Go 包目录：%s\n", format_list_file(deleted_pkgs_file)
     }
   '
 )"

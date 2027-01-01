@@ -158,9 +158,32 @@ jobs:
           mod_rows=""
           pkg_rows=""
 
-          for module in contract botcore secret telegram irc hbot; do
-            profile="${RUNNER_TEMP}/cover-${module}.out"
-            if [ ! -f "${profile}" ] || [ "$(wc -l < "${profile}")" -le 1 ]; then
+          modules=()
+          while IFS= read -r mod_dir; do
+            [ -n "${mod_dir}" ] || continue
+            modules+=("${mod_dir}")
+          done < <(
+            git -c core.quotepath=false ls-tree -r --name-only HEAD | awk '
+              $0 == "go.mod" { print "."; next }
+              /\/go\.mod$/ {
+                sub(/\/go\.mod$/, "")
+                print
+              }
+            ' | LC_ALL=C sort -u
+          )
+
+          for module in "${modules[@]}"; do
+            if [ "${module}" = "." ]; then
+              profile_key="root"
+            else
+              profile_key="${module//\//-}"
+            fi
+            profile="${RUNNER_TEMP}/cover-${profile_key}.out"
+            if [ ! -f "${profile}" ]; then
+              mod_rows="${mod_rows}| ${module} | 未收集 |"$'\n'
+              continue
+            fi
+            if [ "$(wc -l < "${profile}")" -le 1 ]; then
               mod_rows="${mod_rows}| ${module} | 无可执行语句 |"$'\n'
               continue
             fi
@@ -180,6 +203,8 @@ jobs:
               pkg_pct="$(cd "${module}" && go tool cover -func="${pkg_profile}" | awk '/^total:/ {print $NF}')"
               if [ "${pkg}" = "${mod_path}" ]; then
                 short_pkg="${module}"
+              elif [ "${module}" = "." ]; then
+                short_pkg="${pkg#"${mod_path}/"}"
               else
                 short_pkg="${module}${pkg#"${mod_path}"}"
               fi
