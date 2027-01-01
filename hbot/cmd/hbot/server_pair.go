@@ -15,7 +15,7 @@ func newServerPairCmd(flags *serverFlags) *cobra.Command {
 	var pairRevokeOld bool
 	cmd := &cobra.Command{
 		Use:   "pair",
-		Short: "Issue a one-time pairing code via local control socket",
+		Short: "经本机控制套接字签发一次性配对码",
 		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			dir, err := app.ResolveHome(flags.homeDir)
@@ -33,7 +33,7 @@ func newServerPairCmd(flags *serverFlags) *cobra.Command {
 			return err
 		},
 	}
-	cmd.Flags().StringVar(&pairLabel, "label", "", "Optional label for the paired client token")
-	cmd.Flags().BoolVar(&pairRevokeOld, "revoke-old", false, "Revoke existing admin tokens when this code is redeemed")
+	cmd.Flags().StringVar(&pairLabel, "label", "", "配对后客户端令牌的可选标签")
+	cmd.Flags().BoolVar(&pairRevokeOld, "revoke-old", false, "兑换该配对码时吊销已有管理员令牌")
 	return cmd
 }

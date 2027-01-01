@@ -18,7 +18,7 @@ func newServerInitCmd(flags *serverFlags) *cobra.Command {
 	var initFlags serverInitFlags
 	cmd := &cobra.Command{
 		Use:   "init",
-		Short: "Initialize server home directory and default config.yaml",
+		Short: "初始化服务端主目录与默认 config.yaml",
 		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			mode := config.SaveCreateOnly
@@ -33,6 +33,6 @@ func newServerInitCmd(flags *serverFlags) *cobra.Command {
 			return err
 		},
 	}
-	cmd.Flags().BoolVar(&initFlags.force, "force", false, "Overwrite existing config.yaml")
+	cmd.Flags().BoolVar(&initFlags.force, "force", false, "覆盖已存在的 config.yaml")
 	return cmd
 }

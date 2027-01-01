@@ -10,7 +10,7 @@ import (
 func newOpsStatusCmd(requireRemote opsClientFactory) *cobra.Command {
 	return &cobra.Command{
 		Use:   "status",
-		Short: "Query remote server status via Ops API",
+		Short: "通过 Ops API 查询远程服务端状态",
 		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			cli, err := requireRemote()
@@ -31,7 +31,7 @@ func newOpsLogsCmd(requireRemote opsClientFactory) *cobra.Command {
 	var logLines int
 	cmd := &cobra.Command{
 		Use:   "logs",
-		Short: "View trailing logs from remote server via Ops API",
+		Short: "通过 Ops API 查看远程服务端末尾日志",
 		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			cli, err := requireRemote()
@@ -41,6 +41,6 @@ func newOpsLogsCmd(requireRemote opsClientFactory) *cobra.Command {
 			return cli.Logs(c.Context(), logLines, c.OutOrStdout())
 		},
 	}
-	cmd.Flags().IntVarP(&logLines, "lines", "n", 50, "Number of trailing log lines to show")
+	cmd.Flags().IntVarP(&logLines, "lines", "n", 50, "显示的末尾日志行数")
 	return cmd
 }

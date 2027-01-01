@@ -241,3 +241,93 @@ func TestPushBotDBWriteFailureKeepsRunningBot(t *testing.T) {
 		t.Fatalf("expected state.db definition unchanged, got ok=%v yaml=%q", ok, gotYAML)
 	}
 }
+
+func TestCheckBotValidationAndDoesNotWriteDB(t *testing.T) {
+	rt := startTwoHealthyBots(t)
+	defer func() { _ = rt.Close() }()
+
+	setTestSecret(t, rt.Config().HomeDir, "gamma", "openai_key", "sk-gamma-secret")
+
+	beforeAlpha := botsByID(rt.ListBots())["alpha"]
+	beforeYAML, ok := readBotDefYAMLFromDB(t, rt.Config().HomeDir, "alpha")
+	if !ok {
+		t.Fatal("expected alpha definition in state.db")
+	}
+
+	// 新 Bot 校验通过：不写 state.db，也不加入列表或启动。
+	gammaRaw := []byte("id: gamma\nllm:\n  provider: openai\n  model: gpt-4o-mini\n  api_key: ${secret.openai_key}\n")
+	if err := rt.CheckBot("gamma", gammaRaw); err != nil {
+		t.Fatalf("expected valid gamma check to pass, got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(rt.Config().HomeDir, "bots", "gamma", "state.db")); !os.IsNotExist(err) {
+		t.Fatalf("CheckBot must not create state.db for new bot, stat err=%v", err)
+	}
+	if _, exists := botsByID(rt.ListBots())["gamma"]; exists {
+		t.Fatal("CheckBot must not register or start new bot")
+	}
+
+	// 已运行 Bot 校验通过：不改写 state.db，也不重启运行实例。
+	updatedAlpha := []byte("id: alpha\nsystem_prompt: checked-only\nllm:\n  provider: openai\n  model: gpt-4o-mini\n  api_key: ${secret.openai_key}\n")
+	if err := rt.CheckBot("alpha", updatedAlpha); err != nil {
+		t.Fatalf("expected valid alpha check to pass, got %v", err)
+	}
+	if afterYAML, ok := readBotDefYAMLFromDB(t, rt.Config().HomeDir, "alpha"); !ok || afterYAML != beforeYAML {
+		t.Fatalf("CheckBot modified state.db: before=%q after=%q", beforeYAML, afterYAML)
+	}
+	afterAlpha := botsByID(rt.ListBots())["alpha"]
+	if afterAlpha.State != "running" || !afterAlpha.StartedAt.Equal(beforeAlpha.StartedAt) {
+		t.Fatalf("CheckBot restarted alpha: before=%+v after=%+v", beforeAlpha, afterAlpha)
+	}
+
+	cases := []struct {
+		name      string
+		id        string
+		yaml      string
+		wantParts []string
+	}{
+		{
+			name: "invalid bot id",
+			id:   "bad.id",
+			yaml: "llm:\n  provider: openai\n  model: gpt-4o-mini\n",
+		},
+		{
+			name: "invalid provider",
+			id:   "alpha",
+			yaml: "id: alpha\nllm:\n  provider: nope\n  model: x\n  api_key: ${secret.openai_key}\n",
+		},
+		{
+			name: "plaintext api_key rejected",
+			id:   "alpha",
+			yaml: "id: alpha\nllm:\n  provider: openai\n  model: gpt-4o-mini\n  api_key: sk-plain\n",
+		},
+		{
+			name: "disallowed secret ref",
+			id:   "alpha",
+			yaml: "id: alpha\nsystem_prompt: \"${secret.openai_key}\"\nllm:\n  provider: openai\n  model: gpt-4o-mini\n  api_key: ${secret.openai_key}\n",
+		},
+		{
+			name:      "missing secret listed",
+			id:        "alpha",
+			yaml:      "id: alpha\nllm:\n  provider: openai\n  model: gpt-4o-mini\n  api_key: ${secret.missing_llm}\n",
+			wantParts: []string{"missing_llm"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := rt.CheckBot(tc.id, []byte(tc.yaml))
+			if err == nil {
+				t.Fatalf("expected CheckBot to fail for %s", tc.name)
+			}
+			for _, part := range tc.wantParts {
+				if !strings.Contains(err.Error(), part) {
+					t.Fatalf("expected error %q to contain %q", err.Error(), part)
+				}
+			}
+		})
+	}
+
+	if afterYAML, ok := readBotDefYAMLFromDB(t, rt.Config().HomeDir, "alpha"); !ok || afterYAML != beforeYAML {
+		t.Fatalf("rejected CheckBot modified state.db: before=%q after=%q", beforeYAML, afterYAML)
+	}
+}

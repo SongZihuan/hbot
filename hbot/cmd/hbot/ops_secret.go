@@ -11,7 +11,7 @@ import (
 
 // newOpsSecretCmd 组装 `ops secret` 凭据管理子命令组。
 func newOpsSecretCmd(requireRemote opsClientFactory) *cobra.Command {
-	secretCmd := &cobra.Command{Use: "secret", Short: "Manage isolated credentials in remote secret store"}
+	secretCmd := &cobra.Command{Use: "secret", Short: "管理远程密钥库中的隔离凭据"}
 	secretCmd.AddCommand(
 		newOpsSecretSetCmd(requireRemote),
 		newOpsSecretListCmd(requireRemote),
@@ -25,7 +25,7 @@ func newOpsSecretSetCmd(requireRemote opsClientFactory) *cobra.Command {
 	var secretRestart bool
 	cmd := &cobra.Command{
 		Use:   "set <bot_id> <scope>",
-		Short: "Store a credential read from stdin sealed with X25519",
+		Short: "从标准输入读取凭据，经 X25519 信封加密后写入远程密钥库",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(c *cobra.Command, args []string) error {
 			data, err := io.ReadAll(bufio.NewReader(c.InOrStdin()))
@@ -56,7 +56,7 @@ func newOpsSecretSetCmd(requireRemote opsClientFactory) *cobra.Command {
 			return err
 		},
 	}
-	cmd.Flags().BoolVar(&secretRestart, "restart", false, "Restart the bot after storing the secret")
+	cmd.Flags().BoolVar(&secretRestart, "restart", false, "写入密钥后重启该 Bot")
 	return cmd
 }
 
@@ -64,7 +64,7 @@ func newOpsSecretSetCmd(requireRemote opsClientFactory) *cobra.Command {
 func newOpsSecretListCmd(requireRemote opsClientFactory) *cobra.Command {
 	return &cobra.Command{
 		Use:   "list <bot_id>",
-		Short: "List stored credential scopes (names only)",
+		Short: "列出已保存的凭据名称（不显示密钥值）",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			cli, err := requireRemote()
@@ -87,7 +87,7 @@ func newOpsSecretListCmd(requireRemote opsClientFactory) *cobra.Command {
 func newOpsSecretDeleteCmd(requireRemote opsClientFactory) *cobra.Command {
 	return &cobra.Command{
 		Use:   "delete <bot_id> <scope>",
-		Short: "Delete a stored credential",
+		Short: "删除已保存的凭据",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(c *cobra.Command, args []string) error {
 			cli, err := requireRemote()

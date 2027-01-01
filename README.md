@@ -107,11 +107,12 @@ Bot 定义中的数字字段必须使用 YAML 数字类型（不能写成带引�
 
 某个 Bot 的定义损坏时，只把该 Bot 标为 failed，Server 与其他 Bot 继续运行。
 
-推荐配置流程（`pair` → `secret set` → `bot push` → `bot start`；客户端配置 `~/.hbot/client.yaml` 仅保存 `ops_url` 与 `ops_token`）：
+推荐配置流程（`pair` → `secret set` → `bot check` → `bot push` → `bot start`；客户端配置 `~/.hbot/client.yaml` 仅保存 `ops_url` 与 `ops_token`）：
 
 ```bash
 hbot ops pair --url http://<host>:<port> --code <code>
 printf '%s' 'sk-...' | hbot ops secret set <bot_id> openai_key
+hbot ops bot check <bot_id> bot.yaml      # 远程校验定义与密钥引用（不写库，也不启停 Bot）
 hbot ops bot push <bot_id> bot.yaml       # 校验定义与密钥引用后写入 state.db；若已在运行则热重启该 Bot
 hbot ops bot start <bot_id>               # 启动新创建的 Bot
 ```
@@ -143,7 +144,7 @@ endpoints:
       API_TOKEN: ${secret.mcp_stdio_token}
 ```
 
-其他字段（如 `system_prompt`、`url`、`command`、`args` 或 `headers`/`env` 的键名）出现 `${secret.` 时 `bot push` 会直接报错。引用了不存在的密钥时 `bot push` 也会报错并列出缺失的密钥名称，不写入数据库。
+其他字段（如 `system_prompt`、`url`、`command`、`args` 或 `headers`/`env` 的键名）出现 `${secret.` 时 `bot check` 与 `bot push` 会直接报错。引用了不存在的密钥时也会报错并列出缺失的密钥名称，不写入数据库。
 
 其他常用远程管理命令：
 
@@ -151,6 +152,7 @@ endpoints:
 hbot ops status
 hbot ops logs -n 50
 hbot ops bot list
+hbot ops bot check <bot_id> [file|-]      # 远程校验定义（不写库，也不启停 Bot；支持文件或标准输入）
 hbot ops bot get <bot_id>                 # 打印数据库中的当前定义（保留引用原文，不含密钥值）
 hbot ops bot delete <bot_id>              # 停止并删除数据库中的定义；保留 bots/<bot_id>/ 运行时状态
 hbot ops bot start|stop|restart <bot_id>
@@ -158,7 +160,7 @@ hbot ops migrate export <bot_id> bot.tar.gz   # 导出含 state.db（含 Bot 定
 hbot ops migrate import <bot_id> bot.tar.gz   # 导入轻状态包并自动加载其中的 Bot 定义
 ```
 
-`push` 校验失败不会写入数据库。`delete` 只删除数据库中的定义记录，运行时状态目录默认保留，确认不再需要时可手动删除 `~/.hbot/bots/<bot_id>/`。
+`check` 只做远程校验，不写入数据库、也不启动或重启 Bot；校验失败时返回非零退出码并输出原因。`push` 校验失败不会写入数据库。`delete` 只删除数据库中的定义记录，运行时状态目录默认保留，确认不再需要时可手动删除 `~/.hbot/bots/<bot_id>/`。各级命令的 `--help` 均提供中文说明。
 
 ## 关联项目
 

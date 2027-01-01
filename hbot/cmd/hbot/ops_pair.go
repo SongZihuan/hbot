@@ -12,7 +12,7 @@ func newOpsPairCmd(flags *opsFlags) *cobra.Command {
 	var pairCode, pairLabel string
 	cmd := &cobra.Command{
 		Use:   "pair",
-		Short: "Exchange a one-time pairing code for an Ops admin token and save client.yaml",
+		Short: "使用一次性配对码兑换 Ops 管理员令牌并写入 client.yaml",
 		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			res, err := clientapp.Pair(c.Context(), flags.options(), pairCode, pairLabel)
@@ -23,7 +23,7 @@ func newOpsPairCmd(flags *opsFlags) *cobra.Command {
 			return err
 		},
 	}
-	cmd.Flags().StringVar(&pairCode, "code", "", "One-time pairing code printed by `hbot server pair`")
-	cmd.Flags().StringVar(&pairLabel, "label", "", "Optional label for this client token")
+	cmd.Flags().StringVar(&pairCode, "code", "", "由 `hbot server pair` 输出的一次性配对码")
+	cmd.Flags().StringVar(&pairLabel, "label", "", "当前客户端令牌的可选标签")
 	return cmd
 }

@@ -2,11 +2,16 @@ package main_test
 
 import (
 	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/SongZihuan/hbot/hbot/internal/common/opsapi"
 )
 
 func buildHBot(t *testing.T) string {
@@ -155,5 +160,58 @@ func TestServerInitCreatesBaseConfigOnly(t *testing.T) {
 	}
 	if strings.Contains(string(rawCfg), "bots:") {
 		t.Errorf("expected config.yaml not to contain bots, got:\n%s", string(rawCfg))
+	}
+}
+
+func TestOpsBotCheckCLI(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/ops/bots/{id}/check", func(w http.ResponseWriter, r *http.Request) {
+		var req opsapi.BotCheckRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		id := r.PathValue("id")
+		if strings.Contains(req.DefinitionYAML, "missing_key") {
+			_ = json.NewEncoder(w).Encode(opsapi.BotCheckResponse{
+				ID:    id,
+				Valid: false,
+				Error: "bot \"alpha\" missing referenced secrets: missing_key",
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(opsapi.BotCheckResponse{
+			ID:    id,
+			Valid: true,
+		})
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	bin := buildHBot(t)
+	dir := t.TempDir()
+	okFile := filepath.Join(dir, "ok.yaml")
+	badFile := filepath.Join(dir, "bad.yaml")
+	if err := os.WriteFile(okFile, []byte("id: alpha\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(badFile, []byte("api_key: ${secret.missing_key}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	out, stderr, err := runCLI(t, bin, nil, "ops", "--url", srv.URL, "--token", "tok", "bot", "check", "alpha", okFile)
+	if err != nil {
+		t.Fatalf("expected valid check exit 0, got err=%v stderr=%q", err, stderr)
+	}
+	if !strings.Contains(out, "checked bot alpha: ok") {
+		t.Fatalf("unexpected stdout: %q", out)
+	}
+
+	_, stderr, err = runCLI(t, bin, nil, "ops", "--url", srv.URL, "--token", "tok", "bot", "check", "alpha", badFile)
+	if err == nil {
+		t.Fatal("expected invalid check to exit non-zero")
+	}
+	if !strings.Contains(stderr, "missing_key") {
+		t.Fatalf("expected stderr to mention missing_key, got %q", stderr)
 	}
 }

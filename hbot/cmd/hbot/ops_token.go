@@ -9,7 +9,7 @@ import (
 
 // newOpsTokenCmd 组装 `ops token` 管理员令牌管理子命令组。
 func newOpsTokenCmd(requireRemote opsClientFactory) *cobra.Command {
-	tokenCmd := &cobra.Command{Use: "token", Short: "Manage remote Ops admin tokens"}
+	tokenCmd := &cobra.Command{Use: "token", Short: "管理远程 Ops 管理员令牌"}
 	tokenCmd.AddCommand(
 		newOpsTokenListCmd(requireRemote),
 		newOpsTokenIssueCmd(requireRemote),
@@ -22,7 +22,7 @@ func newOpsTokenCmd(requireRemote opsClientFactory) *cobra.Command {
 func newOpsTokenListCmd(requireRemote opsClientFactory) *cobra.Command {
 	return &cobra.Command{
 		Use:   "list",
-		Short: "List Ops admin token metadata",
+		Short: "列出 Ops 管理员令牌元数据",
 		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			cli, err := requireRemote()
@@ -45,7 +45,7 @@ func newOpsTokenListCmd(requireRemote opsClientFactory) *cobra.Command {
 func newOpsTokenIssueCmd(requireRemote opsClientFactory) *cobra.Command {
 	return &cobra.Command{
 		Use:   "issue [label]",
-		Short: "Issue a new Ops admin token",
+		Short: "签发新的 Ops 管理员令牌",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			cli, err := requireRemote()
@@ -69,7 +69,7 @@ func newOpsTokenIssueCmd(requireRemote opsClientFactory) *cobra.Command {
 func newOpsTokenRevokeCmd(requireRemote opsClientFactory) *cobra.Command {
 	return &cobra.Command{
 		Use:   "revoke <token_id>",
-		Short: "Revoke an Ops admin token by ID",
+		Short: "按 ID 吊销 Ops 管理员令牌",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			cli, err := requireRemote()
