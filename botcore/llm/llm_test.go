@@ -3,10 +3,13 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	llmcontract "github.com/SongZihuan/hbot/botcore/common/llm"
 )
@@ -280,5 +283,55 @@ func TestIsLoopbackHTTP(t *testing.T) {
 		if got := isLoopbackHTTP(tc.url); got != tc.want {
 			t.Fatalf("isLoopbackHTTP(%q) = %v, want %v", tc.url, got, tc.want)
 		}
+	}
+}
+
+type stubModel struct {
+	fn func(context.Context, llmcontract.ThinkRequest) (*llmcontract.ThinkResponse, error)
+}
+
+func (m stubModel) Generate(ctx context.Context, req llmcontract.ThinkRequest) (*llmcontract.ThinkResponse, error) {
+	return m.fn(ctx, req)
+}
+
+type captureEventSink struct {
+	events []string
+	attrs  [][]slog.Attr
+}
+
+func (s *captureEventSink) Emit(event string, attrs ...slog.Attr) {
+	s.events = append(s.events, event)
+	s.attrs = append(s.attrs, attrs)
+}
+
+func TestWithGuardEmitsRoundIDFromRequest(t *testing.T) {
+	calls := 0
+	base := stubModel{fn: func(_ context.Context, req llmcontract.ThinkRequest) (*llmcontract.ThinkResponse, error) {
+		calls++
+		if calls == 1 {
+			return nil, errors.New("transient")
+		}
+		if req.RoundID != "round-42" {
+			t.Fatalf("expected RoundID forwarded, got %q", req.RoundID)
+		}
+		return &llmcontract.ThinkResponse{Content: "ok"}, nil
+	}}
+	sink := &captureEventSink{}
+	m := WithGuard(base, GuardConfig{MaxRetries: 1, RetryDelay: time.Millisecond, Events: sink})
+	resp, err := m.Generate(context.Background(), llmcontract.ThinkRequest{RoundID: "round-42"})
+	if err != nil || resp.Content != "ok" {
+		t.Fatalf("Generate: resp=%+v err=%v", resp, err)
+	}
+	if len(sink.events) != 1 || sink.events[0] != "model_retry" {
+		t.Fatalf("expected one model_retry event, got %v", sink.events)
+	}
+	var gotRound string
+	for _, a := range sink.attrs[0] {
+		if a.Key == "round_id" {
+			gotRound = a.Value.String()
+		}
+	}
+	if gotRound != "round-42" {
+		t.Fatalf("expected round_id=round-42, got %q", gotRound)
 	}
 }
