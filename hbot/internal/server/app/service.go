@@ -130,6 +130,9 @@ func buildServiceEnv(currentPath, userHome string) map[string]string {
 }
 
 // newService 构造用于管理用户级 `hbot-server` 系统服务的 [service.Service] 实例。
+//
+// 启用 RunAtLoad（macOS launchd plist 生成 `<true/>`），使安装后的服务在开机或登录后自动启动。
+// Linux systemd 在 Install 时会执行 `systemctl --user enable`；Windows 的 StartType 默认为 `automatic`。
 func newService(home, configPath string, parent context.Context) (service.Service, error) {
 	exe, err := os.Executable()
 	if err != nil {
@@ -156,6 +159,7 @@ func newService(home, configPath string, parent context.Context) (service.Servic
 		Option: service.KeyValue{
 			"UserService": true,
 			"Restart":     "on-failure",
+			"RunAtLoad":   true,
 			"RunWait":     func() { waitServiceProgram(prg) },
 		},
 	})
@@ -179,6 +183,8 @@ func waitServiceProgram(prg *svcProgram) {
 }
 
 // ControlService 执行用户级系统服务控制动作（install/uninstall/start/stop/restart/status）。
+//
+// 其中 install 仅安装服务并配置开机或登录后自动启动，不会立即启动；需要立即运行时应再执行 start。
 func ControlService(home, configPath, action string) (string, error) {
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		return "", err

@@ -90,8 +90,8 @@ hbot server init           # 初始化 ~/.hbot/config.yaml（仅含启动参数�
 hbot server start          # 直接在前台运行
 
 # 后台常驻运行（仅通过用户级系统服务托管）
-hbot server service install
-hbot server service start
+hbot server service install   # 仅安装服务并配置开机/登录后自启，不会立即启动
+hbot server service start     # 立即启动服务（install 后需执行此命令）
 hbot server service status
 hbot server service restart
 hbot server service stop
