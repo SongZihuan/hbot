@@ -10,10 +10,13 @@ excludeFiles:
 components:
   root:
     in: .
-  engine:
-    in: internal/engine
   domain:
     in:
+      - todo
+      - cron
+      - job
+      - timeline
+      - memory
       - llm
       - mcp
       - store
@@ -23,11 +26,6 @@ components:
 
 deps:
   root:
-    mayDependOn:
-      - engine
-      - domain
-      - contract
-  engine:
     mayDependOn:
       - domain
       - contract
