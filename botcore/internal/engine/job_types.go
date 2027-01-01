@@ -157,11 +157,6 @@ type jobHandle struct {
 	workerResult *jobFinishInput
 }
 
-// jobNoticeSyncer 由可选的任务存储实现，用于在启动时把终态任务通知幂等补投到待办队列。
-type jobNoticeSyncer interface {
-	SyncJobNotices(ctx context.Context) (newly int, err error)
-}
-
 // promoteReason 标识前台工具转入后台的触发原因。
 type promoteReason int
 

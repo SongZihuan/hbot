@@ -30,11 +30,6 @@ func (s *Store) GetEventCursor(ctx context.Context, endpointID, eventName string
 	return cursor, nil
 }
 
-// SaveEventCursor 保存指定端点事件流的最新 cursor。
-func (s *Store) SaveEventCursor(ctx context.Context, cursor engine.CursorRecord) error {
-	return upsertCursorExec(ctx, s.db, cursor)
-}
-
 // upsertCursorTx 在事务中写入或更新事件 cursor。
 func upsertCursorTx(ctx context.Context, tx *sql.Tx, cursor engine.CursorRecord) error {
 	ts := cursor.UpdatedAt
@@ -42,26 +37,6 @@ func upsertCursorTx(ctx context.Context, tx *sql.Tx, cursor engine.CursorRecord)
 		ts = time.Now().UTC()
 	}
 	_, err := tx.ExecContext(ctx,
-		`INSERT INTO event_cursors (endpoint_id, event_name, cursor, updated_at)
-		 VALUES (?, ?, ?, ?)
-		 ON CONFLICT(endpoint_id, event_name) DO UPDATE SET
-			cursor=excluded.cursor,
-			updated_at=excluded.updated_at`,
-		cursor.EndpointID, cursor.EventName, cursor.Cursor, ts.UTC().Format(time.RFC3339Nano),
-	)
-	if err != nil {
-		return fmt.Errorf("store: save cursor: %w", err)
-	}
-	return nil
-}
-
-// upsertCursorExec 在非事务连接上写入或更新事件 cursor。
-func upsertCursorExec(ctx context.Context, db *sql.DB, cursor engine.CursorRecord) error {
-	ts := cursor.UpdatedAt
-	if ts.IsZero() {
-		ts = time.Now().UTC()
-	}
-	_, err := db.ExecContext(ctx,
 		`INSERT INTO event_cursors (endpoint_id, event_name, cursor, updated_at)
 		 VALUES (?, ?, ?, ?)
 		 ON CONFLICT(endpoint_id, event_name) DO UPDATE SET

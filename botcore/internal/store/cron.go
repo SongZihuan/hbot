@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -145,8 +146,8 @@ func tryUpdatePendingCronTx(ctx context.Context, tx *sql.Tx, w cronWritePayload)
 // insertPendingCronTx 在事务内插入一条新的 pending 定时记录。
 func insertPendingCronTx(ctx context.Context, tx *sql.Tx, w cronWritePayload) (engine.CronEntry, error) {
 	res, err := tx.ExecContext(ctx,
-		`INSERT INTO cron_jobs (id, fire_at, reason, payload, todo_id, status, fired_at, created_at, updated_at, notice_forwarded)
-		 VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, 0)`,
+		`INSERT INTO cron_jobs (id, fire_at, reason, payload, todo_id, status, fired_at, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, '', ?, ?)`,
 		w.id, w.fireStr, w.reason, w.payloadStr, w.todoID, string(engine.CronPending), w.nowStr, w.nowStr,
 	)
 	if err != nil {
@@ -367,4 +368,25 @@ func insertCronTodoTx(ctx context.Context, tx *sql.Tx, entry engine.CronEntry) (
 		return false, fmt.Errorf("store: cron todo rows affected: %w", err)
 	}
 	return affected > 0, nil
+}
+
+// scanCronRow 将查询行解码为 [engine.CronEntry]。
+func scanCronRow(sc todoScanner) (engine.CronEntry, error) {
+	var entry engine.CronEntry
+	var fireStr, payloadStr, statusStr, firedStr, createdStr, updatedStr string
+	if err := sc.Scan(
+		&entry.Seq, &entry.ID, &fireStr, &entry.Reason, &payloadStr,
+		&entry.TodoID, &statusStr, &firedStr, &createdStr, &updatedStr,
+	); err != nil {
+		return engine.CronEntry{}, fmt.Errorf("store: scan cron row: %w", err)
+	}
+	entry.FireAt = parseCronTime(fireStr)
+	if payloadStr != "" {
+		entry.Payload = json.RawMessage(payloadStr)
+	}
+	entry.Status = engine.CronStatus(statusStr)
+	entry.FiredAt = parseCronTime(firedStr)
+	entry.CreatedAt = parseCronTime(createdStr)
+	entry.UpdatedAt = parseCronTime(updatedStr)
+	return entry, nil
 }
