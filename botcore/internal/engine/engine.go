@@ -120,34 +120,9 @@ type Engine struct {
 
 // New 校验必填端口与超时策略并构造 [Engine] 实体。
 func New(deps Deps) (*Engine, error) {
-	if deps.Timeline == nil {
-		return nil, fmt.Errorf("%w: timeline store is required", ErrInvalidConfig)
-	}
-	if deps.Todo == nil {
-		return nil, fmt.Errorf("%w: todo store is required", ErrInvalidConfig)
-	}
-	if deps.Model == nil {
-		return nil, fmt.Errorf("%w: model is required", ErrInvalidConfig)
-	}
-	cfg := deps.Config
-	if cfg.ActionTimeout <= 0 {
-		cfg.ActionTimeout = defaultActionTimeout
-	}
-	if cfg.MaxBackgroundJobs < 0 {
-		return nil, fmt.Errorf("%w: max background jobs must be >= 0", ErrInvalidConfig)
-	}
-	if cfg.MaxBackgroundJobs == 0 {
-		cfg.MaxBackgroundJobs = defaultMaxBackgroundJobs
-	}
-	if cfg.RetryBackoff <= 0 {
-		cfg.RetryBackoff = defaultRetryBackoff
-	}
-	defaultPolicy := defaultExternalToolPolicy(cfg.ActionTimeout)
-	if cfg.DefaultToolTimeout != nil {
-		if err := ValidateToolTimeoutPolicy(*cfg.DefaultToolTimeout); err != nil {
-			return nil, fmt.Errorf("engine: default tool timeout: %w", err)
-		}
-		defaultPolicy = *cfg.DefaultToolTimeout
+	cfg, defaultPolicy, err := validateEngineDeps(deps)
+	if err != nil {
+		return nil, err
 	}
 	logger := deps.Logger
 	if logger == nil {
@@ -161,30 +136,15 @@ func New(deps Deps) (*Engine, error) {
 	}
 	todoSvc := newTodoService(deps.Todo, logger)
 	todoSvc.fgTimeout = cfg.ActionTimeout
-	jobStore := deps.Jobs
-	if jobStore == nil {
-		if js, ok := deps.Todo.(storecontract.JobStore); ok {
-			jobStore = js
-		} else {
-			jobStore = newMemJobStore(deps.Todo)
-		}
-	}
+	jobStore := resolveJobStore(deps)
 	jobMgr := newJobManager(jobStore, cfg.MaxBackgroundJobs, cfg.ActionTimeout, logger)
-	cronStore := deps.Cron
-	if cronStore == nil {
-		if cs, ok := deps.Todo.(storecontract.CronStore); ok {
-			cronStore = cs
-		} else {
-			cronStore = newMemCronStore(deps.Todo)
-		}
-	}
+	cronStore := resolveCronStore(deps)
 	cronMgr := newCronManager(cronStore, cfg.ActionTimeout, cfg.RetryBackoff, logger)
 	tlMgr := newTimelineManager(timelineConfig{
 		systemPrompt:       cfg.SystemPrompt,
 		timelineLimit:      cfg.TimelineLimit,
 		compactThreshold:   cfg.CompactThreshold,
 		maxToolOutputBytes: cfg.MaxToolOutputBytes,
-		memory:             memSvc,
 	}, deps.Timeline, logger)
 
 	var sources map[string]mcpcontract.EventSource
@@ -196,37 +156,99 @@ func New(deps Deps) (*Engine, error) {
 		defaultToolPolicy: defaultPolicy,
 		sources:           sources,
 		model:             deps.Model,
-		toolsets: registerDefaultToolsets(deps.Toolsets, builtinToolsets{
-			memory: memSvc,
-			todo:   todoSvc,
-			jobs:   jobMgr,
-			cron:   cronMgr,
-		}),
-		memory:   memSvc,
-		todo:     todoSvc,
-		jobs:     jobMgr,
-		cron:     cronMgr,
-		timeline: tlMgr,
-		logger:   logger,
-		events:   deps.Events,
-		wakeCh:   make(chan struct{}, 1),
+		memory:            memSvc,
+		todo:              todoSvc,
+		jobs:              jobMgr,
+		cron:              cronMgr,
+		timeline:          tlMgr,
+		logger:            logger,
+		events:            deps.Events,
+		wakeCh:            make(chan struct{}, 1),
 	}
+	todoCoord := &todoCoordinatorToolset{
+		todo:            todoSvc,
+		cron:            cronMgr,
+		fgTimeout:       cfg.ActionTimeout,
+		logger:          logger,
+		onDeferResolved: func(item storecontract.TodoItem) { eng.emitTodo(eventTodoOut, item) },
+	}
+	eng.toolsets = registerDefaultToolsets(deps.Toolsets, builtinToolsets{
+		memory: memSvc,
+		todo:   todoCoord,
+		jobs:   jobMgr,
+		cron:   cronMgr,
+	})
 	eng.attachEvents(deps.Events)
 	if err := eng.validateRegisteredTools(); err != nil {
 		return nil, err
 	}
 	jobMgr.setWakeCallback(eng.signalWake)
 	cronMgr.setWakeCallback(eng.signalWake)
-	todoSvc.setCron(cronMgr)
 	return eng, nil
+}
+
+// validateEngineDeps 校验必填端口并填充 [Config] 默认值与默认外部工具超时策略。
+func validateEngineDeps(deps Deps) (Config, llmcontract.ToolTimeoutPolicy, error) {
+	if deps.Timeline == nil {
+		return Config{}, llmcontract.ToolTimeoutPolicy{}, fmt.Errorf("%w: timeline store is required", ErrInvalidConfig)
+	}
+	if deps.Todo == nil {
+		return Config{}, llmcontract.ToolTimeoutPolicy{}, fmt.Errorf("%w: todo store is required", ErrInvalidConfig)
+	}
+	if deps.Model == nil {
+		return Config{}, llmcontract.ToolTimeoutPolicy{}, fmt.Errorf("%w: model is required", ErrInvalidConfig)
+	}
+	cfg := deps.Config
+	if cfg.ActionTimeout <= 0 {
+		cfg.ActionTimeout = defaultActionTimeout
+	}
+	if cfg.MaxBackgroundJobs < 0 {
+		return Config{}, llmcontract.ToolTimeoutPolicy{}, fmt.Errorf("%w: max background jobs must be >= 0", ErrInvalidConfig)
+	}
+	if cfg.MaxBackgroundJobs == 0 {
+		cfg.MaxBackgroundJobs = defaultMaxBackgroundJobs
+	}
+	if cfg.RetryBackoff <= 0 {
+		cfg.RetryBackoff = defaultRetryBackoff
+	}
+	defaultPolicy := defaultExternalToolPolicy(cfg.ActionTimeout)
+	if cfg.DefaultToolTimeout != nil {
+		if err := ValidateToolTimeoutPolicy(*cfg.DefaultToolTimeout); err != nil {
+			return Config{}, llmcontract.ToolTimeoutPolicy{}, fmt.Errorf("engine: default tool timeout: %w", err)
+		}
+		defaultPolicy = *cfg.DefaultToolTimeout
+	}
+	return cfg, defaultPolicy, nil
+}
+
+// resolveJobStore 选定后台任务持久化存储：优先使用显式依赖，其次复用实现接口的 Todo，最后回退内存实现。
+func resolveJobStore(deps Deps) storecontract.JobStore {
+	if deps.Jobs != nil {
+		return deps.Jobs
+	}
+	if js, ok := deps.Todo.(storecontract.JobStore); ok {
+		return js
+	}
+	return newMemJobStore(deps.Todo)
+}
+
+// resolveCronStore 选定定时唤醒持久化存储：优先使用显式依赖，其次复用实现接口的 Todo，最后回退内存实现。
+func resolveCronStore(deps Deps) storecontract.CronStore {
+	if deps.Cron != nil {
+		return deps.Cron
+	}
+	if cs, ok := deps.Todo.(storecontract.CronStore); ok {
+		return cs
+	}
+	return newMemCronStore(deps.Todo)
 }
 
 // builtinToolsets 汇总引擎自动挂载的内置工具集。
 type builtinToolsets struct {
 	// memory 是可选的长期记忆工具集。
 	memory *memoryService
-	// todo 是统一待办队列工具集。
-	todo *todoService
+	// todo 是统一待办队列工具集（含协调层处理的 todo__defer）。
+	todo Toolset
 	// jobs 是后台任务管理工具集。
 	jobs *jobManager
 	// cron 是定时唤醒工具集。

@@ -120,11 +120,7 @@ func (e *Engine) startSources(ctx context.Context) func() {
 //
 // 时间线持久化失败时立即返回，不执行对应工具，也不追加无法配对的工具结果。
 func (e *Engine) runStep(ctx context.Context, pending []storecontract.TodoItem, reminded map[string]struct{}) error {
-	req, err := e.timeline.build(ctx, thinkBuildInput{
-		pending:  pending,
-		reminded: reminded,
-		tools:    e.listTools(),
-	})
+	req, err := e.buildThinkRequest(ctx, pending, reminded)
 	if err != nil {
 		return fmt.Errorf("build request: %w", err)
 	}
@@ -140,7 +136,13 @@ func (e *Engine) runStep(ctx context.Context, pending []storecontract.TodoItem, 
 		return nil
 	}
 	e.emitThink(resp, started)
-	if err := e.timeline.commitThink(ctx, pending, resp.Content, resp.ToolCalls); err != nil {
+	assistantMsg := llmMessageToStore(llmcontract.Message{
+		Role:      llmcontract.RoleAssistant,
+		Content:   resp.Content,
+		ToolCalls: resp.ToolCalls,
+		CreatedAt: time.Now().UTC(),
+	})
+	if err := e.timeline.commitThink(ctx, pending, assistantMsg); err != nil {
 		return fmt.Errorf("commit think: %w", err)
 	}
 	e.commitRoundMessages(req.Messages)
@@ -220,7 +222,12 @@ func (e *Engine) runToolCalls(ctx context.Context, calls []llmcontract.ToolCall)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if err := e.timeline.appendToolResult(ctx, res); err != nil {
+		toolMsg := llmMessageToStore(llmcontract.Message{
+			Role:       llmcontract.RoleTool,
+			ToolResult: &res,
+			CreatedAt:  time.Now().UTC(),
+		})
+		if err := e.timeline.appendToolResult(ctx, toolMsg); err != nil {
 			return fmt.Errorf("append tool result (%s): %w", tc.Name, err)
 		}
 	}
