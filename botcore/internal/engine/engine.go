@@ -14,6 +14,7 @@ import (
 	mcpcontract "github.com/SongZihuan/hbot/botcore/common/mcp"
 	storecontract "github.com/SongZihuan/hbot/botcore/common/store"
 	"github.com/SongZihuan/hbot/botcore/memory"
+	"github.com/SongZihuan/hbot/botcore/timeline"
 )
 
 const (
@@ -96,7 +97,7 @@ type Engine struct {
 	// cron 是内聚的定时唤醒调度器，同时实现内置 cron__* 工具集。
 	cron *cronManager
 	// timeline 是内聚的时间线与上下文管理器。
-	timeline *timelineManager
+	timeline *timeline.Manager
 	// logger 是结构化日志器。
 	logger *slog.Logger
 	// events 是可选的结构化运行事件槽。
@@ -145,11 +146,11 @@ func New(deps Deps) (*Engine, error) {
 		memSvc = memory.New(deps.Memory, logger)
 	}
 	todoSvc := newTodoService(deps.Todo, logger)
-	tlMgr := newTimelineManager(timelineConfig{
-		systemPrompt:       cfg.SystemPrompt,
-		timelineLimit:      cfg.TimelineLimit,
-		compactThreshold:   cfg.CompactThreshold,
-		maxToolOutputBytes: cfg.MaxToolOutputBytes,
+	tlMgr := timeline.New(timeline.Config{
+		SystemPrompt:       cfg.SystemPrompt,
+		TimelineLimit:      cfg.TimelineLimit,
+		CompactThreshold:   cfg.CompactThreshold,
+		MaxToolOutputBytes: cfg.MaxToolOutputBytes,
 	}, deps.Timeline, logger)
 
 	var sources map[string]mcpcontract.EventSource
