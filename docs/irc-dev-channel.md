@@ -46,25 +46,34 @@ ergo run --conf ircd.yaml
 
 ## 配置 hbot
 
-在 `~/.hbot/bot.d/default.yaml` 里给目标 bot 打开 `irc` 段：
+先通过 `hbot ops secret set` 写入密钥（如果服务器需要 PASS 或 SASL 密码）：
+
+```bash
+printf '%s' 'your-password' | hbot ops secret set default irc_pass
+```
+
+然后在 Bot 定义 YAML 里打开 `irc` 段并用 `${secret.名称}` 引用密钥，再通过 `hbot ops bot push` 写入数据库：
 
 ```yaml
 id: default
+llm:
+  provider: openai
+  model: gpt-4o-mini
+  api_key: ${secret.openai_key}
 irc:
   enabled: true
   addr: 127.0.0.1:6667
   nick: hbot
   tls: false
-  secret_scope: irc
+  token: ${secret.irc_pass}
 ```
-
-密码不要写进配置文件。若服务器需要 PASS 或 SASL 密码：
 
 ```bash
-printf '%s' 'your-password' | hbot ops secret set default irc
+hbot ops bot push default default.yaml
+hbot ops bot start default
 ```
 
-未写入密钥时，hbot 按无密码连接。
+省略 `irc.token` 时，hbot 按无密码连接，不回退到默认密钥名。
 
 ## 连接开发频道
 

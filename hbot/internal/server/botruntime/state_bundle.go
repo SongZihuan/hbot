@@ -10,12 +10,17 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/SongZihuan/hbot/hbot/internal/server/config"
 )
 
 // bundleTopEntries 列出轻状态包导出/导入白名单。
+//
+// `state.db` 内已包含 `bot_definitions` 表（保留 `${secret.名称}` 引用原文），
+// 因此导出/导入会自动携带对应 Bot 的定义。
 var bundleTopEntries = []string{"manifest.json", "state.db", "memory"}
 
-// ExportBotBundle 将指定 Bot 的轻状态包流式写入 w。
+// ExportBotBundle 将指定 Bot 的轻状态包（含 `state.db` 中的 Bot 定义）流式写入 w。
 //
 // 若该 Bot 正在运行，会在打包期间短暂停止以保证 SQLite 一致性，完成后再自动重启。
 func (r *Runtime) ExportBotBundle(botID string, w io.Writer) error {
@@ -37,11 +42,11 @@ func (r *Runtime) ExportBotBundle(botID string, w io.Writer) error {
 	return exportErr
 }
 
-// ImportBotBundle 从 rd 解压轻状态包到指定 Bot 目录。
+// ImportBotBundle 从 rd 解压轻状态包到指定 Bot 目录并重载 `state.db` 中的 Bot 定义。
 //
-// 若该 Bot 正在运行，会在解压期间停止并在完成后自动重启。
+// 允许向尚无定义的 botID 导入，便于跨机迁移恢复。若该 Bot 正在运行，会在解压期间停止并在完成后自动重启。
 func (r *Runtime) ImportBotBundle(botID string, rd io.Reader) error {
-	if _, err := r.lookupBotConfig(botID); err != nil {
+	if err := config.ValidateBotID(botID); err != nil {
 		return err
 	}
 	unlock := r.lockBotOp(botID)
@@ -53,10 +58,30 @@ func (r *Runtime) ImportBotBundle(botID string, rd io.Reader) error {
 		}
 	}
 	importErr := ImportBundleFromReader(rd, r.cfg.BotDir(botID))
+	if importErr == nil {
+		importErr = r.reloadImportedDefinition(botID)
+	}
 	if wasRunning {
 		return r.restartAfterBundleLocked(botID, importErr)
 	}
 	return importErr
+}
+
+// reloadImportedDefinition 在状态包解压后重新读取并校验 `state.db` 中的 Bot 定义。
+func (r *Runtime) reloadImportedDefinition(botID string) error {
+	bc, found, err := loadBotDefinition(r.cfg.HomeDir, botID)
+	if err != nil {
+		r.mu.Lock()
+		r.loadErrors[botID] = err.Error()
+		r.failed[botID] = err.Error()
+		r.mu.Unlock()
+		return err
+	}
+	if found {
+		r.upsertBotConfig(bc)
+		r.clearBotFailure(botID)
+	}
+	return nil
 }
 
 // restartAfterBundleLocked 在已持有该 Bot 操作锁时，于状态包操作后重新启动 Bot。
@@ -202,6 +227,11 @@ func extractBundleEntry(tr *tar.Reader, hdr *tar.Header, cleanBase string) error
 	case tar.TypeDir:
 		return os.MkdirAll(dst, 0o700)
 	case tar.TypeReg:
+		if name == botStateDBFileName {
+			if err := removeSQLiteSidecars(dst); err != nil {
+				return err
+			}
+		}
 		return extractRegularFile(tr, dst)
 	default:
 		return nil

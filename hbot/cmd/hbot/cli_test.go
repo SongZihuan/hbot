@@ -129,7 +129,7 @@ func TestOpsBotListRequiresRemoteURL(t *testing.T) {
 	}
 }
 
-func TestServerInitCreatesConfigAndDefaultBot(t *testing.T) {
+func TestServerInitCreatesBaseConfigOnly(t *testing.T) {
 	bin := buildHBot(t)
 	home := t.TempDir()
 
@@ -140,10 +140,11 @@ func TestServerInitCreatesConfigAndDefaultBot(t *testing.T) {
 	if !strings.Contains(out, "initialized ") {
 		t.Fatalf("unexpected stdout: %q", out)
 	}
-	for _, rel := range []string{"config.yaml", filepath.Join("bot.d", "default.yaml")} {
-		if _, err := os.Stat(filepath.Join(home, rel)); err != nil {
-			t.Errorf("expected %s to exist after init: %v", rel, err)
-		}
+	if _, err := os.Stat(filepath.Join(home, "config.yaml")); err != nil {
+		t.Fatalf("expected config.yaml to exist after init: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, "bot.d")); !os.IsNotExist(err) {
+		t.Errorf("expected bot.d not to be created after init, stat=%v", err)
 	}
 	rawCfg, err := os.ReadFile(filepath.Join(home, "config.yaml"))
 	if err != nil {
@@ -151,5 +152,8 @@ func TestServerInitCreatesConfigAndDefaultBot(t *testing.T) {
 	}
 	if !strings.Contains(string(rawCfg), "ops_addr: 127.0.0.1:8788") {
 		t.Errorf("expected initialized config.yaml to contain ops_addr: 127.0.0.1:8788, got:\n%s", string(rawCfg))
+	}
+	if strings.Contains(string(rawCfg), "bots:") {
+		t.Errorf("expected config.yaml not to contain bots, got:\n%s", string(rawCfg))
 	}
 }

@@ -52,13 +52,13 @@ func (c *Client) GetBot(ctx context.Context, id string) ([]byte, error) {
 	return c.doRaw(ctx, http.MethodGet, "/v1/ops/bots/"+url.PathEscape(id), nil)
 }
 
-// PushBot 把 YAML 定义 PUT 到 /v1/ops/bots/{id}；服务端先校验再原子落盘并热重启该 Bot。
+// PushBot 把 YAML 定义 PUT 到 /v1/ops/bots/{id}；服务端先校验再写入数据库，若正在运行则热重启该 Bot。
 func (c *Client) PushBot(ctx context.Context, id string, raw []byte) error {
 	_, err := c.doRaw(ctx, http.MethodPut, "/v1/ops/bots/"+url.PathEscape(id), raw)
 	return err
 }
 
-// DeleteBot 触发 DELETE /v1/ops/bots/{id}，停止 Bot 并删除定义文件（保留运行时状态）。
+// DeleteBot 触发 DELETE /v1/ops/bots/{id}，停止 Bot 并删除数据库中的定义（保留运行时状态）。
 func (c *Client) DeleteBot(ctx context.Context, id string) error {
 	return c.doJSON(ctx, jsonRequest{
 		method: http.MethodDelete,

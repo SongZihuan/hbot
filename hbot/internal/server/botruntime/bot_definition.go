@@ -2,37 +2,57 @@ package botruntime
 
 import (
 	"fmt"
-	"os"
+	"strings"
 
 	"github.com/SongZihuan/hbot/hbot/internal/server/config"
 )
 
-// GetBot 返回当前生效的 Bot 定义。定义里只有密钥 scope 名，不含密钥值。
+// GetBot 返回当前生效的 Bot 定义。定义里仅保留 `${secret.名称}` 引用原文，不含密钥值。
 func (r *Runtime) GetBot(id string) (config.BotConfig, error) {
 	return r.lookupBotConfig(id)
 }
 
-// PushBot 校验并原子写入 bot.d/<bot_id>.yaml，然后只热重启该 Bot。
+// PushBot 校验 Bot 定义与所有 `${secret.名称}` 引用后写入 `state.db`；若该 Bot 正在运行则热重启它。
 //
-// 校验失败时不落盘。重建失败时定义已保存，该 Bot 标为 failed。
+// 校验失败、存在非法位置的 `${secret.`、包含已删除旧字段（如 `secret_scope`/`auth_header`）
+// 或所引用密钥缺失时直接报错，不写入数据库也不中断正在运行的 Bot。
+// 若该 Bot 此前未运行，保存后保持 stopped，等待显式 `bot start`。
 func (r *Runtime) PushBot(id string, raw []byte) error {
 	bc, err := config.ParseBotYAML(raw, id)
 	if err != nil {
 		return err
 	}
+	refs, err := config.ExtractSecretRefs(bc)
+	if err != nil {
+		return err
+	}
+	if missing := missingSecrets(r.secrets, bc.ID, refs); len(missing) > 0 {
+		return fmt.Errorf("botruntime: bot %q missing referenced secrets: %s", bc.ID, strings.Join(missing, ", "))
+	}
+
 	unlock := r.lockBotOp(bc.ID)
 	defer unlock()
-	if err := config.WriteBotConfig(r.cfg.HomeDir, bc); err != nil {
+	wasRunning := r.isBotRunning(bc.ID)
+	if wasRunning {
+		if stopErr := r.stopActiveBot(bc.ID); stopErr != nil {
+			r.logger.Warn("botruntime: bot stop before push rebuild returned error", "bot_id", bc.ID, "err", stopErr)
+		}
+	}
+	if err := saveBotDefinition(r.cfg.HomeDir, bc); err != nil {
+		if wasRunning {
+			r.recordBotFailure(bc.ID, err)
+		}
 		return err
 	}
 	r.upsertBotConfig(bc)
-	if stopErr := r.stopActiveBot(bc.ID); stopErr != nil {
-		r.logger.Warn("botruntime: bot stop before push rebuild returned error", "bot_id", bc.ID, "err", stopErr)
+	if !wasRunning {
+		r.clearBotFailure(bc.ID)
+		return nil
 	}
 	return r.startBotLocked(bc)
 }
 
-// DeleteBot 停止指定 Bot 并删除 bot.d 中的定义，保留 bots/<bot_id>/ 运行时状态。
+// DeleteBot 停止指定 Bot 并删除其 `state.db` 中的定义行，保留运行时状态与记忆。
 func (r *Runtime) DeleteBot(id string) error {
 	if err := config.ValidateBotID(id); err != nil {
 		return err
@@ -45,7 +65,7 @@ func (r *Runtime) DeleteBot(id string) error {
 	if err := r.stopActiveBot(id); err != nil {
 		r.logger.Warn("botruntime: bot stop before delete returned error", "bot_id", id, "err", err)
 	}
-	if err := config.DeleteBotConfigFile(r.cfg.HomeDir, id); err != nil {
+	if err := deleteBotDefinition(r.cfg.HomeDir, id); err != nil {
 		return err
 	}
 	r.removeBotConfig(id)
@@ -64,19 +84,18 @@ func (r *Runtime) lookupBotConfig(id string) (config.BotConfig, error) {
 	return bc, nil
 }
 
-// botConfigured 报告 Bot 是否仍在内存定义、加载失败记录或 bot.d 文件中。
+// botConfigured 报告 Bot 是否仍在内存定义、加载失败记录或 `state.db` 中。
 func (r *Runtime) botConfigured(id string) bool {
 	if _, err := r.lookupBotConfig(id); err == nil {
 		return true
 	}
 	r.mu.Lock()
-	_, failedLoad := r.cfg.BotErrors[id]
+	_, failedLoad := r.loadErrors[id]
 	r.mu.Unlock()
 	if failedLoad {
 		return true
 	}
-	_, err := os.Stat(config.BotConfigPath(r.cfg.HomeDir, id))
-	return err == nil
+	return hasBotDefinition(r.cfg.HomeDir, id)
 }
 
 // upsertBotConfig 把校验通过的定义写入内存，供后续启停与 get 使用。
@@ -84,14 +103,7 @@ func (r *Runtime) upsertBotConfig(bc config.BotConfig) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.botCfgs[bc.ID] = bc
-	delete(r.cfg.BotErrors, bc.ID)
-	for i := range r.cfg.Bots {
-		if r.cfg.Bots[i].ID == bc.ID {
-			r.cfg.Bots[i] = bc
-			return
-		}
-	}
-	r.cfg.Bots = append(r.cfg.Bots, bc)
+	delete(r.loadErrors, bc.ID)
 }
 
 // removeBotConfig 从内存配置中去掉指定 Bot，不影响其他 Bot。
@@ -99,12 +111,5 @@ func (r *Runtime) removeBotConfig(id string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	delete(r.botCfgs, id)
-	delete(r.cfg.BotErrors, id)
-	out := r.cfg.Bots[:0]
-	for _, bc := range r.cfg.Bots {
-		if bc.ID != id {
-			out = append(out, bc)
-		}
-	}
-	r.cfg.Bots = out
+	delete(r.loadErrors, id)
 }

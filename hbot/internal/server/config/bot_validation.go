@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// ValidateBotID 校验 bot_id 能否安全用作 `bot.d/` 文件名。
+// ValidateBotID 校验 bot_id 是否合法且不含路径分隔符或 `..`。
 func ValidateBotID(id string) error {
 	return validBotID(id)
 }
@@ -23,7 +23,7 @@ func validBotID(id string) error {
 	return nil
 }
 
-// ValidateBot 校验单个 Bot 定义并填入安全默认值。
+// ValidateBot 校验单个 Bot 定义的结构字段与必填项。
 func ValidateBot(b *BotConfig) error {
 	b.ID = strings.TrimSpace(b.ID)
 	if err := validBotID(b.ID); err != nil {
@@ -37,16 +37,13 @@ func ValidateBot(b *BotConfig) error {
 	if err := validateLLM(fmt.Sprintf("bots[%s].llm", b.ID), &b.LLM); err != nil {
 		return err
 	}
-	if strings.TrimSpace(b.Telegram.SecretScope) == "" {
-		b.Telegram.SecretScope = "telegram"
-	}
 	if err := validateIRC(b.ID, &b.IRC); err != nil {
 		return err
 	}
 	return validateEndpoints(b.ID, b.Endpoints)
 }
 
-// validateLLM 校验模型提供商、模型名并填充默认 SecretScope。
+// validateLLM 校验模型提供商与模型名，不对缺失的 api_key 做任何默认密钥回退。
 func validateLLM(label string, llm *LLMConfig) error {
 	switch strings.ToLower(strings.TrimSpace(llm.Provider)) {
 	case "openai", "anthropic":
@@ -56,17 +53,11 @@ func validateLLM(label string, llm *LLMConfig) error {
 	if strings.TrimSpace(llm.Model) == "" {
 		return fmt.Errorf("config: %s.model is required", label)
 	}
-	if strings.TrimSpace(llm.SecretScope) == "" {
-		llm.SecretScope = "llm"
-	}
 	return nil
 }
 
-// validateIRC 填充默认 SecretScope，并在启用时校验地址与昵称。
+// validateIRC 在启用 IRC 通道时校验服务器地址与昵称。
 func validateIRC(botID string, irc *IRCConfig) error {
-	if strings.TrimSpace(irc.SecretScope) == "" {
-		irc.SecretScope = "irc"
-	}
 	if !irc.Enabled {
 		return nil
 	}

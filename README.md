@@ -51,7 +51,7 @@ flowchart TB
 - **瞬时错误重试与协议修复**：瞬时错误重试（`WithGuard`）与 `assistant(tool_calls)` ↔ `tool_result` 邻接修复（`sanitizeMessages`）全部收敛在 `llm` 层，不侵入主循环。
 - **引擎内定时唤醒（`cron`）**：取代独立 `clock` 模块，内置 `cron__schedule` / `cron__cancel` / `cron__list` / `cron__now` 并驱动 `todo__defer`；所有条目持久化在 schema v6 的 `cron_jobs` 表，后台协程零忙轮询，到点原子写入 `todos` 并唤醒主循环（前台工具执行期间触发突发思考）。旧版 `clock.json` 在首次升级时自动迁移并保留备份。
 - **纯双管标准 MCP 与起步套件**：默认内嵌 `telegram`（收发消息），随时可关闭并替换为外部 MCP。开发调试可另开 `irc` 通道，连接单独部署的 Ergo，详见 [docs/irc-dev-channel.md](./docs/irc-dev-channel.md)。
-- **凭据物理隔离**：顶层 `secret/` 按 `(bot_id, scope)` 在 SQLite WAL 中逐条 AES-256-GCM 加密保管密钥（AAD 绑定身份，支持 X25519 信封写入与外置主密钥），仅在 HTTP `RoundTripper` 边界注入，推理上下文永不可见。
+- **凭据物理隔离**：顶层 `secret/` 按 `(bot_id, name)` 在 SQLite WAL 中逐条 AES-256-GCM 加密保管密钥（AAD 绑定身份，支持 X25519 信封写入与外置主密钥）。Bot 定义通过 `${secret.名称}` 引用密钥（仅限 `llm.api_key`、`telegram.token`、`irc.token` 以及 MCP 端点的 `headers` / `env` 值），数据库与 `bot get` 仅保存引用原文，真实密钥只在发送请求或启动子进程时注入，推理上下文、日志与事件记录均不可见。
 - **远程运维控制面**：`hbot/internal/server/opsapi` 提供 `/v1/ops/*` 远程控制面（`server.ops_addr`，默认监听 `127.0.0.1:8788`，可改为其他地址）、一次性内存配对码（`hbot server pair` → `hbot ops pair`）与 Admin Token 鉴权；支持单 Bot 启停/重启、定义 push/get/delete、X25519 密文写密钥、Hook 接管、日志查看与轻状态包流式迁移。
 
 ## 仓库结构（扁平 `go.work` 六模块）
@@ -86,7 +86,7 @@ hbot/ (go.work)
 make install
 
 # 初始化与前台启动（调试用）
-hbot server init           # 初始化 ~/.hbot/config.yaml 与 bot.d/default.yaml
+hbot server init           # 初始化 ~/.hbot/config.yaml（仅含启动参数）
 hbot server start          # 直接在前台运行
 
 # 后台常驻运行（仅通过用户级系统服务托管）
@@ -101,26 +101,64 @@ hbot server service uninstall
 hbot server pair
 ```
 
-配置布局：`~/.hbot/config.yaml` 只保留底座项（`home_dir`、`server.ops_addr`，默认监听 `127.0.0.1:8788`，可改为其他地址）。每个 Bot 的定义放在 `~/.hbot/bot.d/<bot_id>.yaml`。运行时状态仍在 `~/.hbot/bots/<bot_id>/`。
+配置布局：`~/.hbot/config.yaml` 只保留启动参数（`home_dir`、`server.ops_addr`，默认监听 `127.0.0.1:8788`，可改为其他地址）。Bot 定义不再放在 `bot.d/` 文件中，而是直接持久化在各个 Bot 现有的 `~/.hbot/bots/<bot_id>/state.db` 数据库（`bot_definitions` 表）里，随状态包导入导出一起迁移，服务重启后自动从数据库加载。
 
-Bot 定义中的数字字段必须使用 YAML 数字类型（不能写成带引号的字符串），未知字段会被拒绝。
+Bot 定义中的数字字段必须使用 YAML 数字类型（不能写成带引号的字符串），未知字段和已删除的旧字段（`secret_scope`、`auth_header`）会被拒绝。
 
-某个 `bot.d` 文件损坏时，只把该 Bot 标为 failed，Server 与其他 Bot 继续运行。
+某个 Bot 的定义损坏时，只把该 Bot 标为 failed，Server 与其他 Bot 继续运行。
 
-远程管理（需已配对的 Ops Token，走 `/v1/ops/*` 鉴权；客户端配置 `~/.hbot/client.yaml` 仅保存 `ops_url` 与 `ops_token`）：
+推荐配置流程（`pair` → `secret set` → `bot push` → `bot start`；客户端配置 `~/.hbot/client.yaml` 仅保存 `ops_url` 与 `ops_token`）：
 
 ```bash
 hbot ops pair --url http://<host>:<port> --code <code>
+printf '%s' 'sk-...' | hbot ops secret set <bot_id> openai_key
+hbot ops bot push <bot_id> bot.yaml       # 校验定义与密钥引用后写入 state.db；若已在运行则热重启该 Bot
+hbot ops bot start <bot_id>               # 启动新创建的 Bot
+```
+
+Bot 定义中仅以下字段允许使用 `${secret.名称}` 引用密钥：
+
+```yaml
+id: default
+llm:
+  provider: openai
+  model: gpt-4o-mini
+  api_key: ${secret.openai_key}
+telegram:
+  enabled: false
+  token: ${secret.tg_token}
+irc:
+  enabled: false
+  token: ${secret.irc_pass}
+endpoints:
+  - id: remote_mcp
+    kind: http
+    url: http://127.0.0.1:9000/mcp
+    headers:
+      Authorization: "Bearer ${secret.mcp_http_token}"
+  - id: local_mcp
+    kind: stdio
+    command: my-mcp-server
+    env:
+      API_TOKEN: ${secret.mcp_stdio_token}
+```
+
+其他字段（如 `system_prompt`、`url`、`command`、`args` 或 `headers`/`env` 的键名）出现 `${secret.` 时 `bot push` 会直接报错。引用了不存在的密钥时 `bot push` 也会报错并列出缺失的密钥名称，不写入数据库。
+
+其他常用远程管理命令：
+
+```bash
 hbot ops status
 hbot ops logs -n 50
 hbot ops bot list
-hbot ops bot get <bot_id>                 # 打印当前定义，不含密钥值
-hbot ops bot push <bot_id> bot.yaml       # 校验后原子写入 bot.d，只热重启该 Bot
-hbot ops bot delete <bot_id>              # 停止并删除定义；保留 bots/<bot_id>/ 状态目录
+hbot ops bot get <bot_id>                 # 打印数据库中的当前定义（保留引用原文，不含密钥值）
+hbot ops bot delete <bot_id>              # 停止并删除数据库中的定义；保留 bots/<bot_id>/ 运行时状态
 hbot ops bot start|stop|restart <bot_id>
+hbot ops migrate export <bot_id> bot.tar.gz   # 导出含 state.db（含 Bot 定义）的轻状态包
+hbot ops migrate import <bot_id> bot.tar.gz   # 导入轻状态包并自动加载其中的 Bot 定义
 ```
 
-`push` 校验失败不会落盘。`delete` 只删 `bot.d/<bot_id>.yaml`。运行时状态目录默认保留，确认不再需要时可手动删除 `~/.hbot/bots/<bot_id>/`。
+`push` 校验失败不会写入数据库。`delete` 只删除数据库中的定义记录，运行时状态目录默认保留，确认不再需要时可手动删除 `~/.hbot/bots/<bot_id>/`。
 
 ## 关联项目
 

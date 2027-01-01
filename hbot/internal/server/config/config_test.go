@@ -38,83 +38,39 @@ func TestSaveDefaultAndLoad(t *testing.T) {
 		t.Fatal("expected error overwriting existing config without force")
 	}
 
+	// No bot.d directory should be created.
+	if _, err := os.Stat(filepath.Join(home, "bot.d")); !os.IsNotExist(err) {
+		t.Fatalf("expected no bot.d directory, stat=%v", err)
+	}
+
 	cfg, err := servercfg.Load(home, cfgPath)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if len(cfg.Bots) != 1 || cfg.Bots[0].ID != "default" || cfg.Bots[0].LLM.Provider != "openai" {
-		t.Fatalf("unexpected cfg: %+v", cfg)
-	}
-	if cfg.Bots[0].LLM.SecretScope != "llm" || cfg.Bots[0].Telegram.SecretScope != "telegram" {
-		t.Fatalf("unexpected secret scopes: %+v", cfg.Bots[0])
-	}
-	if cfg.Bots[0].IRC.SecretScope != "irc" {
-		t.Fatalf("unexpected irc secret scope: %+v", cfg.Bots[0].IRC)
+	if cfg.Server.OpsAddr != servercfg.DefaultOpsAddr {
+		t.Fatalf("unexpected ops_addr: %q", cfg.Server.OpsAddr)
 	}
 	if cfg.SecretDBPath() != filepath.Join(home, "data", "secret.db") {
 		t.Fatalf("unexpected SecretDBPath: %s", cfg.SecretDBPath())
-	}
-	if _, err := os.Stat(servercfg.BotConfigPath(home, "default")); err != nil {
-		t.Fatalf("expected bot.d/default.yaml: %v", err)
 	}
 	raw, err := os.ReadFile(cfgPath)
 	if err != nil {
 		t.Fatalf("read config.yaml: %v", err)
 	}
 	if strings.Contains(string(raw), "bots:") {
-		t.Fatalf("new config.yaml should not embed bots, got %s", raw)
+		t.Fatalf("config.yaml must not contain bots, got %s", raw)
 	}
 }
 
-func TestLoadIRCConfigRequiresAddrAndNick(t *testing.T) {
+func TestLoadRejectsTopLevelBots(t *testing.T) {
 	home := t.TempDir()
 	cfgPath := filepath.Join(home, servercfg.DefaultConfigFileName)
-	if err := os.WriteFile(cfgPath, []byte("home_dir: "+home+"\n"), 0o600); err != nil {
-		t.Fatalf("write config: %v", err)
-	}
-	if err := os.MkdirAll(servercfg.BotConfigDir(home), 0o700); err != nil {
+	raw := "home_dir: " + home + "\nbots:\n  - id: legacy\n"
+	if err := os.WriteFile(cfgPath, []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	botRaw := `id: default
-llm:
-  provider: openai
-  model: gpt-4o-mini
-irc:
-  enabled: true
-  nick: hbot
-`
-	if err := os.WriteFile(servercfg.BotConfigPath(home, "default"), []byte(botRaw), 0o600); err != nil {
-		t.Fatalf("write bot config: %v", err)
-	}
-	cfg, err := servercfg.Load(home, cfgPath)
-	if err != nil {
-		t.Fatalf("Load should isolate invalid bot config: %v", err)
-	}
-	if len(cfg.Bots) != 0 {
-		t.Fatalf("invalid irc bot must not load, got %+v", cfg.Bots)
-	}
-	if strings.TrimSpace(cfg.BotErrors["default"]) == "" {
-		t.Fatalf("expected bot error for irc.enabled without addr, got %+v", cfg.BotErrors)
-	}
-
-	botRaw = `id: default
-llm:
-  provider: openai
-  model: gpt-4o-mini
-irc:
-  enabled: true
-  addr: 127.0.0.1:6667
-  nick: hbot
-`
-	if err := os.WriteFile(servercfg.BotConfigPath(home, "default"), []byte(botRaw), 0o600); err != nil {
-		t.Fatalf("write bot config: %v", err)
-	}
-	cfg, err = servercfg.Load(home, cfgPath)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if !cfg.Bots[0].IRC.Enabled || cfg.Bots[0].IRC.Addr != "127.0.0.1:6667" || cfg.Bots[0].IRC.SecretScope != "irc" {
-		t.Fatalf("unexpected irc config: %+v", cfg.Bots[0].IRC)
+	if _, err := servercfg.Load(home, cfgPath); err == nil {
+		t.Fatal("expected top-level bots to be rejected")
 	}
 }
 
