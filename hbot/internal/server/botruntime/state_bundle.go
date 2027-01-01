@@ -16,7 +16,7 @@ import (
 
 // bundleTopEntries 列出轻状态包导出/导入白名单。
 //
-// `state.db` 内已包含 `bot_definitions` 表（保留 `${secret.名称}` 引用原文），
+// `state.db` 内已包含 `bot_definitions` 表（保留 `${secret.名称}` 引用原文及期望启停状态），
 // 因此导出/导入会自动携带对应 Bot 的定义。
 var bundleTopEntries = []string{"manifest.json", "state.db", "memory"}
 
@@ -42,9 +42,10 @@ func (r *Runtime) ExportBotBundle(botID string, w io.Writer) error {
 	return exportErr
 }
 
-// ImportBotBundle 从 rd 解压轻状态包到指定 Bot 目录并重载 `state.db` 中的 Bot 定义。
+// ImportBotBundle 先将 rd 解压到临时目录校验，通过后再替换目标 Bot 目录并按数据库同步内存。
 //
-// 允许向尚无定义的 botID 导入，便于跨机迁移恢复。若该 Bot 正在运行，会在解压期间停止并在完成后自动重启。
+// 允许向尚无定义的 botID 导入，便于跨机迁移恢复。导入包缺少定义或定义无效时直接报错，
+// 不替换既有状态，也不会拿旧定义重启 Bot。
 func (r *Runtime) ImportBotBundle(botID string, rd io.Reader) error {
 	if err := config.ValidateBotID(botID); err != nil {
 		return err
@@ -57,31 +58,56 @@ func (r *Runtime) ImportBotBundle(botID string, rd io.Reader) error {
 			return err
 		}
 	}
-	importErr := ImportBundleFromReader(rd, r.cfg.BotDir(botID))
-	if importErr == nil {
-		importErr = r.reloadImportedDefinition(botID)
-	}
-	if wasRunning {
-		return r.restartAfterBundleLocked(botID, importErr)
-	}
-	return importErr
-}
-
-// reloadImportedDefinition 在状态包解压后重新读取并校验 `state.db` 中的 Bot 定义。
-func (r *Runtime) reloadImportedDefinition(botID string) error {
-	bc, found, err := loadBotDefinition(r.cfg.HomeDir, botID)
+	botDir := r.cfg.BotDir(botID)
+	tmpDir, err := extractBundleToTemp(rd, filepath.Dir(botDir))
 	if err != nil {
-		r.mu.Lock()
-		r.loadErrors[botID] = err.Error()
-		r.failed[botID] = err.Error()
-		r.mu.Unlock()
 		return err
 	}
-	if found {
-		r.upsertBotConfig(bc)
-		r.clearBotFailure(botID)
+	defer func() { _ = os.RemoveAll(tmpDir) }()
+
+	if _, found, err := loadBotRecordFromPath(filepath.Join(tmpDir, botStateDBFileName), botID); err != nil {
+		return err
+	} else if !found {
+		return fmt.Errorf("botruntime: imported bundle for %q has no bot definition in state.db", botID)
+	}
+	if err := replaceBundleEntries(tmpDir, botDir); err != nil {
+		return err
+	}
+	if err := r.reloadImportedDefinition(botID); err != nil {
+		return err
+	}
+	if wasRunning {
+		return r.restartAfterBundleLocked(botID, nil)
 	}
 	return nil
+}
+
+// reloadImportedDefinition 在状态包替换后重新读取并校验 `state.db` 中的定义，严格同步内存。
+func (r *Runtime) reloadImportedDefinition(botID string) error {
+	rec, found, err := loadBotRecord(r.cfg.HomeDir, botID)
+	if err != nil {
+		r.removeBotConfig(botID)
+		r.setLoadError(botID, err)
+		return err
+	}
+	if !found {
+		r.removeBotConfig(botID)
+		r.clearBotFailure(botID)
+		return fmt.Errorf("botruntime: imported bundle for %q has no bot definition in state.db", botID)
+	}
+	r.upsertBotConfig(rec.cfg)
+	r.setDesiredState(botID, rec.desired)
+	r.clearBotFailure(botID)
+	return nil
+}
+
+// setLoadError 记录单个 Bot 的定义加载或校验失败原因。
+func (r *Runtime) setLoadError(botID string, err error) {
+	reason := err.Error()
+	r.mu.Lock()
+	r.loadErrors[botID] = reason
+	r.failed[botID] = reason
+	r.mu.Unlock()
 }
 
 // restartAfterBundleLocked 在已持有该 Bot 操作锁时，于状态包操作后重新启动 Bot。
@@ -181,33 +207,110 @@ func writeBundleFile(tw *tar.Writer, fullPath, relPath string, info fs.FileInfo)
 	return err
 }
 
-// ImportBundleFromReader 将 `.tar.gz` 轻状态包解压到 botDir。
+// ImportBundleFromReader 先将 `.tar.gz` 轻状态包解压到临时目录，校验全部条目后再替换 botDir 中的白名单项。
 //
-// 会拦截路径穿越条目并忽略不在白名单中的文件。
+// 会拦截路径穿越条目并忽略不在白名单中的文件；若中途解压失败，botDir 保持原样。
 func ImportBundleFromReader(r io.Reader, botDir string) error {
-	if err := os.MkdirAll(botDir, 0o700); err != nil {
-		return fmt.Errorf("botruntime: create bot dir: %w", err)
+	tmpDir, err := extractBundleToTemp(r, filepath.Dir(botDir))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(tmpDir) }()
+	return replaceBundleEntries(tmpDir, botDir)
+}
+
+// extractBundleToTemp 在 parentDir 下创建临时目录并解压校验白名单条目。
+//
+// 调用方负责在完成后删除返回的临时目录。
+func extractBundleToTemp(r io.Reader, parentDir string) (string, error) {
+	if err := os.MkdirAll(parentDir, 0o700); err != nil {
+		return "", fmt.Errorf("botruntime: create bundle parent dir: %w", err)
+	}
+	tmpDir, err := os.MkdirTemp(parentDir, ".import-*")
+	if err != nil {
+		return "", fmt.Errorf("botruntime: create temp import dir: %w", err)
 	}
 	gr, err := gzip.NewReader(r)
 	if err != nil {
-		return fmt.Errorf("botruntime: gzip reader: %w", err)
+		_ = os.RemoveAll(tmpDir)
+		return "", fmt.Errorf("botruntime: gzip reader: %w", err)
 	}
 	defer func() { _ = gr.Close() }()
 
 	tr := tar.NewReader(gr)
-	cleanBase := filepath.Clean(botDir)
+	cleanBase := filepath.Clean(tmpDir)
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
-			return nil
+			return tmpDir, nil
 		}
 		if err != nil {
-			return fmt.Errorf("botruntime: read tar: %w", err)
+			_ = os.RemoveAll(tmpDir)
+			return "", fmt.Errorf("botruntime: read tar: %w", err)
 		}
 		if err := extractBundleEntry(tr, hdr, cleanBase); err != nil {
-			return err
+			_ = os.RemoveAll(tmpDir)
+			return "", err
 		}
 	}
+}
+
+// replaceBundleEntries 用临时目录中已校验的白名单条目替换 botDir 内的对应项，保留 `.lock` 与事件日志。
+func replaceBundleEntries(tmpDir, botDir string) error {
+	if err := os.MkdirAll(botDir, 0o700); err != nil {
+		return fmt.Errorf("botruntime: create bot dir: %w", err)
+	}
+	for _, entry := range bundleTopEntries {
+		src := filepath.Join(tmpDir, entry)
+		info, err := os.Stat(src)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		dst := filepath.Join(botDir, entry)
+		if entry == botStateDBFileName {
+			if err := removeSQLiteSidecars(dst); err != nil {
+				return err
+			}
+		}
+		if info.IsDir() {
+			if err := replaceDir(src, dst); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := os.Rename(src, dst); err != nil {
+			return fmt.Errorf("botruntime: replace %s: %w", entry, err)
+		}
+	}
+	return nil
+}
+
+// replaceDir 通过先备份旧目录再重命名的方式替换目录，失败时尝试恢复旧目录。
+func replaceDir(src, dst string) error {
+	backup := dst + ".bak-import"
+	_ = os.RemoveAll(backup)
+	hadOld := false
+	if _, err := os.Stat(dst); err == nil {
+		if err := os.Rename(dst, backup); err != nil {
+			return fmt.Errorf("botruntime: backup %s: %w", dst, err)
+		}
+		hadOld = true
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := os.Rename(src, dst); err != nil {
+		if hadOld {
+			_ = os.Rename(backup, dst)
+		}
+		return fmt.Errorf("botruntime: replace dir %s: %w", dst, err)
+	}
+	if hadOld {
+		_ = os.RemoveAll(backup)
+	}
+	return nil
 }
 
 // extractBundleEntry 校验单个 tar 条目路径安全性与白名单后按类型解压。
@@ -227,11 +330,6 @@ func extractBundleEntry(tr *tar.Reader, hdr *tar.Header, cleanBase string) error
 	case tar.TypeDir:
 		return os.MkdirAll(dst, 0o700)
 	case tar.TypeReg:
-		if name == botStateDBFileName {
-			if err := removeSQLiteSidecars(dst); err != nil {
-				return err
-			}
-		}
 		return extractRegularFile(tr, dst)
 	default:
 		return nil

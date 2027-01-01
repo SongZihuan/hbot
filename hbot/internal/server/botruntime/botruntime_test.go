@@ -46,15 +46,36 @@ func TestBotDefinitionsReloadOnRuntimeRestart(t *testing.T) {
 	cfgPath := filepath.Join(home, "config.yaml")
 	writeTestConfig(t, cfgPath, home)
 	setTestSecret(t, home, "alpha", "openai_key", "sk-test-alpha")
+	setTestSecret(t, home, "beta", "openai_key", "sk-test-beta")
+	setTestSecret(t, home, "gamma", "openai_key", "sk-test-gamma")
 
 	rt1, err := botruntime.New(botruntime.Options{HomeDir: home, ConfigPath: cfgPath, LogWriter: io.Discard})
 	if err != nil {
 		t.Fatalf("New 1: %v", err)
 	}
-	raw := []byte("id: alpha\nsystem_prompt: persistent\nllm:\n  provider: openai\n  model: gpt-4o-mini\n  api_key: ${secret.openai_key}\n")
-	if err := rt1.PushBot("alpha", raw); err != nil {
+	for id, prompt := range map[string]string{
+		"alpha": "stay-stopped",
+		"beta":  "resume-running",
+		"gamma": "stopped-explicitly",
+	} {
+		raw := []byte("id: " + id + "\nsystem_prompt: " + prompt + "\nllm:\n  provider: openai\n  model: gpt-4o-mini\n  api_key: ${secret.openai_key}\n")
+		if err := rt1.PushBot(id, raw); err != nil {
+			_ = rt1.Close()
+			t.Fatalf("PushBot %s: %v", id, err)
+		}
+	}
+	// beta 显式启动，重启后应恢复运行；alpha 未启动、gamma 启动后又停止，重启后均应保持停止。
+	if err := rt1.StartBot("beta"); err != nil {
 		_ = rt1.Close()
-		t.Fatalf("PushBot: %v", err)
+		t.Fatalf("StartBot beta: %v", err)
+	}
+	if err := rt1.StartBot("gamma"); err != nil {
+		_ = rt1.Close()
+		t.Fatalf("StartBot gamma: %v", err)
+	}
+	if err := rt1.StopBot("gamma"); err != nil {
+		_ = rt1.Close()
+		t.Fatalf("StopBot gamma: %v", err)
 	}
 	if err := rt1.Close(); err != nil {
 		t.Fatalf("Close 1: %v", err)
@@ -69,15 +90,38 @@ func TestBotDefinitionsReloadOnRuntimeRestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetBot after restart: %v", err)
 	}
-	if got.SystemPrompt != "persistent" || got.LLM.APIKey != "${secret.openai_key}" {
+	if got.SystemPrompt != "stay-stopped" || got.LLM.APIKey != "${secret.openai_key}" {
 		t.Fatalf("unexpected reloaded bot definition: %+v", got)
 	}
 	if err := rt2.Start(context.Background()); err != nil {
 		t.Fatalf("Start 2: %v", err)
 	}
 	byID := botsByID(rt2.ListBots())
-	if byID["alpha"].State != "running" {
-		t.Fatalf("expected alpha running after restart, got %+v", byID["alpha"])
+	if byID["alpha"].State != "stopped" {
+		t.Fatalf("expected unstarted alpha to remain stopped after restart, got %+v", byID["alpha"])
+	}
+	if byID["beta"].State != "running" {
+		t.Fatalf("expected started beta to resume running after restart, got %+v", byID["beta"])
+	}
+	if byID["gamma"].State != "stopped" {
+		t.Fatalf("expected explicitly stopped gamma to remain stopped after restart, got %+v", byID["gamma"])
+	}
+}
+
+func TestGetBotReadsDirectlyFromDB(t *testing.T) {
+	rt := startTwoHealthyBots(t)
+	defer func() { _ = rt.Close() }()
+
+	home := rt.Config().HomeDir
+	updatedYAML := "id: alpha\nsystem_prompt: edited-in-db\nllm:\n  provider: openai\n  model: gpt-4o-mini\n  api_key: ${secret.openai_key}\n"
+	updateBotDefYAMLInDB(t, home, "alpha", updatedYAML)
+
+	got, err := rt.GetBot("alpha")
+	if err != nil {
+		t.Fatalf("GetBot alpha: %v", err)
+	}
+	if got.SystemPrompt != "edited-in-db" {
+		t.Fatalf("expected GetBot to read directly from state.db, got system_prompt=%q", got.SystemPrompt)
 	}
 }
 
@@ -200,6 +244,34 @@ func pushBotOffline(t *testing.T, home, cfgPath, id, body string) {
 	if err := rt.PushBot(id, []byte(body)); err != nil {
 		t.Fatalf("PushBot %s: %v", id, err)
 	}
+	// 测试中写入的预置 Bot 需要标记为期望运行，以验证服务端重启时的恢复与故障隔离行为。
+	setBotDesiredStateInDB(t, home, id, "running")
+}
+
+func setBotDesiredStateInDB(t *testing.T, home, id, state string) {
+	t.Helper()
+	path := filepath.Join(home, "bots", id, "state.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.Exec(`UPDATE bot_definitions SET desired_state = ? WHERE id = ?`, state, id); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func updateBotDefYAMLInDB(t *testing.T, home, id, rawYAML string) {
+	t.Helper()
+	path := filepath.Join(home, "bots", id, "state.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.Exec(`UPDATE bot_definitions SET definition_yaml = ? WHERE id = ?`, rawYAML, id); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func writeRawBotDefDB(t *testing.T, home, id, rawYAML string) {
@@ -216,11 +288,12 @@ func writeRawBotDefDB(t *testing.T, home, id, rawYAML string) {
 	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS bot_definitions (
 		id TEXT PRIMARY KEY,
 		definition_yaml TEXT NOT NULL,
+		desired_state TEXT NOT NULL DEFAULT 'stopped',
 		updated_at TEXT NOT NULL
 	)`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO bot_definitions(id, definition_yaml, updated_at) VALUES(?, ?, '2026-01-01T00:00:00Z')`, id, rawYAML); err != nil {
+	if _, err := db.Exec(`INSERT INTO bot_definitions(id, definition_yaml, desired_state, updated_at) VALUES(?, ?, 'running', '2026-01-01T00:00:00Z')`, id, rawYAML); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -1,15 +1,14 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 
-	"github.com/knadh/koanf/parsers/yaml"
-	"github.com/knadh/koanf/providers/file"
-	"github.com/knadh/koanf/v2"
 	yamlv3 "gopkg.in/yaml.v3"
 )
 
@@ -53,7 +52,7 @@ func Init(homeOverride, configOverride string, mode SaveMode) (string, error) {
 // ServerConfig 保存守护进程级别的启动参数（如 Ops 控制面监听地址）。
 type ServerConfig struct {
 	// OpsAddr 指定 `/v1/ops/*` 远程控制面监听地址；默认监听 `127.0.0.1:8788`，可改为其他地址。
-	OpsAddr string `koanf:"ops_addr" yaml:"ops_addr"`
+	OpsAddr string `yaml:"ops_addr"`
 }
 
 // Config 是存储在 `~/.hbot/config.yaml` 的宿主底座启动配置。
@@ -61,9 +60,9 @@ type ServerConfig struct {
 // 该文件只保留启动参数，不再包含或加载任何 Bot 定义；Bot 定义由服务端存入数据库 `state.db`。
 type Config struct {
 	// HomeDir 是宿主状态与配置所在的根目录路径。
-	HomeDir string `koanf:"home_dir" yaml:"home_dir"`
+	HomeDir string `yaml:"home_dir"`
 	// Server 保存守护进程级控制面启动选项。
-	Server ServerConfig `koanf:"server" yaml:"server"`
+	Server ServerConfig `yaml:"server"`
 }
 
 // DefaultHomeDir 解析宿主根目录，优先读取 [EnvHomeDir]，否则回退到 `~/.hbot`。
@@ -142,24 +141,29 @@ func SaveDefault(homeDir, configPath string, mode SaveMode) error {
 	return nil
 }
 
-// Load 使用 koanf 加载并校验底座 `config.yaml`。
+// Load 使用 `yaml.v3` 严格模式加载并校验底座 `config.yaml`。
 //
-// 若 `config.yaml` 仍包含已移除的顶层 `bots` 字段，直接返回错误。
+// 未知字段（包括已移除的顶层 `bots` 字段）以及多文档 YAML 会直接返回错误。
 func Load(homeOverride, configOverride string) (*Config, error) {
 	homeDir, configPath, err := ResolvePaths(homeOverride, configOverride)
 	if err != nil {
 		return nil, err
 	}
-	k := koanf.New(".")
-	if err := k.Load(file.Provider(configPath), yaml.Parser()); err != nil {
+	raw, err := os.ReadFile(configPath)
+	if err != nil {
 		return nil, fmt.Errorf("config: load %s: %w", configPath, err)
 	}
-	if k.Exists("bots") {
-		return nil, fmt.Errorf("config: %s: top-level \"bots\" is no longer supported; push bot definitions via ops API into state.db", configPath)
-	}
 	var cfg Config
-	if err := k.Unmarshal("", &cfg); err != nil {
-		return nil, fmt.Errorf("config: unmarshal %s: %w", configPath, err)
+	if len(bytes.TrimSpace(raw)) > 0 {
+		dec := yamlv3.NewDecoder(bytes.NewReader(raw))
+		dec.KnownFields(true)
+		if err := dec.Decode(&cfg); err != nil {
+			return nil, fmt.Errorf("config: unmarshal %s: %w", configPath, err)
+		}
+		var extra any
+		if err := dec.Decode(&extra); err != io.EOF {
+			return nil, fmt.Errorf("config: %s must contain a single YAML document", configPath)
+		}
 	}
 	if strings.TrimSpace(homeOverride) != "" || strings.TrimSpace(cfg.HomeDir) == "" {
 		cfg.HomeDir = homeDir
@@ -185,11 +189,6 @@ func (c *Config) Validate() error {
 // BotDir 返回指定 botID 的轻状态包运行目录。
 func (c *Config) BotDir(botID string) string {
 	return filepath.Join(c.HomeDir, "bots", botID)
-}
-
-// BotStateDBPath 返回指定 botID 的 SQLite 数据库 `state.db` 路径。
-func (c *Config) BotStateDBPath(botID string) string {
-	return filepath.Join(c.BotDir(botID), "state.db")
 }
 
 // KeysDir 返回存放主密钥与 X25519 私钥的目录路径。

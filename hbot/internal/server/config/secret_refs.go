@@ -25,14 +25,21 @@ func ExtractSecretRefs(bc BotConfig) ([]string, error) {
 		return nil, err
 	}
 	seen := make(map[string]struct{})
-	if err := collectFieldRefs("llm.api_key", bc.LLM.APIKey, seen); err != nil {
-		return nil, err
-	}
-	if err := collectFieldRefs("telegram.token", bc.Telegram.Token, seen); err != nil {
-		return nil, err
-	}
-	if err := collectFieldRefs("irc.token", bc.IRC.Token, seen); err != nil {
-		return nil, err
+	for _, req := range []struct {
+		field string
+		value string
+	}{
+		{"llm.api_key", bc.LLM.APIKey},
+		{"telegram.token", bc.Telegram.Token},
+		{"irc.token", bc.IRC.Token},
+	} {
+		name, err := requireSecretRef(req.field, req.value)
+		if err != nil {
+			return nil, err
+		}
+		if name != "" {
+			seen[name] = struct{}{}
+		}
 	}
 	for _, ep := range bc.Endpoints {
 		if err := collectMapRefs(fmt.Sprintf("endpoints[%s].headers", ep.ID), ep.Headers, seen); err != nil {
@@ -48,6 +55,25 @@ func ExtractSecretRefs(bc BotConfig) ([]string, error) {
 	}
 	sort.Strings(names)
 	return names, nil
+}
+
+// requireSecretRef 要求非空的敏感凭据字段必须是单个 `${secret.名称}` 引用，拒绝明文或混合文本。
+func requireSecretRef(field, value string) (string, error) {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return "", nil
+	}
+	if !strings.HasPrefix(trimmed, secretRefPrefix) {
+		return "", fmt.Errorf("config: %s must be a ${secret.name} reference", field)
+	}
+	name, after, err := parseSecretRefAt(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("config: %s: %w", field, err)
+	}
+	if after != "" {
+		return "", fmt.Errorf("config: %s must be a single ${secret.name} reference", field)
+	}
+	return name, nil
 }
 
 // ResolveSecretTemplate 在单次从左到右扫描中把 tmpl 内的 `${secret.名称}` 替换为 lookup 返回的真实值。

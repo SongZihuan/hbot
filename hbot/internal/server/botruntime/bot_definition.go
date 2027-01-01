@@ -7,9 +7,21 @@ import (
 	"github.com/SongZihuan/hbot/hbot/internal/server/config"
 )
 
-// GetBot 返回当前生效的 Bot 定义。定义里仅保留 `${secret.名称}` 引用原文，不含密钥值。
+// GetBot 直接从对应 Bot 的 `state.db` 读取并返回 Bot 定义。定义里仅保留 `${secret.名称}` 引用原文，不含密钥值。
 func (r *Runtime) GetBot(id string) (config.BotConfig, error) {
-	return r.lookupBotConfig(id)
+	if err := config.ValidateBotID(id); err != nil {
+		return config.BotConfig{}, err
+	}
+	unlock := r.lockBotOp(id)
+	defer unlock()
+	rec, found, err := loadBotRecord(r.cfg.HomeDir, id)
+	if err != nil {
+		return config.BotConfig{}, err
+	}
+	if !found {
+		return config.BotConfig{}, fmt.Errorf("botruntime: unknown bot %q", id)
+	}
+	return rec.cfg, nil
 }
 
 // PushBot 校验 Bot 定义与所有 `${secret.名称}` 引用后写入 `state.db`；若该 Bot 正在运行则热重启它。
@@ -98,18 +110,31 @@ func (r *Runtime) botConfigured(id string) bool {
 	return hasBotDefinition(r.cfg.HomeDir, id)
 }
 
-// upsertBotConfig 把校验通过的定义写入内存，供后续启停与 get 使用。
+// upsertBotConfig 把校验通过的定义写入内存，供后续启停与列表展示使用。
+//
+// 仅在内存尚无该 Bot 的期望状态记录时默认设为 [desiredStateStopped]，以与数据库写入行为一致。
 func (r *Runtime) upsertBotConfig(bc config.BotConfig) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.botCfgs[bc.ID] = bc
+	if _, ok := r.desired[bc.ID]; !ok {
+		r.desired[bc.ID] = desiredStateStopped
+	}
 	delete(r.loadErrors, bc.ID)
 }
 
-// removeBotConfig 从内存配置中去掉指定 Bot，不影响其他 Bot。
+// setDesiredState 更新内存中记录的用户期望启停状态。
+func (r *Runtime) setDesiredState(id string, state desiredState) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.desired[id] = state
+}
+
+// removeBotConfig 从内存配置与期望状态映射中去掉指定 Bot，不影响其他 Bot。
 func (r *Runtime) removeBotConfig(id string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	delete(r.botCfgs, id)
+	delete(r.desired, id)
 	delete(r.loadErrors, id)
 }

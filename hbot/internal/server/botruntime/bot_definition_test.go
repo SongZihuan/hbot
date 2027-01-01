@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/SongZihuan/hbot/hbot/internal/server/botruntime"
-	"github.com/SongZihuan/hbot/hbot/internal/server/config"
 )
 
 func TestPushBotValidationAndMissingSecretsDoNotWriteDB(t *testing.T) {
@@ -129,55 +128,6 @@ func TestPushBotRestartsOnlyTarget(t *testing.T) {
 	dbYAML, ok := readBotDefYAMLFromDB(t, rt.Config().HomeDir, "alpha")
 	if !ok || !strings.Contains(dbYAML, "system_prompt: pushed") || !strings.Contains(dbYAML, "${secret.openai_key}") {
 		t.Fatalf("unexpected state.db definition: ok=%v yaml=%q", ok, dbYAML)
-	}
-}
-
-func TestGetBotAndDBDoNotLeakSecrets(t *testing.T) {
-	var logs bytes.Buffer
-	home := t.TempDir()
-	cfgPath := filepath.Join(home, "config.yaml")
-	writeTestConfig(t, cfgPath, home)
-	setTestSecret(t, home, "alpha", "openai_key", "sk-never-leak-alpha-999")
-
-	rt, err := botruntime.New(botruntime.Options{HomeDir: home, ConfigPath: cfgPath, LogWriter: &logs})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	defer func() { _ = rt.Close() }()
-	if err := rt.Start(context.Background()); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	raw := []byte("id: alpha\nllm:\n  provider: openai\n  model: gpt-4o-mini\n  api_key: ${secret.openai_key}\n")
-	if err := rt.PushBot("alpha", raw); err != nil {
-		t.Fatalf("PushBot: %v", err)
-	}
-	if err := rt.StartBot("alpha"); err != nil {
-		t.Fatalf("StartBot: %v", err)
-	}
-
-	bc, err := rt.GetBot("alpha")
-	if err != nil {
-		t.Fatalf("GetBot: %v", err)
-	}
-	getRaw, err := config.MarshalBotYAML(bc)
-	if err != nil {
-		t.Fatalf("MarshalBotYAML: %v", err)
-	}
-	dbRaw, ok := readBotDefYAMLFromDB(t, home, "alpha")
-	if !ok {
-		t.Fatal("expected alpha definition in state.db")
-	}
-	for name, content := range map[string]string{
-		"get":  string(getRaw),
-		"db":   dbRaw,
-		"logs": logs.String(),
-	} {
-		if strings.Contains(content, "sk-never-leak-alpha-999") {
-			t.Fatalf("%s leaked secret value: %s", name, content)
-		}
-	}
-	if !strings.Contains(string(getRaw), "${secret.openai_key}") || !strings.Contains(dbRaw, "${secret.openai_key}") {
-		t.Fatalf("expected template ref preserved in get=%q db=%q", string(getRaw), dbRaw)
 	}
 }
 

@@ -120,7 +120,7 @@ func (r *Runtime) closeAllBots() error {
 	return nil
 }
 
-// StartBot 用最新密钥装配并启动单个已配置 Bot。
+// StartBot 记录期望状态为运行，并用最新密钥装配和启动单个已配置 Bot。
 //
 // 初始化或启动失败时把该 Bot 标为 failed 并返回错误，不影响其他 Bot。
 func (r *Runtime) StartBot(id string) error {
@@ -130,6 +130,10 @@ func (r *Runtime) StartBot(id string) error {
 	if err != nil {
 		return err
 	}
+	if err := setBotDesiredState(r.cfg.HomeDir, bc.ID, desiredStateRunning); err != nil {
+		return err
+	}
+	r.setDesiredState(bc.ID, desiredStateRunning)
 	return r.startBotLocked(bc)
 }
 
@@ -161,17 +165,21 @@ func (r *Runtime) startBotLocked(bc config.BotConfig) error {
 	return nil
 }
 
-// StopBot 停止单个 Bot 实例，不影响同宿主下的其他 Bot。
+// StopBot 记录期望状态为停止并停止单个 Bot 实例，不影响同宿主下的其他 Bot。
 func (r *Runtime) StopBot(id string) error {
 	unlock := r.lockBotOp(id)
 	defer unlock()
 	if _, err := r.lookupBotConfig(id); err != nil {
 		return err
 	}
+	if err := setBotDesiredState(r.cfg.HomeDir, id, desiredStateStopped); err != nil {
+		return err
+	}
+	r.setDesiredState(id, desiredStateStopped)
 	return r.stopActiveBot(id)
 }
 
-// RestartBot 停止指定 Bot，按当前配置和最新密钥重建并启动。
+// RestartBot 停止指定 Bot，按当前配置和最新密钥重建并启动，同时记录期望状态为运行。
 //
 // 不影响服务端、Ops 控制面或其他 Bot。停止阶段的错误会记日志；重建失败时
 // 由 [Runtime.startBotLocked] 把该 Bot 标为 failed 并返回原因。
@@ -182,6 +190,10 @@ func (r *Runtime) RestartBot(id string) error {
 	if err != nil {
 		return err
 	}
+	if err := setBotDesiredState(r.cfg.HomeDir, bc.ID, desiredStateRunning); err != nil {
+		return err
+	}
+	r.setDesiredState(bc.ID, desiredStateRunning)
 	if stopErr := r.stopActiveBot(id); stopErr != nil {
 		r.logger.Warn("botruntime: bot stop before rebuild returned error", "bot_id", id, "err", stopErr)
 	}

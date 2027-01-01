@@ -33,7 +33,7 @@ type Runtime struct {
 	// logger 是运行时共用的结构化日志器。
 	logger *slog.Logger
 
-	// mu 保护 active、botCfgs、loadErrors、failed、runCtx、started 与 closed 字段。
+	// mu 保护 active、botCfgs、desired、loadErrors、failed、runCtx、started 与 closed 字段。
 	mu sync.Mutex
 	// lifeMu 由 [Runtime.Close] 独占，单 Bot 操作共享读锁，防止停机与启停交错。
 	lifeMu sync.RWMutex
@@ -45,6 +45,8 @@ type Runtime struct {
 	active map[string]*activeBot
 	// botCfgs 保存当前从 `state.db` 加载或新 push 的 Bot 定义，键为 bot_id。
 	botCfgs map[string]config.BotConfig
+	// desired 保存每个 Bot 在数据库中记录的用户期望启停状态，键为 bot_id。
+	desired map[string]desiredState
 	// loadErrors 记录启动扫描或导入时单个 Bot 定义损坏的原因，键为 bot_id。
 	loadErrors map[string]string
 	// failed 记录加载或启动失败的 bot_id 及其原因，成功启动后移除。
@@ -85,14 +87,16 @@ func New(opts Options) (*Runtime, error) {
 		logOut = os.Stderr
 	}
 	logger := slog.New(slog.NewTextHandler(logOut, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	defs, loadErrs, err := scanBotDefinitions(cfg.HomeDir)
+	recs, loadErrs, err := scanBotDefinitions(cfg.HomeDir)
 	if err != nil {
 		_ = secrets.Close()
 		return nil, err
 	}
-	botCfgs := make(map[string]config.BotConfig, len(defs))
-	for _, bc := range defs {
-		botCfgs[bc.ID] = bc
+	botCfgs := make(map[string]config.BotConfig, len(recs))
+	desired := make(map[string]desiredState, len(recs))
+	for _, rec := range recs {
+		botCfgs[rec.cfg.ID] = rec.cfg
+		desired[rec.cfg.ID] = rec.desired
 	}
 	failed := make(map[string]string, len(loadErrs))
 	for id, reason := range loadErrs {
@@ -105,16 +109,17 @@ func New(opts Options) (*Runtime, error) {
 		logger:     logger,
 		active:     make(map[string]*activeBot),
 		botCfgs:    botCfgs,
+		desired:    desired,
 		loadErrors: loadErrs,
 		botMu:      make(map[string]*sync.Mutex),
 		failed:     failed,
 	}, nil
 }
 
-// Start 逐个初始化并启动数据库中的 Bot。
+// Start 逐个初始化并启动数据库中期望状态为 [desiredStateRunning] 的 Bot。
 //
 // 单个 Bot 失败时只标记该 Bot 为 failed 并记录原因，Start 仍返回 nil，
-// 以便服务端与 Ops 控制面继续运行。定义列表为空时直接成功。
+// 以便服务端与 Ops 控制面继续运行。期望状态为 stopped 的 Bot 保持停止。
 func (r *Runtime) Start(ctx context.Context) error {
 	r.mu.Lock()
 	if r.started || r.closed {
@@ -125,7 +130,9 @@ func (r *Runtime) Start(ctx context.Context) error {
 	r.runCtx = ctx
 	ids := make([]string, 0, len(r.botCfgs))
 	for id := range r.botCfgs {
-		ids = append(ids, id)
+		if r.desired[id] == desiredStateRunning {
+			ids = append(ids, id)
+		}
 	}
 	sort.Strings(ids)
 	r.mu.Unlock()

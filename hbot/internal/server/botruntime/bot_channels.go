@@ -2,6 +2,7 @@ package botruntime
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/SongZihuan/hbot/botcore"
@@ -17,17 +18,6 @@ func (r *Runtime) buildEndpoints(bc config.BotConfig) ([]botcore.Option, error) 
 	resolve := newSecretResolver(r.secrets, bc.ID)
 	opts := make([]botcore.Option, 0, len(bc.Endpoints))
 	for _, ep := range bc.Endpoints {
-		if ep.Kind == "stdio" && len(ep.Env) > 0 {
-			bridge := &stdioEnvBridge{
-				id:      ep.ID,
-				command: ep.Command,
-				args:    append([]string(nil), ep.Args...),
-				env:     cloneStringMap(ep.Env),
-				resolve: resolve,
-			}
-			opts = append(opts, botcore.WithEmbeddedMCP(ep.ID, bridge))
-			continue
-		}
 		epCfg := botcore.EndpointConfig{
 			ID:      ep.ID,
 			Kind:    botcore.EndpointKind(ep.Kind),
@@ -35,9 +25,17 @@ func (r *Runtime) buildEndpoints(bc config.BotConfig) ([]botcore.Option, error) 
 			Command: ep.Command,
 			Args:    append([]string(nil), ep.Args...),
 		}
+		if ep.Kind == "stdio" && len(ep.Env) > 0 {
+			epCfg.EnvFunc = buildEnvFunc(ep.ID, maps.Clone(ep.Env), resolve)
+		}
 		if ep.Kind == "http" && len(ep.Headers) > 0 {
+			origin, err := parseURLOrigin(ep.URL)
+			if err != nil {
+				return nil, fmt.Errorf("botruntime: bot %q endpoint %q url: %w", bc.ID, ep.ID, err)
+			}
 			epCfg.AuthInjector = &headerMapInjector{
-				headers: cloneStringMap(ep.Headers),
+				origin:  origin,
+				headers: maps.Clone(ep.Headers),
 				resolve: resolve,
 			}
 		}

@@ -1,8 +1,10 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,7 +51,7 @@ func ResolvePath(explicit string) (string, error) {
 	return filepath.Join(home, ".hbot", DefaultFileName), nil
 }
 
-// Load 读取 path 指向的客户端配置；文件不存在时返回空的 [Config]。
+// Load 使用严格模式（KnownFields）读取 path 指向的客户端配置；文件不存在时返回空的 [Config]。
 func Load(path string) (Config, error) {
 	raw, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -62,8 +64,14 @@ func Load(path string) (Config, error) {
 	if len(strings.TrimSpace(string(raw))) == 0 {
 		return cfg, nil
 	}
-	if err := yaml.Unmarshal(raw, &cfg); err != nil {
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	dec.KnownFields(true)
+	if err := dec.Decode(&cfg); err != nil {
 		return Config{}, fmt.Errorf("client/config: parse %s: %w", path, err)
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return Config{}, fmt.Errorf("client/config: %s must contain a single YAML document", path)
 	}
 	return cfg, nil
 }

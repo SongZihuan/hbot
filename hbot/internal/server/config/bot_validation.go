@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 )
@@ -70,7 +71,7 @@ func validateIRC(botID string, irc *IRCConfig) error {
 	return nil
 }
 
-// validateEndpoints 逐项校验外部 MCP 端点的 ID、类型与必要地址/命令。
+// validateEndpoints 逐项校验外部 MCP 端点的 ID、类型、传输专属字段与必要地址/命令。
 func validateEndpoints(botID string, endpoints []EndpointConfig) error {
 	for j := range endpoints {
 		ep := &endpoints[j]
@@ -78,17 +79,50 @@ func validateEndpoints(botID string, endpoints []EndpointConfig) error {
 		if ep.ID == "" {
 			return fmt.Errorf("config: bots[%s].endpoints[%d].id is required", botID, j)
 		}
-		switch ep.Kind {
-		case "http":
-			if strings.TrimSpace(ep.URL) == "" {
-				return fmt.Errorf("config: bots[%s].endpoints[%s].url is required", botID, ep.ID)
-			}
-		case "stdio":
-			if strings.TrimSpace(ep.Command) == "" {
-				return fmt.Errorf("config: bots[%s].endpoints[%s].command is required", botID, ep.ID)
-			}
-		default:
-			return fmt.Errorf("config: bots[%s].endpoints[%s].kind must be http or stdio", botID, ep.ID)
+		if err := validateEndpoint(botID, ep); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateEndpoint 校验单个 MCP 端点：http 禁止 env，stdio 禁止 headers 且 env 键名不能为空或含 `=`。
+func validateEndpoint(botID string, ep *EndpointConfig) error {
+	switch ep.Kind {
+	case "http":
+		if strings.TrimSpace(ep.URL) == "" {
+			return fmt.Errorf("config: bots[%s].endpoints[%s].url is required", botID, ep.ID)
+		}
+		if len(ep.Env) > 0 {
+			return fmt.Errorf("config: bots[%s].endpoints[%s].env is not allowed on http endpoint", botID, ep.ID)
+		}
+		return nil
+	case "stdio":
+		if strings.TrimSpace(ep.Command) == "" {
+			return fmt.Errorf("config: bots[%s].endpoints[%s].command is required", botID, ep.ID)
+		}
+		if len(ep.Headers) > 0 {
+			return fmt.Errorf("config: bots[%s].endpoints[%s].headers is not allowed on stdio endpoint", botID, ep.ID)
+		}
+		return validateEnvKeys(botID, ep.ID, ep.Env)
+	default:
+		return fmt.Errorf("config: bots[%s].endpoints[%s].kind must be http or stdio", botID, ep.ID)
+	}
+}
+
+// validateEnvKeys 检查 stdio 端点的环境变量键名非空且不含 `=`。
+func validateEnvKeys(botID, epID string, env map[string]string) error {
+	if len(env) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if strings.TrimSpace(k) == "" || strings.Contains(k, "=") {
+			return fmt.Errorf("config: bots[%s].endpoints[%s].env key %q is invalid", botID, epID, k)
 		}
 	}
 	return nil

@@ -47,3 +47,30 @@ func TestSaveLoadAndResolvePriority(t *testing.T) {
 		t.Fatalf("flag priority mismatch: url=%q tok=%q err=%v", resolved.URL, resolved.Token, err)
 	}
 }
+
+func TestLoadRejectsUnknownFieldsAndMultiDoc(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+	}{
+		{
+			name: "unknown field",
+			raw:  "ops_url: https://ops.example\nextra_field: bad\n",
+		},
+		{
+			name: "multiple yaml documents",
+			raw:  "ops_url: https://ops.example\n---\nops_url: https://other.example\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "client.yaml")
+			if err := os.WriteFile(path, []byte(tc.raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := clientcfg.Load(path); err == nil {
+				t.Fatalf("expected %s to be rejected", tc.name)
+			}
+		})
+	}
+}
