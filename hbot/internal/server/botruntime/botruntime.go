@@ -81,8 +81,6 @@ type Runtime struct {
 	closed bool
 	// closedCh 在 [Runtime.Close] 开始时关闭，用于唤醒等待启动结果的调用方。
 	closedCh chan struct{}
-	// serveBot 可选测试注入钩子；为 nil 时调用默认的 [Runtime.serveBotInstance]。
-	serveBot func(ctx context.Context, bc config.BotConfig, onReady func()) error
 }
 
 // OpenSecretStore 加载或生成密钥文件并打开 `<homeDir>/data/secret.db`。

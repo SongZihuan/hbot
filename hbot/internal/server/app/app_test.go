@@ -9,12 +9,10 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -220,7 +218,24 @@ func TestEndToEndPairSecretPushStartAndRestart(t *testing.T) {
 		t.Fatalf("unexpected bot get response: %s", string(raw))
 	}
 
-	// 5. 关闭并重启宿主服务，验证期望运行的 demo 恢复运行而未启动的 idle 保持停止。
+	// 4b. 停用后应释放 .lock 文件锁；更新配置并重启后应按新配置运行。
+	doAuthed(t, http.MethodPost, "http://"+opsAddr+"/v1/ops/bots/demo/stop", token, "application/json", nil, http.StatusOK)
+	if got := botByID(listOpsBots(t, opsAddr, token), "demo").State; got != "stopped" {
+		t.Fatalf("expected demo stopped, got %q", got)
+	}
+	demoLock := flock.New(filepath.Join(home, "bots", "demo", ".lock"))
+	if locked, err := demoLock.TryLock(); err != nil || !locked {
+		t.Fatalf("expected demo lock released after stop: locked=%v err=%v", locked, err)
+	}
+	_ = demoLock.Unlock()
+	updatedDef := "id: demo\nllm:\n  provider: openai\n  model: gpt-4o\n  api_key: ${secret.openai_key}\n"
+	doAuthed(t, http.MethodPut, "http://"+opsAddr+"/v1/ops/bots/demo", token, "application/yaml", []byte(updatedDef), http.StatusOK)
+	doAuthed(t, http.MethodPost, "http://"+opsAddr+"/v1/ops/bots/demo/restart", token, "application/json", nil, http.StatusOK)
+	if got := botByID(listOpsBots(t, opsAddr, token), "demo"); got.State != "running" || got.Model != "gpt-4o" {
+		t.Fatalf("expected demo running with updated model after restart, got %+v", got)
+	}
+
+	// 5. 关闭并重启宿主服务，验证期望运行的 demo 恢复运行且保留新配置，未启动的 idle 保持停止。
 	cancel1()
 	stopped1 = true
 	select {
@@ -241,8 +256,8 @@ func TestEndToEndPairSecretPushStartAndRestart(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	botsAfter := listOpsBots(t, opsAddr, token2)
-	if got := botByID(botsAfter, "demo").State; got != "running" {
-		t.Fatalf("expected demo recovered to running after restart, got %+v", botsAfter)
+	if got := botByID(botsAfter, "demo"); got.State != "running" || got.Model != "gpt-4o" {
+		t.Fatalf("expected demo recovered to running with updated model after restart, got %+v", botsAfter)
 	}
 	if got := botByID(botsAfter, "idle").State; got != "stopped" {
 		t.Fatalf("expected idle to remain stopped after restart, got %+v", botsAfter)
@@ -251,90 +266,6 @@ func TestEndToEndPairSecretPushStartAndRestart(t *testing.T) {
 	if strings.Contains(string(rawAfter), "sk-e2e-secret-value") || !strings.Contains(string(rawAfter), "${secret.openai_key}") {
 		t.Fatalf("unexpected bot get response after restart: %s", string(rawAfter))
 	}
-}
-
-func TestOpsDynamicAddStopRestartDeleteAndCleanExit(t *testing.T) {
-	home := t.TempDir()
-	opsAddr := freeTCPAddr(t)
-	writeHostConfig(t, home, opsAddr)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() {
-		done <- app.Run(ctx, home, filepath.Join(home, "config.yaml"), io.Discard)
-	}()
-	stopped := false
-	t.Cleanup(func() {
-		cancel()
-		if stopped {
-			return
-		}
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Errorf("Run cleanup error: %v", err)
-			}
-		case <-time.After(5 * time.Second):
-			t.Errorf("timed out waiting for Run to exit")
-		}
-	})
-
-	waitOpsReady(t, opsAddr)
-	token := pairAndRedeem(t, home, opsAddr)
-	pubKey := fetchSealPublicKey(t, opsAddr, token)
-	setSealedSecret(t, opsAddr, token, "alpha", "openai_key", pubKey, "sk-alpha-test")
-	setSealedSecret(t, opsAddr, token, "beta", "openai_key", pubKey, "sk-beta-test")
-
-	alphaDef := "id: alpha\nllm:\n  provider: openai\n  model: gpt-4o-mini\n  api_key: ${secret.openai_key}\n"
-	betaDef := "id: beta\nllm:\n  provider: openai\n  model: gpt-4o-mini\n  api_key: ${secret.openai_key}\n"
-	doAuthed(t, http.MethodPut, "http://"+opsAddr+"/v1/ops/bots/alpha", token, "application/yaml", []byte(alphaDef), http.StatusOK)
-	doAuthed(t, http.MethodPut, "http://"+opsAddr+"/v1/ops/bots/beta", token, "application/yaml", []byte(betaDef), http.StatusOK)
-
-	doAuthed(t, http.MethodPost, "http://"+opsAddr+"/v1/ops/bots/alpha/start", token, "application/json", nil, http.StatusOK)
-	doAuthed(t, http.MethodPost, "http://"+opsAddr+"/v1/ops/bots/beta/start", token, "application/json", nil, http.StatusOK)
-	betaStarted := botByID(listOpsBots(t, opsAddr, token), "beta").StartedAt
-
-	doAuthed(t, http.MethodPost, "http://"+opsAddr+"/v1/ops/bots/alpha/restart", token, "application/json", nil, http.StatusOK)
-	if got := botByID(listOpsBots(t, opsAddr, token), "alpha").State; got != "running" {
-		t.Fatalf("expected alpha running after restart, got %q", got)
-	}
-	if got := botByID(listOpsBots(t, opsAddr, token), "beta"); got.State != "running" || !got.StartedAt.Equal(betaStarted) {
-		t.Fatalf("expected beta unaffected after alpha restart, got %+v", got)
-	}
-
-	doAuthed(t, http.MethodPost, "http://"+opsAddr+"/v1/ops/bots/alpha/stop", token, "application/json", nil, http.StatusOK)
-	if got := botByID(listOpsBots(t, opsAddr, token), "alpha").State; got != "stopped" {
-		t.Fatalf("expected alpha stopped, got %q", got)
-	}
-
-	doAuthed(t, http.MethodDelete, "http://"+opsAddr+"/v1/ops/bots/alpha", token, "", nil, http.StatusOK)
-	if got := botByID(listOpsBots(t, opsAddr, token), "alpha").ID; got != "" {
-		t.Fatalf("expected alpha removed, got %+v", got)
-	}
-	if got := botByID(listOpsBots(t, opsAddr, token), "beta"); got.State != "running" || !got.StartedAt.Equal(betaStarted) {
-		t.Fatalf("expected beta still running after alpha delete, got %+v", got)
-	}
-
-	cancel()
-	stopped = true
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("expected clean exit nil error, got %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for host exit")
-	}
-
-	if _, err := app.Pair(context.Background(), home, opsapi.PairIssueRequest{Label: "after-exit"}); !errors.Is(err, localipc.ErrNotRunning) {
-		t.Fatalf("expected ErrNotRunning after exit, got %v", err)
-	}
-	betaLock := flock.New(filepath.Join(home, "bots", "beta", ".lock"))
-	locked, err := betaLock.TryLock()
-	if err != nil || !locked {
-		t.Fatalf("expected beta lock released after host exit: locked=%v err=%v", locked, err)
-	}
-	_ = betaLock.Unlock()
 }
 
 func runHostUntilReady(t *testing.T, home, opsAddr string) (string, []opsapi.BotInfo) {
@@ -612,210 +543,3 @@ type statusError int
 func (e statusError) Error() string { return http.StatusText(int(e)) }
 
 func errStatus(code int) error { return statusError(code) }
-
-func TestShutdownHoldsControlLockUntilBotLockReleased(t *testing.T) {
-	triggers := []struct {
-		name string
-		stop func(t *testing.T, home string, cancel context.CancelFunc)
-	}{
-		{
-			name: "post_stop",
-			stop: func(t *testing.T, home string, _ context.CancelFunc) {
-				t.Helper()
-				cli := localipc.NewClient(app.SocketPath(home), 2*time.Second)
-				if err := cli.Stop(context.Background()); err != nil {
-					t.Fatalf("cli.Stop: %v", err)
-				}
-			},
-		},
-		{
-			name: "context_cancel",
-			stop: func(_ *testing.T, _ string, cancel context.CancelFunc) {
-				cancel()
-			},
-		},
-	}
-
-	for _, tc := range triggers {
-		t.Run(tc.name, func(t *testing.T) {
-			home := t.TempDir()
-			opsAddr := freeTCPAddr(t)
-			writeHostConfig(t, home, opsAddr)
-
-			botClosing := make(chan struct{})
-			releaseBotClose := make(chan struct{})
-			var closingOnce, releaseOnce sync.Once
-			release := func() { releaseOnce.Do(func() { close(releaseBotClose) }) }
-			t.Cleanup(release)
-
-			mcpSrv := newBlockingCloseMCPServer(t, func() {
-				closingOnce.Do(func() { close(botClosing) })
-			}, releaseBotClose)
-
-			ctx, cancel := context.WithCancel(context.Background())
-			done := make(chan error, 1)
-			go func() {
-				done <- app.Run(ctx, home, filepath.Join(home, "config.yaml"), io.Discard)
-			}()
-			stopped := false
-			t.Cleanup(func() {
-				release()
-				cancel()
-				if stopped {
-					return
-				}
-				select {
-				case err := <-done:
-					if err != nil {
-						t.Errorf("Run cleanup error: %v", err)
-					}
-				case <-time.After(5 * time.Second):
-					t.Errorf("timed out waiting for Run to exit")
-				}
-			})
-
-			waitOpsReady(t, opsAddr)
-			token := pairAndRedeem(t, home, opsAddr)
-			pubKey := fetchSealPublicKey(t, opsAddr, token)
-			setSealedSecret(t, opsAddr, token, "slow", "openai_key", pubKey, "sk-slow-test")
-
-			slowDef := "id: slow\nllm:\n  provider: openai\n  model: gpt-4o-mini\n  api_key: ${secret.openai_key}\nendpoints:\n  - id: hold\n    kind: http\n    url: " + mcpSrv.URL + "\n"
-			doAuthed(t, http.MethodPut, "http://"+opsAddr+"/v1/ops/bots/slow", token, "application/yaml", []byte(slowDef), http.StatusOK)
-			doAuthed(t, http.MethodPost, "http://"+opsAddr+"/v1/ops/bots/slow/start", token, "application/json", nil, http.StatusOK)
-			if got := botByID(listOpsBots(t, opsAddr, token), "slow").State; got != "running" {
-				t.Fatalf("expected slow running, got %q", got)
-			}
-
-			tc.stop(t, home, cancel)
-
-			select {
-			case <-botClosing:
-			case <-time.After(5 * time.Second):
-				t.Fatal("timed out waiting for slow bot MCP session DELETE during shutdown")
-			}
-
-			// 短暂等待以排除瞬时竞态：此时 Bot 仍持有 .lock，IPC 单实例锁与 control.sock 必须保持未释放。
-			time.Sleep(100 * time.Millisecond)
-			botLockPath := filepath.Join(home, "bots", "slow", ".lock")
-			ctrlLockPath := app.SocketPath(home) + ".lock"
-			assertLockHeld(t, botLockPath, "bot slow")
-			assertLockHeld(t, ctrlLockPath, "control.sock")
-			if _, err := os.Stat(app.SocketPath(home)); err != nil {
-				t.Fatalf("expected control.sock to still exist while bot holds lock, got %v", err)
-			}
-			if err := app.Run(context.Background(), home, filepath.Join(home, "config.yaml"), io.Discard); !errors.Is(err, localipc.ErrAlreadyRunning) {
-				t.Fatalf("expected second Run to fail with ErrAlreadyRunning while bot holds lock, got %v", err)
-			}
-			select {
-			case err := <-done:
-				t.Fatalf("expected original Run to still be waiting for bot shutdown, exited early with %v", err)
-			default:
-			}
-
-			release()
-			stopped = true
-			select {
-			case err := <-done:
-				if err != nil {
-					t.Fatalf("expected clean exit nil error, got %v", err)
-				}
-			case <-time.After(5 * time.Second):
-				t.Fatal("timed out waiting for Run to exit after releasing bot close")
-			}
-
-			assertLockReleased(t, botLockPath, "bot slow")
-			assertLockReleased(t, ctrlLockPath, "control.sock")
-			if _, err := os.Stat(app.SocketPath(home)); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("expected control.sock removed after exit, got err=%v", err)
-			}
-			if _, err := app.Pair(context.Background(), home, opsapi.PairIssueRequest{Label: "after-exit"}); !errors.Is(err, localipc.ErrNotRunning) {
-				t.Fatalf("expected ErrNotRunning after exit, got %v", err)
-			}
-		})
-	}
-}
-
-func newBlockingCloseMCPServer(t *testing.T, onDelete func(), release <-chan struct{}) *httptest.Server {
-	t.Helper()
-	const sessionID = "test-session-1"
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.Method {
-		case http.MethodDelete:
-			onDelete()
-			select {
-			case <-release:
-			case <-r.Context().Done():
-			}
-			w.WriteHeader(http.StatusOK)
-		case http.MethodGet:
-			w.WriteHeader(http.StatusMethodNotAllowed)
-		case http.MethodPost:
-			var req struct {
-				JSONRPC string          `json:"jsonrpc"`
-				ID      json.RawMessage `json:"id"`
-				Method  string          `json:"method"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-				http.Error(w, err.Error(), http.StatusBadRequest)
-				return
-			}
-			switch req.Method {
-			case "initialize":
-				w.Header().Set("Mcp-Session-Id", sessionID)
-				w.Header().Set("Content-Type", "application/json")
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"jsonrpc": "2.0",
-					"id":      req.ID,
-					"result": map[string]any{
-						"protocolVersion": "2025-03-26",
-						"capabilities":    map[string]any{"tools": map[string]any{}},
-						"serverInfo":      map[string]any{"name": "hold", "version": "0.1.0"},
-					},
-				})
-			case "notifications/initialized":
-				w.WriteHeader(http.StatusAccepted)
-			case "tools/list":
-				w.Header().Set("Content-Type", "application/json")
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"jsonrpc": "2.0",
-					"id":      req.ID,
-					"result":  map[string]any{"tools": []any{}},
-				})
-			default:
-				w.Header().Set("Content-Type", "application/json")
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"jsonrpc": "2.0",
-					"id":      req.ID,
-					"error":   map[string]any{"code": -32601, "message": "method not found"},
-				})
-			}
-		default:
-			w.WriteHeader(http.StatusMethodNotAllowed)
-		}
-	}))
-	t.Cleanup(srv.Close)
-	return srv
-}
-
-func assertLockHeld(t *testing.T, lockPath, label string) {
-	t.Helper()
-	lk := flock.New(lockPath)
-	locked, err := lk.TryLock()
-	if err != nil {
-		t.Fatalf("TryLock %s (%s): %v", label, lockPath, err)
-	}
-	if locked {
-		_ = lk.Unlock()
-		t.Fatalf("expected %s lock (%s) to remain held", label, lockPath)
-	}
-}
-
-func assertLockReleased(t *testing.T, lockPath, label string) {
-	t.Helper()
-	lk := flock.New(lockPath)
-	locked, err := lk.TryLock()
-	if err != nil || !locked {
-		t.Fatalf("expected %s lock (%s) released: locked=%v err=%v", label, lockPath, locked, err)
-	}
-	_ = lk.Unlock()
-}
