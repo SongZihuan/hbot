@@ -111,16 +111,23 @@ func waitJobStatus(t *testing.T, dir, toolName, status string, timeout time.Dura
 	})
 }
 
-// startBotInstance 创建并启动 [botcore.Instance]，返回幂等停机函数并在 t.Cleanup 中兜底释放。
+// startBotInstance 创建并运行 [botcore.Instance]，等待 Ready 后返回幂等停机函数并在 t.Cleanup 中兜底释放。
 func startBotInstance(t *testing.T, cfg botcore.Config, opts ...botcore.Option) func() error {
 	t.Helper()
 	inst, err := botcore.New(cfg, opts...)
 	if err != nil {
 		t.Fatalf("botcore.New: %v", err)
 	}
-	if err := inst.Start(context.Background()); err != nil {
-		_ = inst.Close()
-		t.Fatalf("inst.Start: %v", err)
+	ctx, cancel := context.WithCancel(context.Background())
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- inst.Serve(ctx)
+	}()
+	select {
+	case <-inst.Ready():
+	case err := <-errCh:
+		cancel()
+		t.Fatalf("inst.Serve exited before ready: %v", err)
 	}
 
 	var (
@@ -129,13 +136,14 @@ func startBotInstance(t *testing.T, cfg botcore.Config, opts ...botcore.Option) 
 	)
 	stop := func() error {
 		stopOnce.Do(func() {
-			closeErr = inst.Close()
+			cancel()
+			closeErr = <-errCh
 		})
 		return closeErr
 	}
 	t.Cleanup(func() {
 		if err := stop(); err != nil {
-			t.Errorf("inst.Close: %v", err)
+			t.Errorf("inst.Serve: %v", err)
 		}
 	})
 	return stop

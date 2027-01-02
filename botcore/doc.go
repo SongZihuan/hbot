@@ -6,19 +6,19 @@
 //     中层包之间互不导入，只导入 common 下的契约包（mcp 另依赖 contract 线协议），不导入根包。
 //   - 下层（契约包）：common/llm、common/mcp、common/store，仅依赖 Go 标准库，三者互不导入。
 //
-// 宿主通过 [New] 装配 [Instance]，再调用 [Instance.Start] 完成启动并在后台运行主循环；
-// [Instance.Close] 负责停止主循环并关闭 MCP 会话、状态库与运行日志。
+// 宿主通过 [New] 做纯内存参数校验与装配（无副作用），再调用阻塞式的 [Instance.Serve] 打开资源并运行主循环；
+// [Instance.Ready] 通道在启动全部完成后关闭，ctx 取消后 [Instance.Serve] 释放全部资源并返回。
 // 所有外部事件统一经 MCP 通道注入，不提供旁路投递或调试入口。
 //
 // 公开配置见 [Config]，可选装配项见 [Option]（如 [WithEndpoint]、[WithEmbeddedMCP]、[WithLogger]）。
 //
 // 推荐阅读顺序：
 //   - doc.go：包职责、三层依赖规则与阅读顺序
-//   - botcore.go：[Instance] 定义、[New] 装配与 Start/Close 生命周期
+//   - botcore.go：[Instance] 定义、无副作用 [New] 装配与阻塞式 [Instance.Serve]/[Instance.Ready] 生命周期
 //   - config.go：[Config]、[LLMConfig]、[EndpointConfig]、[ToolTimeoutPolicy] 与校验
 //   - options.go：[Option] 可选装配项
 //   - new_runner.go：校验依赖、装配领域包与创建内部 [runner]
-//   - startup.go：启动恢复、后台事件源与定时调度启停及回滚
+//   - startup.go：启动恢复、后台事件源与定时调度启动及失败回滚
 //   - loop.go：纯主循环、待办读取、唤醒信号与失败退避
 //   - step.go：单轮思考、助手消息落盘与串行工具执行
 //   - think_request.go：记忆快照注入、请求组装与未处理待办提醒集合

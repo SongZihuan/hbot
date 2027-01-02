@@ -59,14 +59,13 @@ func TestInvalidConfigWrappedAsRootSentinel(t *testing.T) {
 		if err != nil {
 			t.Fatalf("New: unexpected error: %v", err)
 		}
-		t.Cleanup(func() { _ = inst.Close() })
 
-		err = inst.Start(context.Background())
+		err = inst.Serve(context.Background())
 		if !errors.Is(err, botcore.ErrInvalidConfig) {
-			t.Fatalf("Start: expected botcore.ErrInvalidConfig, got %v", err)
+			t.Fatalf("Serve: expected botcore.ErrInvalidConfig, got %v", err)
 		}
 		if !errors.Is(err, mcpcontract.ErrInvalidConfig) {
-			t.Fatalf("Start: expected mcpcontract.ErrInvalidConfig in error chain, got %v", err)
+			t.Fatalf("Serve: expected mcpcontract.ErrInvalidConfig in error chain, got %v", err)
 		}
 	})
 }

@@ -21,6 +21,7 @@ import (
 	"github.com/SongZihuan/hbot/hbot/internal/server/app"
 	"github.com/SongZihuan/hbot/hbot/internal/server/botruntime"
 	"github.com/SongZihuan/hbot/secret"
+	"github.com/gofrs/flock"
 )
 
 func TestRunPairAndSingleInstanceLock(t *testing.T) {
@@ -248,6 +249,90 @@ func TestEndToEndPairSecretPushStartAndRestart(t *testing.T) {
 	if strings.Contains(string(rawAfter), "sk-e2e-secret-value") || !strings.Contains(string(rawAfter), "${secret.openai_key}") {
 		t.Fatalf("unexpected bot get response after restart: %s", string(rawAfter))
 	}
+}
+
+func TestOpsDynamicAddStopRestartDeleteAndCleanExit(t *testing.T) {
+	home := t.TempDir()
+	opsAddr := freeTCPAddr(t)
+	writeHostConfig(t, home, opsAddr)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- app.Run(ctx, home, filepath.Join(home, "config.yaml"), io.Discard)
+	}()
+	stopped := false
+	t.Cleanup(func() {
+		cancel()
+		if stopped {
+			return
+		}
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("Run cleanup error: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Errorf("timed out waiting for Run to exit")
+		}
+	})
+
+	waitOpsReady(t, opsAddr)
+	token := pairAndRedeem(t, home, opsAddr)
+	pubKey := fetchSealPublicKey(t, opsAddr, token)
+	setSealedSecret(t, opsAddr, token, "alpha", "openai_key", pubKey, "sk-alpha-test")
+	setSealedSecret(t, opsAddr, token, "beta", "openai_key", pubKey, "sk-beta-test")
+
+	alphaDef := "id: alpha\nllm:\n  provider: openai\n  model: gpt-4o-mini\n  api_key: ${secret.openai_key}\n"
+	betaDef := "id: beta\nllm:\n  provider: openai\n  model: gpt-4o-mini\n  api_key: ${secret.openai_key}\n"
+	doAuthed(t, http.MethodPut, "http://"+opsAddr+"/v1/ops/bots/alpha", token, "application/yaml", []byte(alphaDef), http.StatusOK)
+	doAuthed(t, http.MethodPut, "http://"+opsAddr+"/v1/ops/bots/beta", token, "application/yaml", []byte(betaDef), http.StatusOK)
+
+	doAuthed(t, http.MethodPost, "http://"+opsAddr+"/v1/ops/bots/alpha/start", token, "application/json", nil, http.StatusOK)
+	doAuthed(t, http.MethodPost, "http://"+opsAddr+"/v1/ops/bots/beta/start", token, "application/json", nil, http.StatusOK)
+	betaStarted := botByID(listOpsBots(t, opsAddr, token), "beta").StartedAt
+
+	doAuthed(t, http.MethodPost, "http://"+opsAddr+"/v1/ops/bots/alpha/restart", token, "application/json", nil, http.StatusOK)
+	if got := botByID(listOpsBots(t, opsAddr, token), "alpha").State; got != "running" {
+		t.Fatalf("expected alpha running after restart, got %q", got)
+	}
+	if got := botByID(listOpsBots(t, opsAddr, token), "beta"); got.State != "running" || !got.StartedAt.Equal(betaStarted) {
+		t.Fatalf("expected beta unaffected after alpha restart, got %+v", got)
+	}
+
+	doAuthed(t, http.MethodPost, "http://"+opsAddr+"/v1/ops/bots/alpha/stop", token, "application/json", nil, http.StatusOK)
+	if got := botByID(listOpsBots(t, opsAddr, token), "alpha").State; got != "stopped" {
+		t.Fatalf("expected alpha stopped, got %q", got)
+	}
+
+	doAuthed(t, http.MethodDelete, "http://"+opsAddr+"/v1/ops/bots/alpha", token, "", nil, http.StatusOK)
+	if got := botByID(listOpsBots(t, opsAddr, token), "alpha").ID; got != "" {
+		t.Fatalf("expected alpha removed, got %+v", got)
+	}
+	if got := botByID(listOpsBots(t, opsAddr, token), "beta"); got.State != "running" || !got.StartedAt.Equal(betaStarted) {
+		t.Fatalf("expected beta still running after alpha delete, got %+v", got)
+	}
+
+	cancel()
+	stopped = true
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("expected clean exit nil error, got %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for host exit")
+	}
+
+	if _, err := app.Pair(context.Background(), home, opsapi.PairIssueRequest{Label: "after-exit"}); !errors.Is(err, localipc.ErrNotRunning) {
+		t.Fatalf("expected ErrNotRunning after exit, got %v", err)
+	}
+	betaLock := flock.New(filepath.Join(home, "bots", "beta", ".lock"))
+	locked, err := betaLock.TryLock()
+	if err != nil || !locked {
+		t.Fatalf("expected beta lock released after host exit: locked=%v err=%v", locked, err)
+	}
+	_ = betaLock.Unlock()
 }
 
 func runHostUntilReady(t *testing.T, home, opsAddr string) (string, []opsapi.BotInfo) {
