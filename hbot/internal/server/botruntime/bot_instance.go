@@ -163,7 +163,9 @@ func (r *Runtime) serveBotInstance(ctx context.Context, bc config.BotConfig, onR
 	}
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- runInstanceServe(ctx, bc.ID, inst)
+		errCh <- recoverBotServe(bc.ID, func() error {
+			return inst.Serve(ctx)
+		})
 	}()
 	select {
 	case <-inst.Ready():
@@ -190,16 +192,17 @@ func (r *Runtime) serveBotInstance(ctx context.Context, bc config.BotConfig, onR
 	}
 }
 
-// runInstanceServe 在运行 [botcore.Instance.Serve] 的子协程内捕获 panic 并转为带值与截断调用栈的错误。
+// recoverBotServe 在子协程内执行 fn，捕获其中的 panic 并转为带值与截断调用栈的错误。
 //
-// inst.Serve 自身的 defer 会在 panic 展开时先释放已打开的运行时资源；返回错误后由外层释放单实例文件锁。
-func runInstanceServe(ctx context.Context, botID string, inst *botcore.Instance) (err error) {
+// fn（如 [botcore.Instance.Serve]）自身的 defer 会在 panic 展开时先释放已打开的运行时资源；
+// 转为普通错误返回后由外层释放单实例文件锁。
+func recoverBotServe(botID string, fn func() error) (err error) {
 	defer func() {
 		if rec := recover(); rec != nil {
 			err = newBotPanicError(botID, rec, capturePanicStack())
 		}
 	}()
-	return inst.Serve(ctx)
+	return fn()
 }
 
 // capturePanicStack 捕获当前协程调用栈并按 [maxPanicStackBytes] 截断，优先在换行处收口。

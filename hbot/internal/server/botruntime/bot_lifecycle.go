@@ -132,7 +132,7 @@ func (s *botService) Serve(ctx context.Context) error {
 		s.rt.markBotRunning(s.id, s)
 		s.notifyFirst(nil)
 	}
-	err = s.rt.runBotOnce(ctx, bc, onReady)
+	err = s.rt.serveBotInstance(ctx, bc, onReady)
 	s.rt.markBotNotRunning(s.id, s)
 
 	if ctx.Err() != nil {
@@ -150,14 +150,6 @@ func (s *botService) Serve(ctx context.Context) error {
 		return s.failPermanent(err)
 	}
 	return s.failRetryable(err)
-}
-
-// runBotOnce 执行一次 Bot 实例装配与阻塞运行，支持测试钩子覆写。
-func (r *Runtime) runBotOnce(ctx context.Context, bc config.BotConfig, onReady func()) error {
-	if r.serveBot != nil {
-		return r.serveBot(ctx, bc, onReady)
-	}
-	return r.serveBotInstance(ctx, bc, onReady)
 }
 
 // enterBotServe 登记一次 [botService.Serve] 执行，返回幂等的注销函数。
