@@ -291,16 +291,23 @@ func waitQuiet(d time.Duration, reason string) {
 	time.Sleep(d)
 }
 
-// startInstance 启动 [botcore.Instance] 并注册幂等清理函数，返回主动停机函数。
+// startInstance 启动 [botcore.Instance] 并等待 [botcore.Instance.Ready]，返回幂等停机函数。
 func startInstance(t *testing.T, cfg botcore.Config, opts ...botcore.Option) func() error {
 	t.Helper()
 	inst, err := botcore.New(cfg, opts...)
 	if err != nil {
 		t.Fatalf("botcore.New: %v", err)
 	}
-	if err := inst.Start(context.Background()); err != nil {
-		_ = inst.Close()
-		t.Fatalf("inst.Start: %v", err)
+	ctx, cancel := context.WithCancel(context.Background())
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- inst.Serve(ctx)
+	}()
+	select {
+	case <-inst.Ready():
+	case err := <-errCh:
+		cancel()
+		t.Fatalf("inst.Serve exited before ready: %v", err)
 	}
 
 	var (
@@ -309,7 +316,8 @@ func startInstance(t *testing.T, cfg botcore.Config, opts ...botcore.Option) fun
 	)
 	stop := func() error {
 		once.Do(func() {
-			closeErr = inst.Close()
+			cancel()
+			closeErr = <-errCh
 		})
 		return closeErr
 	}

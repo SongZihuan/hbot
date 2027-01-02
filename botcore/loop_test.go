@@ -394,6 +394,26 @@ func TestSyncLoopRecoversAllTodosAndFailsOnStartupLoadError(t *testing.T) {
 
 	// 启动加载失败必须直接返回错误，不能静默忽略积压。
 	dirFail := t.TempDir()
+	stFail, err := store.Open("b-fail", dirFail)
+	if err != nil {
+		t.Fatalf("store.Open fail: %v", err)
+	}
+	if err := stFail.Close(); err != nil {
+		t.Fatalf("stFail.Close: %v", err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(dirFail, "state.db"))
+	if err != nil {
+		t.Fatalf("sql.Open fail db: %v", err)
+	}
+	// 保留索引所需列但删去业务列：让 initSchema 通过，并在启动期 load pending todos 时稳定失败。
+	if _, err := db.Exec(`DROP TABLE todos; CREATE TABLE todos (seq INTEGER, source TEXT, event_id TEXT, status TEXT)`); err != nil {
+		_ = db.Close()
+		t.Fatalf("corrupt todos table: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("db.Close: %v", err)
+	}
+
 	instFail, err := botcore.New(botcore.Config{
 		BotID:        "b-fail",
 		DataDir:      dirFail,
@@ -404,22 +424,13 @@ func TestSyncLoopRecoversAllTodosAndFailsOnStartupLoadError(t *testing.T) {
 	if err != nil {
 		t.Fatalf("botcore.New fail: %v", err)
 	}
-	t.Cleanup(func() { _ = instFail.Close() })
-
-	db, err := sql.Open("sqlite", filepath.Join(dirFail, "state.db"))
-	if err != nil {
-		t.Fatalf("sql.Open fail db: %v", err)
-	}
-	if _, err := db.Exec(`DROP TABLE todos`); err != nil {
-		_ = db.Close()
-		t.Fatalf("DROP TABLE todos: %v", err)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatalf("db.Close: %v", err)
-	}
-
-	if err := instFail.Start(ctx); err == nil || !strings.Contains(err.Error(), "load pending todos") {
+	if err := instFail.Serve(ctx); err == nil || !strings.Contains(err.Error(), "load pending todos") {
 		t.Fatalf("expected startup load error, got %v", err)
+	}
+	select {
+	case <-instFail.Ready():
+		t.Fatal("Ready must remain open when startup fails")
+	default:
 	}
 }
 

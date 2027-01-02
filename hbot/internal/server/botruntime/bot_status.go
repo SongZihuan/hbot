@@ -14,9 +14,9 @@ import (
 // LastError 为记录的原因，可供 Ops /v1/ops/status 与 /v1/ops/bots 查询。
 func (r *Runtime) ListBots() []opsapi.BotInfo {
 	r.mu.Lock()
-	live := make(map[string]time.Time, len(r.active))
-	for id, b := range r.active {
-		live[id] = b.startedAt
+	live := make(map[string]time.Time, len(r.running))
+	for id, startedAt := range r.running {
+		live[id] = startedAt
 	}
 	botList := make([]config.BotConfig, 0, len(r.botCfgs))
 	for _, bc := range r.botCfgs {

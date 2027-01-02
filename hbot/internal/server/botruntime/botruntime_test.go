@@ -3,16 +3,23 @@ package botruntime_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/SongZihuan/hbot/hbot/internal/common/opsapi"
 	"github.com/SongZihuan/hbot/hbot/internal/server/botruntime"
+	"github.com/SongZihuan/hbot/hbot/internal/server/config"
+	"github.com/gofrs/flock"
+	"github.com/thejerf/suture/v4"
 	_ "modernc.org/sqlite"
 )
 
@@ -343,4 +350,250 @@ func botsByID(list []opsapi.BotInfo) map[string]opsapi.BotInfo {
 		out[b.ID] = b
 	}
 	return out
+}
+
+func waitForBotState(t *testing.T, rt *botruntime.Runtime, id, wantState string) opsapi.BotInfo {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		info := botsByID(rt.ListBots())[id]
+		if info.State == wantState {
+			return info
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	got := botsByID(rt.ListBots())[id]
+	t.Fatalf("bot %s did not reach state %q in time, last=%+v", id, wantState, got)
+	return got
+}
+
+func TestSingleBotErrorRestartsViaSutureWithoutAffectingSibling(t *testing.T) {
+	home := t.TempDir()
+	cfgPath := filepath.Join(home, "config.yaml")
+	writeTestConfig(t, cfgPath, home)
+	setTestSecret(t, home, "alpha", "openai_key", "sk-test-alpha")
+	setTestSecret(t, home, "beta", "openai_key", "sk-test-beta")
+
+	var (
+		mu        sync.Mutex
+		termEvent int
+	)
+	sup := suture.New("test-restart", suture.Spec{
+		FailureThreshold: 1,
+		FailureBackoff:   50 * time.Millisecond,
+		FailureDecay:     1,
+		EventHook: func(ev suture.Event) {
+			if ev.Type() == suture.EventTypeServiceTerminate {
+				mu.Lock()
+				termEvent++
+				mu.Unlock()
+			}
+		},
+	})
+	supCtx, supCancel := context.WithCancel(context.Background())
+	supDone := sup.ServeBackground(supCtx)
+	t.Cleanup(func() {
+		supCancel()
+		if err := <-supDone; err != nil && !errors.Is(err, context.Canceled) {
+			t.Errorf("supDone error: %v", err)
+		}
+	})
+
+	rt, err := botruntime.New(botruntime.Options{
+		HomeDir:    home,
+		ConfigPath: cfgPath,
+		LogWriter:  io.Discard,
+		Supervisor: sup,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	var alphaAttempts atomic.Int32
+	alphaRecovered := make(chan struct{})
+	botruntime.SetBotRunnerForTest(rt, func(ctx context.Context, bc config.BotConfig, onReady func()) error {
+		onReady()
+		if bc.ID == "alpha" && alphaAttempts.Add(1) == 1 {
+			return errors.New("simulated runtime crash")
+		}
+		if bc.ID == "alpha" {
+			close(alphaRecovered)
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	})
+
+	for _, id := range []string{"alpha", "beta"} {
+		raw := []byte("id: " + id + "\nllm:\n  provider: openai\n  model: gpt-4o-mini\n  api_key: ${secret.openai_key}\n")
+		if err := rt.PushBot(id, raw); err != nil {
+			t.Fatalf("PushBot %s: %v", id, err)
+		}
+	}
+	if err := rt.StartBot("beta"); err != nil {
+		t.Fatalf("StartBot beta: %v", err)
+	}
+	betaStarted := botsByID(rt.ListBots())["beta"].StartedAt
+
+	if err := rt.StartBot("alpha"); err != nil {
+		t.Fatalf("StartBot alpha: %v", err)
+	}
+	select {
+	case <-alphaRecovered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for alpha restart after runtime error")
+	}
+
+	alphaInfo := waitForBotState(t, rt, "alpha", "running")
+	if alphaInfo.LastError != "" {
+		t.Fatalf("expected alpha LastError cleared after restart, got %+v", alphaInfo)
+	}
+	betaAfter := botsByID(rt.ListBots())["beta"]
+	if betaAfter.State != "running" || !betaAfter.StartedAt.Equal(betaStarted) {
+		t.Fatalf("expected beta unaffected across alpha restart: before=%s after=%+v", betaStarted, betaAfter)
+	}
+	mu.Lock()
+	gotTerm := termEvent
+	mu.Unlock()
+	if gotTerm == 0 {
+		t.Fatal("expected suture EventTypeServiceTerminate for alpha crash")
+	}
+}
+
+func TestSingleBotPanicRestartsViaSutureWithoutAffectingSibling(t *testing.T) {
+	home := t.TempDir()
+	cfgPath := filepath.Join(home, "config.yaml")
+	writeTestConfig(t, cfgPath, home)
+	setTestSecret(t, home, "alpha", "openai_key", "sk-test-alpha")
+	setTestSecret(t, home, "beta", "openai_key", "sk-test-beta")
+
+	var panicEvents atomic.Int32
+	sup := suture.New("test-panic", suture.Spec{
+		FailureThreshold: 1,
+		FailureBackoff:   50 * time.Millisecond,
+		FailureDecay:     1,
+		EventHook: func(ev suture.Event) {
+			if ev.Type() == suture.EventTypeServicePanic {
+				panicEvents.Add(1)
+			}
+		},
+	})
+	supCtx, supCancel := context.WithCancel(context.Background())
+	supDone := sup.ServeBackground(supCtx)
+	t.Cleanup(func() {
+		supCancel()
+		if err := <-supDone; err != nil && !errors.Is(err, context.Canceled) {
+			t.Errorf("supDone error: %v", err)
+		}
+	})
+
+	rt, err := botruntime.New(botruntime.Options{
+		HomeDir:    home,
+		ConfigPath: cfgPath,
+		LogWriter:  io.Discard,
+		Supervisor: sup,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	var alphaAttempts atomic.Int32
+	alphaRecovered := make(chan struct{})
+	botruntime.SetBotRunnerForTest(rt, func(ctx context.Context, bc config.BotConfig, onReady func()) error {
+		onReady()
+		if bc.ID == "alpha" && alphaAttempts.Add(1) == 1 {
+			panic("simulated bot panic")
+		}
+		if bc.ID == "alpha" {
+			close(alphaRecovered)
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	})
+
+	for _, id := range []string{"alpha", "beta"} {
+		raw := []byte("id: " + id + "\nllm:\n  provider: openai\n  model: gpt-4o-mini\n  api_key: ${secret.openai_key}\n")
+		if err := rt.PushBot(id, raw); err != nil {
+			t.Fatalf("PushBot %s: %v", id, err)
+		}
+	}
+	if err := rt.StartBot("beta"); err != nil {
+		t.Fatalf("StartBot beta: %v", err)
+	}
+	betaStarted := botsByID(rt.ListBots())["beta"].StartedAt
+
+	if err := rt.StartBot("alpha"); err != nil {
+		t.Fatalf("StartBot alpha: %v", err)
+	}
+	select {
+	case <-alphaRecovered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for alpha restart after panic")
+	}
+
+	waitForBotState(t, rt, "alpha", "running")
+	betaAfter := botsByID(rt.ListBots())["beta"]
+	if betaAfter.State != "running" || !betaAfter.StartedAt.Equal(betaStarted) {
+		t.Fatalf("expected beta unaffected across alpha panic: before=%s after=%+v", betaStarted, betaAfter)
+	}
+	if panicEvents.Load() == 0 {
+		t.Fatal("expected suture EventTypeServicePanic for alpha panic")
+	}
+}
+
+func TestInitialStartupFailureDoesNotRetryInfinitely(t *testing.T) {
+	home := t.TempDir()
+	cfgPath := filepath.Join(home, "config.yaml")
+	writeTestConfig(t, cfgPath, home)
+	setTestSecret(t, home, "fail-once", "openai_key", "sk-test-fail")
+	setTestSecret(t, home, "locked", "openai_key", "sk-test-locked")
+
+	rt, err := botruntime.New(botruntime.Options{HomeDir: home, ConfigPath: cfgPath, LogWriter: io.Discard})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	// 预先占用 locked 的 .lock 文件锁。
+	lockedDir := filepath.Join(home, "bots", "locked")
+	if err := os.MkdirAll(lockedDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lk := flock.New(filepath.Join(lockedDir, ".lock"))
+	ok, err := lk.TryLock()
+	if err != nil || !ok {
+		t.Fatalf("pre-lock failed: ok=%v err=%v", ok, err)
+	}
+	defer func() { _ = lk.Unlock() }()
+
+	var attempts atomic.Int32
+	botruntime.SetBotRunnerForTest(rt, func(_ context.Context, _ config.BotConfig, _ func()) error {
+		attempts.Add(1)
+		return errors.New("permanent startup failure")
+	})
+
+	for _, id := range []string{"fail-once", "locked"} {
+		raw := []byte("id: " + id + "\nllm:\n  provider: openai\n  model: gpt-4o-mini\n  api_key: ${secret.openai_key}\n")
+		if err := rt.PushBot(id, raw); err != nil {
+			t.Fatalf("PushBot %s: %v", id, err)
+		}
+	}
+	if err := rt.StartBot("fail-once"); err == nil {
+		t.Fatal("expected StartBot fail-once to return error")
+	}
+	if err := rt.StartBot("locked"); err == nil || !strings.Contains(err.Error(), "lock held") {
+		t.Fatalf("expected StartBot locked to fail with lock held, got %v", err)
+	}
+	time.Sleep(150 * time.Millisecond)
+	if got := attempts.Load(); got != 1 {
+		t.Fatalf("expected permanent initial startup failure attempted once (no retry loop), got %d", got)
+	}
+	byID := botsByID(rt.ListBots())
+	if byID["fail-once"].State != "failed" || !strings.Contains(byID["fail-once"].LastError, "permanent startup failure") {
+		t.Fatalf("unexpected fail-once status: %+v", byID["fail-once"])
+	}
+	if byID["locked"].State != "failed" || !strings.Contains(byID["locked"].LastError, "lock held") {
+		t.Fatalf("unexpected locked status: %+v", byID["locked"])
+	}
 }

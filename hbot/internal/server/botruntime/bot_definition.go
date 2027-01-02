@@ -66,7 +66,7 @@ func (r *Runtime) PushBot(id string, raw []byte) error {
 		return err
 	}
 	r.upsertBotConfig(bc)
-	if !r.isBotRunning(bc.ID) {
+	if !r.isBotManaged(bc.ID) {
 		r.clearBotFailure(bc.ID)
 		return nil
 	}

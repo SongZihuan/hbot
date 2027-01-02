@@ -8,18 +8,17 @@ import (
 	"github.com/SongZihuan/hbot/botcore"
 )
 
-func TestNewSkipsRunLogWhenDisabled(t *testing.T) {
+func TestServeSkipsRunLogWhenDisabled(t *testing.T) {
 	dir := t.TempDir()
-	inst, err := botcore.New(botcore.Config{
+	stop := startInstance(t, botcore.Config{
 		BotID:          "bot-a",
 		DataDir:        dir,
 		RunLogDisabled: true,
 		LLM:            botcore.LLMConfig{Provider: "openai", Model: "gpt-4o-mini"},
 	})
-	if err != nil {
-		t.Fatalf("New: %v", err)
+	if err := stop(); err != nil {
+		t.Fatalf("stop: %v", err)
 	}
-	t.Cleanup(func() { _ = inst.Close() })
 
 	if _, err := os.Stat(filepath.Join(dir, "runlog")); !os.IsNotExist(err) {
 		t.Fatalf("disabled run log should not create runlog dir, err=%v", err)

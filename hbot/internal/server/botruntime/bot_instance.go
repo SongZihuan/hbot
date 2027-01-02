@@ -8,20 +8,7 @@ import (
 	"github.com/SongZihuan/hbot/botcore"
 	"github.com/SongZihuan/hbot/hbot/internal/server/config"
 	"github.com/SongZihuan/hbot/secret"
-	"github.com/gofrs/flock"
 )
-
-// activeBot 保存单个正在运行的 botcore 实例及其单实例文件锁。
-type activeBot struct {
-	// id 是 Bot 标识符。
-	id string
-	// instance 是底层 botcore 运行时实例。
-	instance *botcore.Instance
-	// lock 是 `<bot_dir>/.lock` 单实例文件锁。
-	lock *flock.Flock
-	// startedAt 是该实例最近一次成功启动的 UTC 时间。
-	startedAt time.Time
-}
 
 // secretValues 收集指定 Bot 的全部明文凭据值，供运行日志做脱敏替换。
 func secretValues(s *secret.Service, botID string) []string {

@@ -8,17 +8,17 @@ import (
 	mcpcontract "github.com/SongZihuan/hbot/botcore/common/mcp"
 )
 
-// start 使用 startCtx 完成启动期恢复并按 runCtx 启动后台定时与事件源，返回收尾停止函数。
+// start 使用 ctx 完成启动期恢复并启动后台定时与事件源，返回收尾停止函数。
 //
 // 若启动恢复失败，会立即回滚已进入运行态的 [runner.jobs] 并返回错误；
 // 调用方在主循环退出后调用返回的停止函数，会先停止事件源与定时调度，再关闭后台任务管理器。
-func (r *runner) start(startCtx, runCtx context.Context) (func(), error) {
-	r.jobs.ResetForRun(runCtx)
-	if err := r.startupRecover(startCtx); err != nil {
+func (r *runner) start(ctx context.Context) (func(), error) {
+	r.jobs.ResetForRun(ctx)
+	if err := r.startupRecover(ctx); err != nil {
 		r.jobs.Shutdown()
 		return nil, err
 	}
-	stopSources := r.startSources(runCtx)
+	stopSources := r.startSources(ctx)
 	return func() {
 		stopSources()
 		r.jobs.Shutdown()
