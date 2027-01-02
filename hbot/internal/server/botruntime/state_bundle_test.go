@@ -3,14 +3,20 @@ package botruntime_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/SongZihuan/hbot/hbot/internal/server/botruntime"
 	"github.com/SongZihuan/hbot/hbot/internal/server/config"
+	"github.com/gofrs/flock"
+	"github.com/thejerf/suture/v4"
 )
 
 func TestBundleExportImportRoundTrip(t *testing.T) {
@@ -245,4 +251,248 @@ func TestImportBundleRejectsLeftoverBackup(t *testing.T) {
 	if readErr != nil || string(markerGot) != markerContent {
 		t.Fatalf("expected orphan backup untouched, got=%q err=%v", string(markerGot), readErr)
 	}
+}
+
+type hookWriter struct {
+	dst  io.Writer
+	once sync.Once
+	hook func()
+}
+
+func (w *hookWriter) Write(p []byte) (int, error) {
+	w.once.Do(w.hook)
+	return w.dst.Write(p)
+}
+
+type hookReader struct {
+	src  io.Reader
+	once sync.Once
+	hook func()
+}
+
+func (r *hookReader) Read(p []byte) (int, error) {
+	r.once.Do(r.hook)
+	return r.src.Read(p)
+}
+
+func assertLockFreeWindow(t *testing.T, lockPath string, attempts *atomic.Int32, wantAttempts int32, d time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(d)
+	for {
+		lk := flock.New(lockPath)
+		ok, err := lk.TryLock()
+		if err != nil {
+			t.Errorf("TryLock(%s) error: %v", lockPath, err)
+			return
+		}
+		if !ok {
+			t.Errorf("expected bot lock %s released during bundle operation", lockPath)
+			return
+		}
+		if err := lk.Unlock(); err != nil {
+			t.Errorf("Unlock(%s) error: %v", lockPath, err)
+			return
+		}
+		if got := attempts.Load(); got != wantAttempts {
+			t.Errorf("expected bot not restarted during bundle op: got attempts=%d want=%d", got, wantAttempts)
+			return
+		}
+		if !time.Now().Before(deadline) {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestBundleExportImportStopsManagedBotDuringStartupAndBackoff(t *testing.T) {
+	t.Run("during_backoff_restart", func(t *testing.T) {
+		home := t.TempDir()
+		cfgPath := filepath.Join(home, "config.yaml")
+		writeTestConfig(t, cfgPath, home)
+		setTestSecret(t, home, "alpha", "openai_key", "sk-backoff-bundle")
+
+		sup := suture.New("bundle-backoff", suture.Spec{
+			FailureThreshold: 0.5,
+			FailureBackoff:   150 * time.Millisecond,
+			BackoffJitter:    suture.NoJitter{},
+			FailureDecay:     1,
+		})
+		supCtx, supCancel := context.WithCancel(context.Background())
+		supDone := sup.ServeBackground(supCtx)
+		t.Cleanup(func() {
+			supCancel()
+			if err := <-supDone; err != nil && !errors.Is(err, context.Canceled) {
+				t.Errorf("supDone error: %v", err)
+			}
+		})
+
+		rt, err := botruntime.New(botruntime.Options{
+			HomeDir:    home,
+			ConfigPath: cfgPath,
+			LogWriter:  io.Discard,
+			Supervisor: sup,
+		})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		defer func() { _ = rt.Close() }()
+
+		var attempts atomic.Int32
+		failCh1 := make(chan struct{})
+		failCh2 := make(chan struct{})
+		botruntime.SetBotRunnerForTest(rt, func(ctx context.Context, _ config.BotConfig, onReady func()) error {
+			n := attempts.Add(1)
+			onReady()
+			switch n {
+			case 1:
+				select {
+				case <-failCh1:
+					return errors.New("trigger backoff 1")
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			case 2:
+				select {
+				case <-failCh2:
+					return errors.New("trigger backoff 2")
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			default:
+				<-ctx.Done()
+				return ctx.Err()
+			}
+		})
+
+		raw := []byte("id: alpha\nsystem_prompt: backoff-test\nllm:\n  provider: openai\n  model: gpt-4o-mini\n  api_key: ${secret.openai_key}\n")
+		if err := rt.PushBot("alpha", raw); err != nil {
+			t.Fatalf("PushBot alpha: %v", err)
+		}
+		if err := rt.StartBot("alpha"); err != nil {
+			t.Fatalf("StartBot alpha: %v", err)
+		}
+		lockPath := filepath.Join(home, "bots", "alpha", ".lock")
+
+		// 触发首次运行期失败，使 alpha 进入退避等待重启态（仍已托管但 state == failed）。
+		close(failCh1)
+		waitForBotState(t, rt, "alpha", "failed")
+		beforeExport := attempts.Load()
+		var buf bytes.Buffer
+		w := &hookWriter{
+			dst: &buf,
+			hook: func() {
+				// 等待时长大于退避 150ms，验证导出期间不会按退避重开或重启。
+				assertLockFreeWindow(t, lockPath, &attempts, beforeExport, 300*time.Millisecond)
+			},
+		}
+		if err := rt.ExportBotBundle("alpha", w); err != nil {
+			t.Fatalf("ExportBotBundle during backoff: %v", err)
+		}
+		waitForBotState(t, rt, "alpha", "running")
+		if got := attempts.Load(); got != beforeExport+1 {
+			t.Fatalf("expected alpha restarted once after export, got=%d want=%d", got, beforeExport+1)
+		}
+		exported := append([]byte(nil), buf.Bytes()...)
+
+		// 再次触发退避，验证 ImportBotBundle 在退避期间同样停掉已托管 Bot 且不重开锁。
+		close(failCh2)
+		waitForBotState(t, rt, "alpha", "failed")
+		beforeImport := attempts.Load()
+		rd := &hookReader{
+			src: bytes.NewReader(exported),
+			hook: func() {
+				assertLockFreeWindow(t, lockPath, &attempts, beforeImport, 300*time.Millisecond)
+			},
+		}
+		if err := rt.ImportBotBundle("alpha", rd); err != nil {
+			t.Fatalf("ImportBotBundle during backoff: %v", err)
+		}
+		waitForBotState(t, rt, "alpha", "running")
+		if got := attempts.Load(); got != beforeImport+1 {
+			t.Fatalf("expected alpha restarted once after import, got=%d want=%d", got, beforeImport+1)
+		}
+	})
+
+	t.Run("during_startup", func(t *testing.T) {
+		home := t.TempDir()
+		cfgPath := filepath.Join(home, "config.yaml")
+		writeTestConfig(t, cfgPath, home)
+		setTestSecret(t, home, "alpha", "openai_key", "sk-startup-bundle")
+		pushBotOffline(t, home, cfgPath, "alpha", `id: alpha
+system_prompt: startup-test
+llm:
+  provider: openai
+  model: gpt-4o-mini
+  api_key: ${secret.openai_key}
+`)
+
+		sup := suture.New("bundle-startup", suture.Spec{})
+		supCtx, supCancel := context.WithCancel(context.Background())
+		supDone := sup.ServeBackground(supCtx)
+		t.Cleanup(func() {
+			supCancel()
+			if err := <-supDone; err != nil && !errors.Is(err, context.Canceled) {
+				t.Errorf("supDone error: %v", err)
+			}
+		})
+
+		rt, err := botruntime.New(botruntime.Options{
+			HomeDir:    home,
+			ConfigPath: cfgPath,
+			LogWriter:  io.Discard,
+			Supervisor: sup,
+		})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		defer func() { _ = rt.Close() }()
+
+		var attempts atomic.Int32
+		startedCh := make(chan struct{})
+		attempt1Canceled := make(chan struct{})
+		botruntime.SetBotRunnerForTest(rt, func(ctx context.Context, _ config.BotConfig, onReady func()) error {
+			if attempts.Add(1) == 1 {
+				close(startedCh)
+				<-ctx.Done()
+				close(attempt1Canceled)
+				return ctx.Err()
+			}
+			onReady()
+			<-ctx.Done()
+			return ctx.Err()
+		})
+
+		if err := rt.Start(supCtx); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		select {
+		case <-startedCh:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for alpha startup attempt")
+		}
+		if st := botsByID(rt.ListBots())["alpha"].State; st == "running" {
+			t.Fatalf("expected alpha still starting (not running), got %q", st)
+		}
+
+		lockPath := filepath.Join(home, "bots", "alpha", ".lock")
+		var buf bytes.Buffer
+		w := &hookWriter{
+			dst: &buf,
+			hook: func() {
+				select {
+				case <-attempt1Canceled:
+				default:
+					t.Errorf("expected startup attempt canceled before export write")
+				}
+				assertLockFreeWindow(t, lockPath, &attempts, 1, 150*time.Millisecond)
+			},
+		}
+		if err := rt.ExportBotBundle("alpha", w); err != nil {
+			t.Fatalf("ExportBotBundle during startup: %v", err)
+		}
+		waitForBotState(t, rt, "alpha", "running")
+		if got := attempts.Load(); got != 2 {
+			t.Fatalf("expected alpha restarted once after startup export, got=%d", got)
+		}
+	})
 }

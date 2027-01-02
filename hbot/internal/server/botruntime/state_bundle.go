@@ -23,7 +23,8 @@ var bundleTopEntries = []string{"manifest.json", "state.db", "memory"}
 
 // ExportBotBundle 将指定 Bot 的轻状态包（含 `state.db` 中的 Bot 定义）流式写入 w。
 //
-// 若该 Bot 正在运行，会在打包期间短暂停止以保证 SQLite 一致性，完成后再自动重启。
+// 若该 Bot 已被监督器托管（含正在启动、运行中或退避等待重启），会在打包期间先停止以保证 SQLite 一致性，
+// 完成后再恢复托管。
 func (r *Runtime) ExportBotBundle(botID string, w io.Writer) error {
 	if err := config.ValidateBotID(botID); err != nil {
 		return err
@@ -33,14 +34,14 @@ func (r *Runtime) ExportBotBundle(botID string, w io.Writer) error {
 	}
 	unlock := r.lockBotOp(botID)
 	defer unlock()
-	wasRunning := r.isBotRunning(botID)
-	if wasRunning {
+	wasManaged := r.isBotManaged(botID)
+	if wasManaged {
 		if err := r.stopActiveBot(botID); err != nil {
 			return err
 		}
 	}
 	exportErr := ExportBundleToWriter(r.cfg.BotDir(botID), w)
-	if wasRunning {
+	if wasManaged {
 		return r.restartAfterBundleLocked(botID, exportErr)
 	}
 	return exportErr
@@ -48,7 +49,8 @@ func (r *Runtime) ExportBotBundle(botID string, w io.Writer) error {
 
 // ImportBotBundle 先将 rd 解压到专用暂存目录校验，通过后用整目录 rename 原子替换 `bots/<id>` 并同步内存。
 //
-// 允许向尚无定义的 botID 导入，便于跨机迁移恢复。导入包缺少定义或定义无效时直接报错，
+// 允许向尚无定义的 botID 导入，便于跨机迁移恢复。若该 Bot 已被监督器托管（含正在启动、运行中或退避等待重启），
+// 会在替换前先停止，仅在校验与替换成功后恢复托管。导入包缺少定义或定义无效时直接报错，
 // 不替换既有状态，也不会拿旧定义重启 Bot。若暂存区已存在该 Bot 的遗留备份目录，
 // 会直接报错并保持现有状态不变，需维护者手动检查处理后重试；新目录就位后若删除备份失败，
 // 仅记录警告日志并继续完成导入。
@@ -64,8 +66,8 @@ func (r *Runtime) ImportBotBundle(botID string, rd io.Reader) error {
 	if err := ensureNoLeftoverBackup(backupDir); err != nil {
 		return err
 	}
-	wasRunning := r.isBotRunning(botID)
-	if wasRunning {
+	wasManaged := r.isBotManaged(botID)
+	if wasManaged {
 		if err := r.stopActiveBot(botID); err != nil {
 			return err
 		}
@@ -96,7 +98,7 @@ func (r *Runtime) ImportBotBundle(botID string, rd io.Reader) error {
 	r.upsertBotConfig(rec.cfg)
 	r.setDesiredState(botID, rec.desired)
 	r.clearBotFailure(botID)
-	if wasRunning {
+	if wasManaged {
 		return r.restartAfterBundleLocked(botID, nil)
 	}
 	return nil

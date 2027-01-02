@@ -11,9 +11,9 @@
 //
 // 推荐阅读顺序：
 //   - doc.go：包职责、依赖边界、托管语义与阅读顺序
-//   - botruntime.go：[Runtime] 定义、[Options]、[New]、[Runtime.Start] 与 [Runtime.Close]
+//   - botruntime.go：[Runtime] 定义、[Options]、[New]、[Runtime.Start]、[Runtime.WaitBotsStopped] 与 [Runtime.Close]
 //   - bot_lifecycle.go：suture 服务适配、文件锁、启停与重启编排
-//   - bot_instance.go：按最新密钥装配 [botcore.Instance] 与 LLM 凭据注入配置
+//   - bot_instance.go：按最新密钥装配 [botcore.Instance]、子协程 panic 恢复与 LLM 凭据注入配置
 //   - bot_status.go：Bot 运行态与失败原因查询聚合
 //   - bot_definition.go：Bot 定义校验、读写删与推送热重启
 //   - bot_channels.go：外部 MCP 端点与内嵌 Telegram/IRC 通道装配

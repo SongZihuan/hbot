@@ -1,13 +1,23 @@
 package botruntime
 
 import (
+	"context"
 	"fmt"
+	"runtime"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/SongZihuan/hbot/botcore"
 	"github.com/SongZihuan/hbot/hbot/internal/server/config"
 	"github.com/SongZihuan/hbot/secret"
+)
+
+const (
+	// maxPanicValueBytes 限制 panic 值格式化后的最大字节数，避免日志过长。
+	maxPanicValueBytes = 512
+	// maxPanicStackBytes 限制捕获调用栈的最大字节数，避免日志过长。
+	maxPanicStackBytes = 4096
 )
 
 // secretValues 收集指定 Bot 的全部明文凭据值，供运行日志做脱敏替换。
@@ -141,4 +151,85 @@ func (r *Runtime) buildBotInstance(bc config.BotConfig) (*botcore.Instance, erro
 		"endpoints", len(bc.Endpoints),
 	)
 	return inst, nil
+}
+
+// serveBotInstance 装配 [botcore.Instance] 并在子协程中受保护地调用其 Serve，在 Ready 通道关闭后回调 onReady。
+//
+// 子协程内的 panic 会被捕获并转换为普通错误返回给 [botService.Serve]，由外层按是否已 Ready 决定停止重试或交给 suture 退避重启。
+func (r *Runtime) serveBotInstance(ctx context.Context, bc config.BotConfig, onReady func()) error {
+	inst, err := r.buildBotInstance(bc)
+	if err != nil {
+		return permanentBotError{err: err}
+	}
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- runInstanceServe(ctx, bc.ID, inst)
+	}()
+	select {
+	case <-inst.Ready():
+		onReady()
+		if err := <-errCh; err != nil {
+			return fmt.Errorf("botruntime: bot %q serve: %w", bc.ID, err)
+		}
+		return nil
+	case err := <-errCh:
+		// 防止 inst.Serve 关闭 Ready 后紧接着报错或 panic 时因 select 随机选中 errCh 而漏调 onReady。
+		select {
+		case <-inst.Ready():
+			onReady()
+			if err != nil {
+				return fmt.Errorf("botruntime: bot %q serve: %w", bc.ID, err)
+			}
+			return nil
+		default:
+		}
+		if err != nil {
+			return fmt.Errorf("botruntime: start bot %q: %w", bc.ID, err)
+		}
+		return nil
+	}
+}
+
+// runInstanceServe 在运行 [botcore.Instance.Serve] 的子协程内捕获 panic 并转为带值与截断调用栈的错误。
+//
+// inst.Serve 自身的 defer 会在 panic 展开时先释放已打开的运行时资源；返回错误后由外层释放单实例文件锁。
+func runInstanceServe(ctx context.Context, botID string, inst *botcore.Instance) (err error) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			err = newBotPanicError(botID, rec, capturePanicStack())
+		}
+	}()
+	return inst.Serve(ctx)
+}
+
+// capturePanicStack 捕获当前协程调用栈并按 [maxPanicStackBytes] 截断，优先在换行处收口。
+func capturePanicStack() string {
+	buf := make([]byte, maxPanicStackBytes+1)
+	n := runtime.Stack(buf, false)
+	if n <= maxPanicStackBytes {
+		return string(buf[:n])
+	}
+	trimmed := buf[:maxPanicStackBytes]
+	if idx := strings.LastIndexByte(string(trimmed), '\n'); idx >= 0 {
+		return string(trimmed[:idx]) + "\n...(truncated)"
+	}
+	return truncatePanicText(string(trimmed), maxPanicStackBytes)
+}
+
+// truncatePanicText 按 UTF-8 字符边界将 s 截断到不超过 maxBytes 字节并附加截断标记。
+func truncatePanicText(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "...(truncated)"
+}
+
+// newBotPanicError 构造包含截断后 panic 值与调用栈信息的错误。
+func newBotPanicError(botID string, rec any, stack string) error {
+	val := truncatePanicText(fmt.Sprint(rec), maxPanicValueBytes)
+	return fmt.Errorf("botruntime: bot %q panicked: %s\n%s", botID, val, stack)
 }

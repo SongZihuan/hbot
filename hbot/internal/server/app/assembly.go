@@ -94,6 +94,11 @@ func runHost(runCtx context.Context, opts hostRunOptions) error {
 	if runCtx.Err() != nil {
 		serveErr = stripCancelErr(serveErr, context.Canceled, context.DeadlineExceeded)
 	}
+	warnAfter := supervisorStopTimeout
+	if report, _ := sup.UnstoppedServiceReport(); len(report) > 0 {
+		warnAfter = 0
+	}
+	rt.WaitBotsStopped(warnAfter)
 	opts.activePair.Store(nil)
 	rtCloseErr := rt.Close()
 
