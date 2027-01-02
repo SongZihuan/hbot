@@ -8,9 +8,10 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"sync"
+	"sync/atomic"
 	"time"
 
-	"github.com/SongZihuan/hbot/hbot/internal/common/localipc"
 	"github.com/SongZihuan/hbot/hbot/internal/server/botruntime"
 	"github.com/SongZihuan/hbot/hbot/internal/server/config"
 	"github.com/SongZihuan/hbot/hbot/internal/server/opsapi"
@@ -19,6 +20,89 @@ import (
 
 // opsShutdownTimeout 是 Ops HTTP 服务收到取消信号后的优雅停止超时。
 const opsShutdownTimeout = 5 * time.Second
+
+// hostRunOptions 汇聚启动宿主监督树与运行时所需的参数。
+type hostRunOptions struct {
+	// home 是宿主根目录绝对路径。
+	home string
+	// configPath 是可选的配置文件路径覆写。
+	configPath string
+	// logWriter 是运行时与服务日志写入目标。
+	logWriter io.Writer
+	// logger 是宿主结构化日志器。
+	logger *slog.Logger
+	// activePair 用于向外部本机 IPC 控制面发布当前配对管理器。
+	activePair *atomic.Pointer[opsapi.PairManager]
+}
+
+// runHost 装配并运行托管 Ops HTTP 与全部 Bot 的 suture 监督树，并在退出后关闭运行时资源。
+//
+// 正常取消且无真实错误时返回 nil；监督树、异步停机或 Runtime.Close 出错时合并返回。
+func runHost(runCtx context.Context, opts hostRunOptions) error {
+	if runCtx.Err() != nil {
+		return nil
+	}
+	sup := suture.New("hbot", suture.Spec{
+		Timeout:   supervisorStopTimeout,
+		EventHook: newSutureEventHook(opts.logger),
+	})
+	rt, err := botruntime.New(botruntime.Options{
+		HomeDir:    opts.home,
+		ConfigPath: opts.configPath,
+		LogWriter:  opts.logWriter,
+		Supervisor: sup,
+	})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rt.Close() }()
+
+	tokens, err := opsapi.OpenTokenStore(rt.Config().OpsTokensPath())
+	if err != nil {
+		return err
+	}
+	pair := opsapi.NewPairManager(tokens)
+	opts.activePair.Store(pair)
+	defer opts.activePair.Store(nil)
+
+	var (
+		asyncMu   sync.Mutex
+		asyncErrs []error
+	)
+	recordErr := func(e error) {
+		if e == nil {
+			return
+		}
+		asyncMu.Lock()
+		asyncErrs = append(asyncErrs, e)
+		asyncMu.Unlock()
+	}
+
+	sup.Add(newOpsHTTPService(opsServiceOptions{
+		rt:        rt,
+		tokens:    tokens,
+		pair:      pair,
+		home:      opts.home,
+		logger:    opts.logger,
+		recordErr: recordErr,
+	}))
+	if err := rt.Start(runCtx); err != nil {
+		return err
+	}
+
+	serveErr := sup.Serve(runCtx)
+	if runCtx.Err() != nil {
+		serveErr = stripCancelErr(serveErr, context.Canceled, context.DeadlineExceeded)
+	}
+	opts.activePair.Store(nil)
+	rtCloseErr := rt.Close()
+
+	asyncMu.Lock()
+	errs := append([]error{serveErr}, asyncErrs...)
+	asyncMu.Unlock()
+	errs = append(errs, rtCloseErr)
+	return errors.Join(errs...)
+}
 
 // opsServiceOptions 汇聚构造 [opsHTTPService] 所需的依赖参数。
 type opsServiceOptions struct {
@@ -122,33 +206,6 @@ func (s *opsHTTPService) Serve(ctx context.Context) error {
 		}
 		return ctx.Err()
 	}
-}
-
-// localIPCService 将本机 Unix 域套接字控制服务适配为与各 Bot 平级的 suture.Service。
-type localIPCService struct {
-	// ipc 是已成功抢占单实例锁并开始监听的本机控制服务端。
-	ipc *localipc.Server
-	// recordErr 上报退出期间发生的真实关闭错误。
-	recordErr func(error)
-}
-
-// String 返回本机 IPC 服务在 suture 事件日志中的标识名。
-func (s *localIPCService) String() string { return "local-ipc" }
-
-// Serve 阻塞处理本机控制面请求，直至 ctx 取消、收到 POST /stop 或出现错误。
-func (s *localIPCService) Serve(ctx context.Context) error {
-	err := s.ipc.Serve(ctx)
-	if err != nil {
-		if ctx.Err() == nil {
-			return fmt.Errorf("%w: app: localipc: %w", suture.ErrTerminateSupervisorTree, err)
-		}
-		if realErr := stripCancelErr(err, context.Canceled, context.DeadlineExceeded); realErr != nil {
-			s.recordErr(realErr)
-			return realErr
-		}
-		return ctx.Err()
-	}
-	return suture.ErrDoNotRestart
 }
 
 // newSutureEventHook 构造把 suture 监督事件写入结构化日志的回调。
