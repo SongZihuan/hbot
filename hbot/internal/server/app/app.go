@@ -19,8 +19,9 @@ import (
 	"github.com/kardianos/service"
 )
 
-// supervisorStopTimeout 是宿主 suture 监督树在退出时等待全部服务停止的最长时长。
-const supervisorStopTimeout = 20 * time.Second
+// supervisorStopTimeout 是宿主 suture 监督树在退出时等待全部服务停止的告警阈值；
+// 超期后仅记录警告日志并继续等待所有 Bot 真正退出。定义为包内变量以便内部测试临时改短。
+var supervisorStopTimeout = 20 * time.Second
 
 // ResolveHome 解析并返回宿主根目录的绝对路径。
 func ResolveHome(explicit string) (string, error) {

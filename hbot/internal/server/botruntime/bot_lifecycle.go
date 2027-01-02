@@ -88,8 +88,12 @@ func (s *botService) failRetryable(err error) error {
 // Serve 持有单实例文件锁并运行单个 Bot，直至 ctx 取消或遇到错误。
 //
 // 首次到达 Ready 之前的错误或永久性装配/锁错误返回 [suture.ErrDoNotRestart] 并保持 failed 状态；
-// 运行期错误或 panic 交由 suture 按退避策略自动重启。
+// 运行期错误或子协程内捕获的 panic 交由 suture 按退避策略自动重启。
 func (s *botService) Serve(ctx context.Context) error {
+	// 最先注册注销 defer，保证其在外层 recover 与 lk.Unlock 之后才标记本次 Serve 生命周期结束。
+	leaveServe := s.rt.enterBotServe(s.id)
+	defer leaveServe()
+
 	defer func() {
 		if rec := recover(); rec != nil {
 			s.rt.markBotNotRunning(s.id, s)
@@ -99,6 +103,11 @@ func (s *botService) Serve(ctx context.Context) error {
 			panic(rec)
 		}
 	}()
+
+	if err := ctx.Err(); err != nil {
+		s.notifyFirst(err)
+		return err
+	}
 
 	lk, err := acquireBotLock(s.id, s.rt.cfg.BotDir(s.id))
 	if err != nil {
@@ -151,28 +160,32 @@ func (r *Runtime) runBotOnce(ctx context.Context, bc config.BotConfig, onReady f
 	return r.serveBotInstance(ctx, bc, onReady)
 }
 
-// serveBotInstance 装配 botcore 实例并阻塞调用其 Serve，在 Ready 通道关闭后回调 onReady。
-func (r *Runtime) serveBotInstance(ctx context.Context, bc config.BotConfig, onReady func()) error {
-	inst, err := r.buildBotInstance(bc)
-	if err != nil {
-		return permanentBotError{err: err}
+// enterBotServe 登记一次 [botService.Serve] 执行，返回幂等的注销函数。
+//
+// 必须在 acquireBotLock 之前调用并最先 defer，确保注销晚于单实例文件锁释放。
+func (r *Runtime) enterBotServe(botID string) func() {
+	r.mu.Lock()
+	r.activeSeq++
+	seq := r.activeSeq
+	if r.activeServes == nil {
+		r.activeServes = make(map[uint64]string)
 	}
-	errCh := make(chan error, 1)
-	go func() {
-		errCh <- inst.Serve(ctx)
-	}()
-	select {
-	case <-inst.Ready():
-		onReady()
-		if err := <-errCh; err != nil {
-			return fmt.Errorf("botruntime: bot %q serve: %w", bc.ID, err)
-		}
-		return nil
-	case err := <-errCh:
-		if err != nil {
-			return fmt.Errorf("botruntime: start bot %q: %w", bc.ID, err)
-		}
-		return nil
+	if len(r.activeServes) == 0 {
+		r.activeDrainCh = make(chan struct{})
+	}
+	r.activeServes[seq] = botID
+	r.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			r.mu.Lock()
+			delete(r.activeServes, seq)
+			if len(r.activeServes) == 0 && r.activeDrainCh != nil {
+				close(r.activeDrainCh)
+				r.activeDrainCh = nil
+			}
+			r.mu.Unlock()
+		})
 	}
 }
 

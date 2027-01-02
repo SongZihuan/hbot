@@ -1,9 +1,9 @@
 // Package app 装配并托管 hbot 服务端进程。
 //
 // 依赖边界：本包负责把 server/botruntime、server/opsapi、server/config 与 common/localipc、common/opsapi
-// 组合为完整服务端进程。本机控制套接字作为独立控制通道置于 suture 托管树之外，待监督树停止并完成运行时关闭后
-// 最后释放套接字与单实例锁；Ops HTTP 接口与各个 Bot 作为平级独立服务由同一 suture/v4 监督器托管。
-// Ops HTTP 接口仅通过 botruntime 管理接口操作 Bot，不直接持有 botcore 实例。
+// 组合为完整服务端进程。本机控制套接字作为独立控制通道置于 suture 托管树之外，待监督树停止、
+// 全部 Bot 真正退出并完成运行时关闭后，最后释放套接字与单实例锁；Ops HTTP 接口与各个 Bot 作为平级独立服务
+// 由同一 suture/v4 监督器托管。Ops HTTP 接口仅通过 botruntime 管理接口操作 Bot，不直接持有 botcore 实例。
 //
 // 公开入口包括 [Run]、[RunForeground]、[Pair]、[ControlService]、[ResolveHome]、[SocketPath] 与 [LogPath]。
 //

@@ -55,6 +55,12 @@ type Runtime struct {
 	entries map[string]*botEntry
 	// running 保存已到达 Ready 状态的 Bot 及其最近就绪 UTC 时间，键为 bot_id。
 	running map[string]time.Time
+	// activeSeq 为每次 botService.Serve 调用分配单调递增序号，支持同 bot_id 交叠退出追踪。
+	activeSeq uint64
+	// activeServes 记录尚未完全退出（包括释放文件锁之前）的 Serve 调用序号到 bot_id 的映射。
+	activeServes map[uint64]string
+	// activeDrainCh 在 activeServes 从空变非空时创建，归零时关闭并置 nil，避免泄露等待器。
+	activeDrainCh chan struct{}
 	// botCfgs 保存当前从 `state.db` 加载或新 push 的 Bot 定义，键为 bot_id。
 	botCfgs map[string]config.BotConfig
 	// desired 保存每个 Bot 在数据库中记录的用户期望启停状态，键为 bot_id。
@@ -222,11 +228,8 @@ func (r *Runtime) Close() error {
 
 	var errs []error
 	if ownsSup && supCancel != nil {
-		supCancel()
-		if supDone != nil {
-			if err := <-supDone; err != nil && !errors.Is(err, context.Canceled) {
-				errs = append(errs, err)
-			}
+		if err := r.stopOwnedSupervisor(supCancel, supDone); err != nil {
+			errs = append(errs, err)
 		}
 	}
 	r.mu.Lock()
@@ -240,6 +243,23 @@ func (r *Runtime) Close() error {
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
+}
+
+// stopOwnedSupervisor 取消并等待自建监督器退出，再无限期等待所有 Bot Serve 返回。
+func (r *Runtime) stopOwnedSupervisor(supCancel context.CancelFunc, supDone <-chan error) error {
+	supCancel()
+	var supErr error
+	if supDone != nil {
+		if err := <-supDone; err != nil && !errors.Is(err, context.Canceled) {
+			supErr = err
+		}
+	}
+	warnAfter := botStopTimeout + 5*time.Second
+	if report, _ := r.sup.UnstoppedServiceReport(); len(report) > 0 {
+		warnAfter = 0
+	}
+	r.WaitBotsStopped(warnAfter)
+	return supErr
 }
 
 // Config 返回已解析的服务端启动配置。
@@ -273,6 +293,72 @@ func (r *Runtime) recordShutdownErr(err error) {
 	r.mu.Lock()
 	r.shutdownErrs = append(r.shutdownErrs, err)
 	r.mu.Unlock()
+}
+
+// activeServeSnapshot 返回当前活跃排空通道与排序去重后的未退出 Bot ID 列表。
+func (r *Runtime) activeServeSnapshot() (<-chan struct{}, []string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.activeServes) == 0 {
+		return nil, nil
+	}
+	seen := make(map[string]struct{}, len(r.activeServes))
+	ids := make([]string, 0, len(r.activeServes))
+	for _, id := range r.activeServes {
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return r.activeDrainCh, ids
+}
+
+// logPendingBotStop 在超时后记录一条仍在退出的 Bot 警告日志。
+func (r *Runtime) logPendingBotStop(ids []string) {
+	if len(ids) == 0 {
+		return
+	}
+	r.logger.Warn("botruntime: waiting for bots to exit after stop timeout", "bots", ids)
+}
+
+// WaitBotsStopped 无限期等待所有已启动的 [botService.Serve] 调用返回（含文件锁释放）。
+//
+// 参数 warnAfter：
+//   - <= 0：若仍有未退出 Bot，立即记录一条警告日志并继续无限期等待。
+//   - > 0：超过该时长仍未全部退出时，仅记录一条警告日志列出未退出 Bot，然后继续无限期等待。
+func (r *Runtime) WaitBotsStopped(warnAfter time.Duration) {
+	warned := false
+	var timer *time.Timer
+	var timeoutC <-chan time.Time
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
+	if warnAfter > 0 {
+		timer = time.NewTimer(warnAfter)
+		timeoutC = timer.C
+	}
+	for {
+		ch, ids := r.activeServeSnapshot()
+		if ch == nil {
+			return
+		}
+		if warnAfter <= 0 && !warned {
+			r.logPendingBotStop(ids)
+			warned = true
+		}
+		select {
+		case <-ch:
+		case <-timeoutC:
+			_, pending := r.activeServeSnapshot()
+			r.logPendingBotStop(pending)
+			warned = true
+			timeoutC = nil
+		}
+	}
 }
 
 // lockBotOp 取得指定 Bot 的操作锁，并阻止与 [Runtime.Close] 交错。
