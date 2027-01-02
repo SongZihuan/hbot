@@ -9,17 +9,14 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/SongZihuan/hbot/hbot/internal/common/localipc"
 	commonopsapi "github.com/SongZihuan/hbot/hbot/internal/common/opsapi"
-	"github.com/SongZihuan/hbot/hbot/internal/server/botruntime"
 	"github.com/SongZihuan/hbot/hbot/internal/server/config"
 	"github.com/SongZihuan/hbot/hbot/internal/server/opsapi"
 	"github.com/kardianos/service"
-	"github.com/thejerf/suture/v4"
 )
 
 // supervisorStopTimeout 是宿主 suture 监督树在退出时等待全部服务停止的最长时长。
@@ -57,9 +54,11 @@ func Pair(ctx context.Context, home string, req commonopsapi.PairIssueRequest) (
 	return res, err
 }
 
-// Run 使用统一的 suture/v4 宿主监督树平级托管本机控制套接字、Ops HTTP 服务与全部 Bot 实例。
+// Run 在 suture/v4 托管树之外运行本机控制套接字，并用同一宿主监督树平级托管 Ops HTTP 服务与全部 Bot 实例。
 //
 // 启动前先抢占 `control.sock` 单实例文件锁，避免重复实例触碰数据库或监听端口。
+// 收到 POST /stop、退出信号或外部 ctx 取消后，先停止监督树内的 Ops HTTP 与全部 Bot，
+// 再等待 [botruntime.Runtime.Close] 释放密钥库等资源完成，最后才关闭本机 IPC、删除 `control.sock` 并释放单实例锁。
 // ctx 正常取消且所有关闭步骤成功时返回 nil；任意运行或关闭步骤出错时返回真实错误。
 func Run(ctx context.Context, home, configPath string, logWriter io.Writer) error {
 	if ctx == nil {
@@ -73,85 +72,52 @@ func Run(ctx context.Context, home, configPath string, logWriter io.Writer) erro
 	}
 	logger := slog.New(slog.NewTextHandler(logWriter, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
-	var activePair atomic.Pointer[opsapi.PairManager]
+	var (
+		activePair atomic.Pointer[opsapi.PairManager]
+		hostErr    error
+	)
 	runCtx, cancelRun := context.WithCancel(ctx)
 	defer cancelRun()
+	hostDone := make(chan struct{})
 
 	ipc, err := localipc.Listen(localipc.Options{
 		SocketPath: SocketPath(home),
 		Handler:    buildControlMux(&activePair),
 		OnShutdown: func(context.Context) error {
+			// 等待托管树停止与 Runtime.Close 完成后再放行 Server.Close 删除套接字并解锁。
 			cancelRun()
+			<-hostDone
 			return nil
 		},
 	})
 	if err != nil {
 		return err
 	}
-	defer func() { _ = ipc.Close() }()
 
-	sup := suture.New("hbot", suture.Spec{
-		Timeout:   supervisorStopTimeout,
-		EventHook: newSutureEventHook(logger),
-	})
-	rt, err := botruntime.New(botruntime.Options{
-		HomeDir:    home,
-		ConfigPath: configPath,
-		LogWriter:  logWriter,
-		Supervisor: sup,
-	})
-	if err != nil {
-		return err
+	ipcErrCh := make(chan error, 1)
+	go func() {
+		ipcErrCh <- ipc.Serve(ctx)
+	}()
+	go func() {
+		defer close(hostDone)
+		hostErr = runHost(runCtx, hostRunOptions{
+			home:       home,
+			configPath: configPath,
+			logWriter:  logWriter,
+			logger:     logger,
+			activePair: &activePair,
+		})
+	}()
+
+	select {
+	case ipcErr := <-ipcErrCh:
+		cancelRun()
+		<-hostDone
+		return errors.Join(hostErr, ipcErr)
+	case <-hostDone:
+		_ = ipc.Close()
+		return errors.Join(hostErr, <-ipcErrCh)
 	}
-	defer func() { _ = rt.Close() }()
-
-	tokens, err := opsapi.OpenTokenStore(rt.Config().OpsTokensPath())
-	if err != nil {
-		return err
-	}
-	pair := opsapi.NewPairManager(tokens)
-	activePair.Store(pair)
-	defer activePair.Store(nil)
-
-	var (
-		asyncMu   sync.Mutex
-		asyncErrs []error
-	)
-	recordErr := func(e error) {
-		if e == nil {
-			return
-		}
-		asyncMu.Lock()
-		asyncErrs = append(asyncErrs, e)
-		asyncMu.Unlock()
-	}
-
-	sup.Add(&localIPCService{ipc: ipc, recordErr: recordErr})
-	sup.Add(newOpsHTTPService(opsServiceOptions{
-		rt:        rt,
-		tokens:    tokens,
-		pair:      pair,
-		home:      home,
-		logger:    logger,
-		recordErr: recordErr,
-	}))
-	if err := rt.Start(runCtx); err != nil {
-		return err
-	}
-
-	serveErr := sup.Serve(runCtx)
-	if runCtx.Err() != nil {
-		serveErr = stripCancelErr(serveErr, context.Canceled, context.DeadlineExceeded)
-	}
-	activePair.Store(nil)
-	rtCloseErr := rt.Close()
-	ipcCloseErr := ipc.Close()
-
-	asyncMu.Lock()
-	errs := append([]error{serveErr}, asyncErrs...)
-	asyncMu.Unlock()
-	errs = append(errs, rtCloseErr, ipcCloseErr)
-	return errors.Join(errs...)
 }
 
 // buildControlMux 装配挂载在 `control.sock` 上的本机配对路由。

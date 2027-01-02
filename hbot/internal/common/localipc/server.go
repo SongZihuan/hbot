@@ -97,6 +97,10 @@ func listenUnixSocket(socketPath string) (net.Listener, error) {
 	if err != nil {
 		return nil, fmt.Errorf("localipc: listen: %w", err)
 	}
+	if uln, ok := ln.(*net.UnixListener); ok {
+		// 禁用 Close 时自动 unlink，确保 control.sock 直到 OnShutdown 返回后才由 Server.Close 删除。
+		uln.SetUnlinkOnClose(false)
+	}
 	if err := chmodUnix(socketPath, fileMode); err != nil {
 		_ = ln.Close()
 		_ = os.Remove(socketPath)

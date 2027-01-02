@@ -153,7 +153,7 @@ func New(opts Options) (*Runtime, error) {
 // Start 将数据库中期望状态为 [desiredStateRunning] 的 Bot 逐个加入 suture 监督器。
 //
 // 当使用宿主传入的 [Options.Supervisor] 时，仅向监督器注册服务而不阻塞，
-// 待宿主调用监督器的 Serve 时与 HTTP/IPC 并发启动。
+// 待宿主调用监督器的 Serve 时与 Ops HTTP 并发启动。
 // 当使用自建监督器时，会先拉起监督器再逐个启动并等待首次结果；
 // 单个 Bot 失败时只记为 failed，Start 仍返回 nil。
 func (r *Runtime) Start(ctx context.Context) error {
