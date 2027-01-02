@@ -1,4 +1,4 @@
-package secret
+package secret_test
 
 import (
 	"bytes"
@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/SongZihuan/hbot/secret"
 )
 
 func randomKey(t *testing.T) []byte {
@@ -33,13 +35,13 @@ func (c *captureRT) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 func TestConfigValidate(t *testing.T) {
-	if err := (Config{}).Validate(); !errors.Is(err, ErrInvalidConfig) {
+	if err := (secret.Config{}).Validate(); !errors.Is(err, secret.ErrInvalidConfig) {
 		t.Fatalf("expected ErrInvalidConfig for empty config, got %v", err)
 	}
-	if err := (Config{DBPath: "x.db", MasterKey: []byte("short"), PrivateKey: randomKey(t)}).Validate(); !errors.Is(err, ErrInvalidConfig) {
+	if err := (secret.Config{DBPath: "x.db", MasterKey: []byte("short"), PrivateKey: randomKey(t)}).Validate(); !errors.Is(err, secret.ErrInvalidConfig) {
 		t.Fatalf("expected ErrInvalidConfig for short master key, got %v", err)
 	}
-	if err := (Config{DBPath: "x.db", MasterKey: randomKey(t), PrivateKey: []byte("short")}).Validate(); !errors.Is(err, ErrInvalidConfig) {
+	if err := (secret.Config{DBPath: "x.db", MasterKey: randomKey(t), PrivateKey: []byte("short")}).Validate(); !errors.Is(err, secret.ErrInvalidConfig) {
 		t.Fatalf("expected ErrInvalidConfig for short private key, got %v", err)
 	}
 }
@@ -49,7 +51,7 @@ func TestStoreEncryptReloadSealAndInject(t *testing.T) {
 	master := randomKey(t)
 	priv := randomKey(t)
 
-	s1, err := NewService(Config{DBPath: dbPath, MasterKey: master, PrivateKey: priv})
+	s1, err := secret.NewService(secret.Config{DBPath: dbPath, MasterKey: master, PrivateKey: priv})
 	if err != nil {
 		t.Fatalf("NewService s1: %v", err)
 	}
@@ -75,7 +77,7 @@ func TestStoreEncryptReloadSealAndInject(t *testing.T) {
 	}
 
 	// Open second handle to simulate cross-process access.
-	s2, err := NewService(Config{DBPath: dbPath, MasterKey: master, PrivateKey: priv})
+	s2, err := secret.NewService(secret.Config{DBPath: dbPath, MasterKey: master, PrivateKey: priv})
 	if err != nil {
 		t.Fatalf("NewService s2: %v", err)
 	}
@@ -87,7 +89,7 @@ func TestStoreEncryptReloadSealAndInject(t *testing.T) {
 	}
 
 	// Sealed envelope write via s2 must be immediately visible in s1 via reload.
-	sealed, err := Seal(s2.PublicKey(), "tg-token-999")
+	sealed, err := secret.Seal(s2.PublicKey(), "tg-token-999")
 	if err != nil {
 		t.Fatalf("Seal: %v", err)
 	}
