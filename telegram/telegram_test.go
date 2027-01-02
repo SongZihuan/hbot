@@ -1,4 +1,4 @@
-package telegram
+package telegram_test
 
 import (
 	"context"
@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/SongZihuan/hbot/contract"
+	"github.com/SongZihuan/hbot/telegram"
 	"github.com/go-telegram/bot/models"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -82,7 +83,7 @@ func TestServerSendMessageAndEventsPoll(t *testing.T) {
 		}),
 	}
 
-	svc, err := NewService(Config{
+	svc, err := telegram.NewService(telegram.Config{
 		BotToken:       "123:test-token",
 		AllowedChatIDs: []int64{42},
 		APIBaseURL:     "https://telegram.test",
@@ -92,7 +93,7 @@ func TestServerSendMessageAndEventsPoll(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
-	srv, err := NewServer(svc)
+	srv, err := telegram.NewServer(svc)
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
@@ -138,7 +139,7 @@ func TestServerSendMessageAndEventsPoll(t *testing.T) {
 
 	// 2. Discover events/list.
 	lr, err := mcp.CallCustomMethod[*listParams, *listResult](ctx, cs, contract.MethodEventsList, &listParams{})
-	if err != nil || len(lr.Events) != 1 || lr.Events[0].Name != EventMessageReceived {
+	if err != nil || len(lr.Events) != 1 || lr.Events[0].Name != telegram.EventMessageReceived {
 		t.Fatalf("unexpected events/list: %+v err=%v", lr, err)
 	}
 
@@ -147,7 +148,7 @@ func TestServerSendMessageAndEventsPoll(t *testing.T) {
 	svc.HandleUpdate(&models.Update{ID: 2, Message: &models.Message{ID: 2, Chat: models.Chat{ID: 42}, Text: "allowed"}})
 
 	pr, err := mcp.CallCustomMethod[*pollParams, *pollResult](ctx, cs, contract.MethodEventsPoll, &pollParams{
-		EventPollParams: contract.EventPollParams{EventName: EventMessageReceived, WaitSeconds: 1},
+		EventPollParams: contract.EventPollParams{EventName: telegram.EventMessageReceived, WaitSeconds: 1},
 	})
 	if err != nil || len(pr.Events) != 1 || !strings.Contains(string(pr.Events[0].Data), `"allowed"`) {
 		t.Fatalf("unexpected poll result: %+v err=%v", pr, err)
@@ -155,7 +156,7 @@ func TestServerSendMessageAndEventsPoll(t *testing.T) {
 
 	// 4. Re-polling with cursor returns empty immediately.
 	pr2, err := mcp.CallCustomMethod[*pollParams, *pollResult](ctx, cs, contract.MethodEventsPoll, &pollParams{
-		EventPollParams: contract.EventPollParams{EventName: EventMessageReceived, Cursor: pr.NextCursor, WaitSeconds: 0},
+		EventPollParams: contract.EventPollParams{EventName: telegram.EventMessageReceived, Cursor: pr.NextCursor, WaitSeconds: 0},
 	})
 	if err != nil || len(pr2.Events) != 0 {
 		t.Fatalf("expected empty re-poll, got %+v err=%v", pr2, err)
@@ -168,7 +169,7 @@ func TestServerSendMessageAndEventsPoll(t *testing.T) {
 }
 
 func TestServerCursorSurvivesRestart(t *testing.T) {
-	newSvc := func() *Service {
+	newSvc := func() *telegram.Service {
 		t.Helper()
 		hc := &http.Client{
 			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -181,7 +182,7 @@ func TestServerCursorSurvivesRestart(t *testing.T) {
 				}, nil
 			}),
 		}
-		s, err := NewService(Config{
+		s, err := telegram.NewService(telegram.Config{
 			BotToken:       "123:test-token",
 			AllowedChatIDs: []int64{42},
 			APIBaseURL:     "https://telegram.test",
