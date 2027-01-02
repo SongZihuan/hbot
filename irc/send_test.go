@@ -1,10 +1,12 @@
-package irc
+package irc_test
 
 import (
 	"context"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/SongZihuan/hbot/irc"
 )
 
 func TestSendReturnsErrorWhenNickMissing(t *testing.T) {
@@ -56,9 +58,9 @@ func TestSendReturnsErrorWhenNickMissing(t *testing.T) {
 	}
 }
 
-func startSendTestService(t *testing.T, fake *fakeIRC) (*Service, context.Context, context.CancelFunc) {
+func startSendTestService(t *testing.T, fake *fakeIRC) (*irc.Service, context.Context, context.CancelFunc) {
 	t.Helper()
-	svc, err := NewService(Config{
+	svc, err := irc.NewService(irc.Config{
 		Addr:           fake.addr(),
 		Nick:           "hbot",
 		ReconnectFreq:  150 * time.Millisecond,
@@ -72,7 +74,7 @@ func startSendTestService(t *testing.T, fake *fakeIRC) (*Service, context.Contex
 	return svc, ctx, cancel
 }
 
-func waitConnected(t *testing.T, ctx context.Context, svc *Service) {
+func waitConnected(t *testing.T, ctx context.Context, svc *irc.Service) {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {

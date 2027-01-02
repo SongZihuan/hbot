@@ -1,4 +1,4 @@
-package irc
+package irc_test
 
 import (
 	"bufio"
